@@ -69,16 +69,15 @@
       "panel": "pe250",
       "rights": "public GIAB reference sample, acknowledge NIST",
       "preprocessing": "regional BAM, coordinate selected",
-      "file": "HG005-pe250.bam",
-      "url": "https://giab.s3.amazonaws.com/data/ChineseTrio/HG005_NA24631_son/HG005_NA24631_son_HiSeq_300x/basespace_45x_bams_vcfs_PerFlowCell/150430_HG005_Homogeneity_03_FCA-22320298/150430_HG005_Homogeneity_FCA_Combined-23163180/150430-HG005-Homogeneity-FCA-Combined_S1.bam",
-      "region": "chr20:12000001-12500000",
+      "file": "HG005-pe250-novo.bam",
+      "url": "https://giab.s3.amazonaws.com/data/ChineseTrio/HG005_NA24631_son/HG005_NA24631_son_HiSeq_300x/NHGRI_Illumina300X_Chinesetrio_novoalign_bams/HG005.hs37d5.300x.bam",
+      "region": "20:12000001-12500000",
       "group": "HG005",
       "sample": "HG005",
       "study": "GIAB HG005",
-      "flowcell": "H2YGKBCXX",
       "purpose": "equal-access training of Illumina error models",
-      "annotation": "instrument inferred from protocol and rapid flowcell ID, read names lack it",
-      "sha256": "71b639ed51dbf8949738fb9cfab702b654b512df3aa40bd62c608d23b8dc0de7"
+      "annotation": "seven flowcells, instrument D00360 in read names. Not adapter masked, unlike the vendor per-flowcell BAM",
+      "sha256": "4483116c4b1faa80d506ecec62215836b28e79f8e5305112070614bbbed4ada8"
     }
   ],
   "development": [

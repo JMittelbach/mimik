@@ -98,20 +98,29 @@ NanoSim 3.2.3 fitted the mismatch and indel models in the HG005 training interva
 - **Matched 2x250 design** (`pixi run illumina`), fixed before scoring. ART, InSilicoSeq and ReSeq train on the same HG005 reads and are compared with five HG002 flowcells, average seeds first, using absolute gaps per endpoint against all real flowcell pairs. The five flowcells sequence one library of one person, so their spread is technical only. Insert targets differ between the two samples, so insert size is not an evaluated endpoint.
 - **Repeated records in a public BAM.** The S3 copy of HG002 2x250 still holds the merge error GIAB [reported fixed in February 2019](https://giab.s3.amazonaws.com/data/AshkenazimTrio/HG002_NA24385_son/NIST_Illumina_2x250bps/novoalign_bams/README_update_feb2019), 110,734 repeated primary records in the slice. `extract` collapses exact copies, counts them and rejects conflicting ones. The other 17 registered BAMs have none, so earlier results stand.
 - **InSilicoSeq 2.0.1 training fails silently** with NumPy 2, exiting zero without a model. The benchmark restores the removed alias and checks every trained product.
-- **Matched 2x250 result, exploratory.** One HG005 training flowcell, five HG002 flowcells of one library, two seeds, 5,000 pairs each.
+- **Superseded.** An earlier table here compared tools on adapter-masked HG005 reads and counted HG002 variants as errors. It wrongly implied hundreds of sequencing indels per Mb. Away from known variants the real rates are about 12 inserted and 24 deleted bases per Mb. Use the scorecard below.
+- InSilicoSeq first emitted 25-base reads because 87 hard-clipped supplementary records in 99,357 set its read length. Training now uses primary records and every simulation is checked for median length and quantity.
+- ReSeq 1.1 trained in 201 s and fitted qualities in a further 220 s with two threads, then aborted with an out-of-range vector access. It also aborted when simulating its own training reference, without substitution or indel errors, without reference bias, and after refitting on unclipped proper pairs free of N. Cause unresolved. It is recorded as a failure on these data, not as poor fidelity.
 
-  | | HG005 training | HG002 real, range | ART | InSilicoSeq |
-  |---|---|---|---|---|
-  | Pooled identity | 99.35% | 99.41 to 99.48% | 99.45% | 99.39 to 99.40% |
-  | Q30 | 0.883 | 0.913 to 0.926 | 0.882 | 0.881 to 0.882 |
-  | Non-N substitutions per Mb | 5,489 | 4,429 to 4,890 | 5,501 to 5,519 | 6,014 to 6,049 |
-  | Inserted, deleted bases per Mb | 210, 299 | 219 to 325, 436 to 498 | 3, 3 to 4 | 5 to 12, 2 to 10 |
-  | Neighbouring quality correlation | 0.67 | 0.65 to 0.66 | 0.16 | 0.36 |
+## Tool development, 24 December 2026
 
-  - Mean identity gaps to real data overlap the gaps between real flowcells, yet other endpoints differ strongly. Mean identity alone is not an adequate endpoint.
-  - The higher substitution rate and lower Q30 for ART follow its training flowcell, so they measure flowcell transfer and are not evidence against ART. Lost quality correlation and near-absent indels also differ from the training data and are model limitations. HG002 and HG005 indels and unmasked substitutions include true variants, so their real rates are upper bounds on sequencing error. The simulators had no variants.
-  - At reported Q10 to Q19 the substitution rate on masked HG002 bases was 6.5 to 7.0% real, 3.1% ART and 3.9% InSilicoSeq.
-  - HG005 reads carry vendor adapter masking. 10.5% contain N and 1.4% end in at least ten N, against 0.1 to 2.4% and none in HG002, which retains adapters. This preprocessing difference enters all trained models. Retraining on unmasked FASTQ is required before any ranking.
-  - InSilicoSeq first emitted 25-base reads because 87 hard-clipped supplementary records in 99,357 set its read length. Training now uses primary records and every simulation is checked for median length and quantity.
-  - ReSeq 1.1 trained in 201 s and fitted qualities in a further 220 s with two threads, then aborted with an out-of-range vector access. It also aborted when simulating its own training reference, without substitution or indel errors, without reference bias, and after refitting on unclipped proper pairs free of N. Cause unresolved. It is recorded as a failure on these data, not as poor fidelity.
+The owner chose to start the tool before milestone one is complete. The note in `mimik-design.md` lists what is deferred.
 
+- **Scoring command.** `pixi run --locked score PROFILE NAME FILES -- COMMAND` compares any simulator with real data and incumbents. Panels exist for hiseq-2500, sequel2-hifi and sequel2-clr. `=` marks a gap within the largest gap between real datasets. It is a development signal. The two PacBio panels compare halves of one library, so their real gap is only a technical floor.
+- **HiSeq training data.** Seven HG005 flowcells without adapter masking replace the vendor BAM. Every tool trains on the same 50,000 pairs at 249 cycles and is scored on five HG002 flowcells of one library, 5,000 pairs each.
+- **InSilicoSeq 2.0.1** crashes on these data unless the fragment length is given explicitly. It now receives the same insert mean and spread as ART.
+- **Mimik 0.1.0** trains and simulates paired Illumina DNA. HiSeq 2500 is the only instrument tried.
+
+| HG002 endpoint | Real | ART | InSilicoSeq | Mimik, two seeds |
+|---|---:|---:|---:|---:|
+| Substitutions per Mb | 3,387 | 2,313 | 2,864 | 4,242 and 4,397 |
+| Inserted, deleted bases per Mb | 11.8, 23.6 | 1.5, 3.2 | 1.3, 0.2 | 11.4 to 13.5, 21.2 to 27.5 |
+| Reads without errors | 69.1% | 58.3% | 58.3% | 63.8 and 64.3% |
+| Neighbouring quality correlation | 0.655 | 0.151 | 0.328 | 0.635 and 0.638 |
+| Clipped reads | 5.15% | 0.12% | 0.24% | 3.3 and 3.6% |
+| Endpoints within real variation | | 8 of 26 | 10 of 26 | 15 and 12 of 26 |
+
+- **What the data required.** Read quality classes for both mates carry the long-range quality pattern. A low-quality read end can collapse, where 47% of bases below Q20 are wrong. The chance rises from zero to about 90% with the length of the low-quality suffix. Errors also vary between reads beyond what quality explains.
+- **Known gaps.** Substitutions are about 25 to 30% too frequent on HG002. A round trip on the training genome shows about 13%, so part is a model error and the rest may be flowcell transfer. Short homopolymer errors are too frequent. Insert size follows the training library, so its gap is expected for every tool.
+- **Caution.** Design choices were made on HG005, but HG002 scores were read between versions. These are development results. The sealed final partition remains untouched.
+- **Not built yet.** Single-end reads, RNA, circular sequences, long reads, built-in profiles and platform checks from read groups. Adapter sequence is fixed to TruSeq. Homopolymer error above ten bases is probably underestimated, because recurrent errors look like variants during training.

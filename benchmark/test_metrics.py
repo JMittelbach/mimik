@@ -5,6 +5,11 @@ from tempfile import TemporaryDirectory
 from metrics import alignments, reads
 
 
+def gaps_calibration(a, b):
+    from score import calibration
+    return calibration(a, b, support=100)
+
+
 class Controls(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -367,6 +372,68 @@ class Controls(unittest.TestCase):
         for bad in [dict(reads=10000, lengths={"50": 25}), dict(reads=9000, lengths={"50": 249})]:
             with self.assertRaisesRegex(ValueError, "unmatched"):
                 check(bad)
+
+    def scored(self, sam, ref, mask=None, qualities=None):
+        """A complete row as the scoring command stores it."""
+        import json
+        path, fq = self.root / "s.sam", self.root / "s.fq"
+        path.write_text(f"@SQ\tSN:chr\tLN:{len(ref)}\n" + "".join(
+            f"r{i}\t0\tchr\t{p}\t60\t{c}\t*\t0\t0\t{q}\t{u}\n" for i, (p, c, q, u) in enumerate(sam)))
+        fq.write_text("".join(f"@r{i}\n{q}\n+\n{u}\n" for i, (_, _, q, u) in enumerate(sam)))
+        row = dict(**reads([fq]), **alignments(path, {"chr": ref}, mask=mask))
+        return json.loads(json.dumps(row))
+
+    def test_scorecard_detects_hidden_failures(self):
+        import random
+        from score import gaps, scalars, show, table
+        rng = random.Random(5)
+        ref = "".join(rng.choices("ACGT", k=400)) + "GAAAAAAAAAAC" + "".join(rng.choices("ACGT", k=400))
+        swap = dict(zip("ACGT", "CGTA"))
+
+        def sample(positions, low):
+            rows = []
+            for i in range(40):
+                q, u = list(ref[i:i + 300]), ["I"] * 300
+                for p in positions(i):
+                    q[p] = swap[q[p]]
+                for p in low(i):
+                    u[p] = "+"
+                rows.append((i + 1, "300M", "".join(q), "".join(u)))
+            return self.scored(rows, ref)
+
+        spread = lambda i: [(37 * i + 60 * k) % 300 for k in range(5)]
+        honest = sample(spread, spread)
+        same = gaps(honest, honest)
+        self.assertTrue(all(v in (0, None) for v in same.values()), same)
+        # Equal identity and equal quality histogram, but qualities no longer mark the errors.
+        shuffled = sample(spread, lambda i: [(p + 11) % 300 for p in spread(i)])
+        g = gaps(honest, shuffled)
+        self.assertEqual((g["identity %"], g["quality distance (Phred)"]), (0, 0))
+        self.assertGreater(gaps_calibration(honest, shuffled), 1)
+        # Equal identity with errors packed together.
+        packed = sample(lambda i: [100 + 2 * k for k in range(5)], spread)
+        g = gaps(honest, packed)
+        self.assertLess(g["identity %"], 1e-9)
+        self.assertGreater(g["clustered errors %"], 90)
+        self.assertGreater(g["sequence context (log2)"], 0)
+        rows = table([honest, honest], {"bad": [packed], "good": [honest]})
+        flag = {r["endpoint"]: r["tools"] for r in rows}["clustered errors %"]
+        self.assertEqual((flag["bad"]["close"], flag["good"]["close"]), (False, True))
+        self.assertIn("Crashed and not scored: x-1.", show(rows, dict(profile="p", failed=["x-1"])))
+
+    def test_scorecard_masks_real_indels_and_long_runs(self):
+        from score import runs, scalars
+        ref = "ACGTGCAT" + "A" * 10 + "CGTACGTTGCA"
+        n = len(ref)
+        keep = {"chr": bytearray([1] * n)}
+        variant = {"chr": bytearray([1] * 8 + [2] * 10 + [1] * 11)}
+        read = (1, "8M1D20M", ref[:8] + ref[9:], "I" * (n - 1))
+        for mask, deleted in [(keep, 1), (variant, 0)]:
+            row = self.scored([read], ref, mask)
+            self.assertEqual(sum(row["masked"]["indels"].values()), deleted)
+            self.assertEqual(row["masked"]["errors_per_read"], {str(deleted): 1})
+            self.assertEqual(scalars(row)["deleted bases /Mb"] > 0, deleted > 0)
+            self.assertEqual(runs(row)[9, 99], [deleted, deleted])
 
     def test_spot_strata(self):
         from acquire import starts

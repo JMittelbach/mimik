@@ -127,6 +127,8 @@ def alignments(path, reference, junctions=(), mask=None):
     masked=defaultdict(lambda:[0,0])
     masked_quality=defaultdict(lambda:[0,0])
     masked_spectrum=Counter()
+    masked_indels=Counter()
+    masked_reads=Counter()
     identity_hist=Counter()
     recurrent_masked={}
     wrong={}
@@ -166,6 +168,7 @@ def alignments(path, reference, junctions=(), mask=None):
             confidence = None if mask is None else mask[chrom]
             unique = 20<=read.mapping_quality<255
             ops = Counter()
+            before = masked["clean"][0] + sum(masked_indels.values()), masked["clean"][1]
             mate=2 if read.is_read2 else 1
             reverse=read.is_reverse
             hard = read.cigartuples[-1 if reverse else 0]
@@ -217,6 +220,8 @@ def alignments(path, reference, junctions=(), mask=None):
                 elif op in (1, 4):
                     ops["ins" if op == 1 else "soft_clip"] += size
                     ops["large_indel"] += size * (op == 1 and size >= 50)
+                    if op == 1 and unique and confidence is not None and 0 < pos < len(ref) and confidence[pos-1] == confidence[pos] == 1:
+                        masked_indels[f"I{size}"] += 1
                     q += size
                 elif op in (2, 3):
                     if op == 3:
@@ -226,6 +231,8 @@ def alignments(path, reference, junctions=(), mask=None):
                     else:
                         ops["del"] += size
                         ops["large_indel"] += size * (size >= 50)
+                        if unique and confidence is not None and all(c == 1 for c in confidence[pos:pos+size]):
+                            masked_indels[f"D{size}"] += 1
                     pos += size
                 elif op == 5:
                     ops["hard_clip"] += size
@@ -234,7 +241,9 @@ def alignments(path, reference, junctions=(), mask=None):
             aligned = sum(ops[key] for key in ("match", "sub", "ins", "del"))
             if not aligned:
                 raise ValueError("mapped record without aligned sequence")
-            details.alignment(read, ref, ops, ops["match"] / aligned)
+            details.alignment(read, ref, ops, ops["match"] / aligned, confidence)
+            if masked["clean"][1] > before[1]:
+                masked_reads[masked["clean"][0] + sum(masked_indels.values()) - before[0]] += 1
             identities.append(ops["match"] / aligned)
             identity_hist[round(identities[-1]*10000)]+=1
             counts["perfect_full"]+=int(ops["match"]==aligned and not (ops["hard_clip"] or ops["soft_clip"] or read.has_tag("SA")))
@@ -252,7 +261,7 @@ def alignments(path, reference, junctions=(), mask=None):
         identities=quantiles(identities),
         identity_basis_points=identity_hist,
         junction_support=junction_support,
-        masked=dict(categories=dict(masked),quality=dict(masked_quality),spectrum=masked_spectrum,
+        masked=dict(categories=dict(masked),quality=dict(masked_quality),spectrum=masked_spectrum,indels=masked_indels,errors_per_read=masked_reads,
                     recurrent=sum(x is None for x in recurrent_masked.values())) if mask is not None else None,
         recurrent=sum(x is None for x in wrong.values()),
         cycle_errors={f"{m}/{c}":v for (m,c),v in cycle_errors.items()},

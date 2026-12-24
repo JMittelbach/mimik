@@ -38,6 +38,10 @@ pixi run --locked spikes
 pixi run --locked sirv
 pixi run --locked sequel
 pixi run --locked illumina
+
+# Score any simulator against a panel. The command runs beside ../ref.fa
+pixi run --locked score hiseq-2500
+pixi run --locked score hiseq-2500 NAME r1.fq r2.fq -- COMMAND ...
 pixi run --locked scaling
 pixi run --locked report data/dev-* data/extra-* data/matched-* data/rna-* data/sv-* data/scale-* data/transfer-*
 ```

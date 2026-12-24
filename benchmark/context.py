@@ -39,7 +39,7 @@ class Context:
         self.joint = defaultdict(list)
         self.by_quality = defaultdict(list)
 
-    def alignment(self, read, ref, ops, identity):
+    def alignment(self, read, ref, ops, identity, mask=None):
         chrom = read.reference_name
         query = read.query_sequence
         self.by_length[len(query).bit_length() - 1].append(identity)
@@ -77,7 +77,7 @@ class Context:
                     self.depth[chrom, p // 100] += 1
                     key = f"{chrom}/{p // 10000}"
                     self.blocks[key, "aligned"] += 1
-                    if p and p + 1 < len(ref):
+                    if p and p + 1 < len(ref) and (mask is None or mask[p] == 1):
                         self.context[ref[p - 1 : p + 2], a != b] += 1
                     if a != b:
                         self.blocks[key, "error"] += 1
@@ -97,12 +97,15 @@ class Context:
             if op in (0, 2, 3, 7, 8):
                 pos += size
         if not ops["known_skip"] and not ops["other_skip"]:
-            self.repeats(chrom, ref, query, anchors, read.reference_start, pos)
+            self.repeats(chrom, ref, query, anchors, read.reference_start, pos, mask)
 
-    def repeats(self, chrom, ref, query, anchors, start, end):
+    def repeats(self, chrom, ref, query, anchors, start, end, mask):
         for m in re.finditer(r"([ACGT])\1{2,}|([ACGT])(?!\2)([ACGT])(?:\2\3){2,}", ref[start:end]):
             left, right = start + m.start() - 1, start + m.end()
             if left not in anchors or right not in anchors:
+                continue
+            # Where truth exists, a repeat near a known variant says nothing about sequencing.
+            if mask is not None and any(c != 1 for c in mask[left:right + 1]):
                 continue
             if query[anchors[left]] != ref[left] or query[anchors[right]] != ref[right]:
                 continue

@@ -35,6 +35,7 @@ r10 = "python benchmark/limit.py r10.py"
 nanosim = "python benchmark/limit.py additional.py nanosim"
 reseq = "python benchmark/limit.py additional.py reseq"
 spikes = "python benchmark/limit.py spikes.py"
+score = "python benchmark/limit.py score.py"
 illumina = "python benchmark/limit.py illumina.py"
 sequel = "python benchmark/limit.py sequel.py"
 sirv = "python benchmark/limit.py sirv.py"
@@ -60,6 +61,7 @@ bowtie2 = ">=2.5.5,<3"
 [environments]
 competitors = { features = ["competitors"], no-default-feature = true }
 additional = { features = ["additional"], no-default-feature = true }
+build = { features = ["build"], no-default-feature = true }
 
 [feature.additional.dependencies]
 nanosim = "3.2.*"
@@ -67,3 +69,11 @@ flux-simulator = "1.2.*"
 reseq = "1.1.*"
 sra-tools = ">=3.4.1,<4"
 fastk = ">=1.2,<2"
+
+[feature.build.dependencies]
+rust = "1.*"
+c-compiler = "*"
+
+[feature.build.tasks]
+build = "cargo build --release"
+check = "cargo test --release"
