@@ -109,7 +109,10 @@ pub fn platform(path: &Path) -> Result<Option<String>> {
     let mut reader = bam::io::reader::Builder.build_from_path(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     let header = reader.read_header().map_err(|e| format!("{} is not a readable BAM: {e}", path.display()))?;
     let mut found: Vec<String> = header.read_groups().values().filter_map(|g| {
-        g.other_fields().iter().find(|(tag, _)| tag.as_ref() == b"PL").map(|(_, v)| v.to_string().to_lowercase())
+        g.other_fields().iter().find(|(tag, _)| tag.as_ref() == b"PL").map(|(_, v)| match v.to_string().to_lowercase() {
+            v if v == "ont" => "nanopore".into(),
+            v => v,
+        })
     }).collect();
     found.sort();
     found.dedup();

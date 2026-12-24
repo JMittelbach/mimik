@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 pub struct Model {
@@ -21,6 +21,7 @@ pub struct Model {
 pub enum Profile {
     Illumina(Illumina),
     Pacbio(Long),
+    Nanopore(Long),
 }
 
 impl Model {
@@ -47,7 +48,7 @@ impl Model {
         let m: Model = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
         match &m.profile {
             Profile::Illumina(p) => p.check(),
-            Profile::Pacbio(p) => p.check(),
+            Profile::Pacbio(p) | Profile::Nanopore(p) => p.check(),
         }.map_err(|e| bad(e.into()))?;
         Ok(m)
     }

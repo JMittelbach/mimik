@@ -215,7 +215,14 @@ def candidate(root, info, name, files, command):
             shutil.copyfile(source, folder / target)
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         ref = {r.name: r.sequence for r in f}
-    row = evaluate(folder, local, info["preset"], ref, (), hg_mask(ref) if info.get("masked") else None)
+    mask = None
+    if (root / "mask.bin").exists():
+        data, mask = (root / "mask.bin").read_bytes(), {}
+        for contig, seq in ref.items():
+            mask[contig], data = data[:len(seq)], data[len(seq):]
+    elif info.get("masked"):
+        mask = hg_mask(ref)
+    row = evaluate(folder, local, info["preset"], ref, (), mask)
     if cost:
         cost["bases_per_s"] = row["bases"] / cost["wall_s"]
         (folder / "cost.json").write_text(json.dumps(cost))

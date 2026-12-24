@@ -471,3 +471,9 @@ class Controls(unittest.TestCase):
                     (dict(source_md5="A"),dict(fastq_md5="B;A"))]:
             with self.assertRaisesRegex(ValueError,"crosses partitions"):
                 validate(dict(training=[],development=[a],final=[b]))
+
+
+class LimitTest(unittest.TestCase):
+    def test_reads_memory_pressure(self):
+        from limit import stalled
+        self.assertEqual(stalled("some avg10=77.50 avg60=1.00 avg300=0.10 total=9\nfull avg10=60.00 avg60=0 avg300=0 total=1\n"), 77.5)

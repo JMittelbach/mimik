@@ -1,0 +1,10 @@
+[package]
+name = "export"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+mimik = { path = ".." }
+noodles = { version = "0.100", features = ["bam", "sam"] }
+[workspace]
+[profile.release]
+debug = false

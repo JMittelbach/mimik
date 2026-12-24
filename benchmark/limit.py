@@ -19,9 +19,14 @@ def available():
     raise RuntimeError("Cannot check available memory")
 
 
+def stalled(text):
+    """Share of the last ten seconds in which some task waited for memory."""
+    return float(text.split("avg10=")[1].split()[0])
+
+
 def monitor(command):
     group = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1])
-    limits = {"memory.max": 6 * GIB, "memory.high": 4 * GIB, "memory.swap.max": 0, "pids.max": 128}
+    limits = {"memory.max": 6 * GIB, "memory.high": "max", "memory.swap.max": 0, "pids.max": 128}
     for metric, expected in limits.items():
         if (group / metric).read_text().strip() != str(expected):
             raise SystemExit(f"Could not enforce {metric}")
@@ -47,6 +52,8 @@ def monitor(command):
             minimum = min(minimum, available())
             if minimum < 5 * GIB or shutil.disk_usage(".").free < 10 * GIB:
                 raise SystemExit("Stopping to preserve workstation headroom")
+            if stalled((group / "memory.pressure").read_text()) > 25:
+                raise SystemExit("Stopping because the job is short of memory")
             try:
                 process.wait(timeout=1)
             except subprocess.TimeoutExpired:
@@ -65,11 +72,12 @@ def monitor(command):
 if __name__ == "__main__":
     if sys.argv[1] == "--monitor":
         sys.exit(monitor(sys.argv[2:]))
-    script = Path(__file__).with_name(sys.argv[1])
+    script = Path(__file__).parent / sys.argv[1]
+    # No soft limit: throttling without swap stalls the job, and systemd-oomd may then kill the whole terminal.
     # A fixed scope name prevents a second benchmark from starting during a run.
     os.execvp("systemd-run", [
-        "systemd-run", "--user", "--scope", "--quiet", "--unit=mimik-benchmark",
-        "--expand-environment=no", "-p", "MemoryHigh=4G", "-p", "MemoryMax=6G",
+        "systemd-run", "--user", "--scope", "--collect", "--quiet", "--unit=mimik-benchmark",
+        "--expand-environment=no", "-p", "MemoryHigh=infinity", "-p", "MemoryMax=6G",
         "-p", "MemorySwapMax=0", "-p", "CPUQuota=200%", "-p", "TasksMax=128",
         sys.executable, __file__, "--monitor", sys.executable, str(script), *sys.argv[2:],
     ])

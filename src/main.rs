@@ -1,20 +1,12 @@
-mod bam;
-mod engine;
-mod fasta;
-mod illumina;
-mod long;
-mod model;
-mod rng;
 
 use clap::{Parser, Subcommand};
-use engine::{Out, Totals};
-use model::{Model, Profile};
+use mimik::engine::{self, Out, Totals};
+use mimik::model::{Model, Profile};
+use mimik::{bam, fasta, illumina, long, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Simulate sequencing reads that behave like real ones.
 #[derive(Parser)]
@@ -54,10 +46,10 @@ enum Command {
         /// FASTA the reads were aligned to
         #[arg(long)]
         reference: PathBuf,
-        /// Aligned paired Illumina or PacBio HiFi reads
+        /// Aligned paired Illumina, PacBio HiFi or Nanopore reads
         #[arg(long)]
         bam: PathBuf,
-        /// illumina or pacbio, read from the BAM when omitted
+        /// illumina, pacbio or nanopore, read from the BAM when omitted
         #[arg(long)]
         platform: Option<String>,
         /// New .mimik file
@@ -137,6 +129,9 @@ fn run(cli: Cli) -> Result<()> {
                 return Err("The model name must end in .mimik.".into());
             }
             let pending = Pending::new(output.clone(), &[&reference, &bam], common.overwrite)?;
+            if let Some(n) = common.threads {
+                rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()?;
+            }
             let stated = bam::platform(&bam)?;
             if let (Some(a), Some(b)) = (&platform, &stated) {
                 if a != b {
@@ -150,13 +145,13 @@ fn run(cli: Cli) -> Result<()> {
                     let (n, x) = (m.reads, m.mean_identity);
                     (Profile::Illumina(m), n, x)
                 }
-                Some("pacbio") => {
+                Some(name @ ("pacbio" | "nanopore")) => {
                     let m = long::train(&bam, &genome)?;
                     let (n, x) = (m.reads, m.mean_identity);
-                    (Profile::Pacbio(m), n, x)
+                    (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, n, x)
                 }
-                Some(other) => return Err(format!("Platform {other} is not supported yet. Use illumina or pacbio.").into()),
-                None => return Err("The BAM does not name its platform. Add --platform illumina or --platform pacbio.".into()),
+                Some(other) => return Err(format!("Platform {other} is not supported yet. Use illumina, pacbio or nanopore.").into()),
+                None => return Err("The BAM does not name its platform. Add --platform illumina, pacbio or nanopore.".into()),
             };
             Model::new(profile).save(&pending.temp)?;
             pending.keep()?;
@@ -177,14 +172,14 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     n
                 }
-                Profile::Pacbio(_) if read_length.is_some() => {
+                Profile::Pacbio(_) | Profile::Nanopore(_) if read_length.is_some() => {
                     return Err("--read-length applies to Illumina only. Long-read lengths come from the model.".into());
                 }
-                Profile::Pacbio(_) => 0,
+                Profile::Pacbio(_) | Profile::Nanopore(_) => 0,
             };
             let names = match &profile {
                 Profile::Illumina(_) => vec![format!("{output}_R1.fastq.gz"), format!("{output}_R2.fastq.gz")],
-                Profile::Pacbio(_) => vec![format!("{output}.fastq.gz")],
+                Profile::Pacbio(_) | Profile::Nanopore(_) => vec![format!("{output}.fastq.gz")],
             };
             let pending = names.into_iter().map(|n| Pending::new(n.into(), &inputs, common.overwrite)).collect::<Result<Vec<_>>>()?;
             if let Some(n) = common.threads {
@@ -201,7 +196,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let live = !common.quiet && std::io::stderr().is_terminal();
             let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp)?)) as Out)).collect::<Result<Vec<_>>>()?;
-            let platform = if matches!(profile, Profile::Illumina(_)) { "illumina" } else { "pacbio" };
+            let platform = match profile { Profile::Illumina(_) => "illumina", Profile::Pacbio(_) => "pacbio", Profile::Nanopore(_) => "nanopore" };
             let mut shown = Instant::now();
             let progress = |f: f64| {
                 if live && shown.elapsed().as_millis() > 100 {
@@ -214,7 +209,7 @@ fn run(cli: Cli) -> Result<()> {
                 Profile::Illumina(model) => {
                     illumina::simulate::run(&illumina::simulate::Job { model, haplotypes, coverage, length, seed }, &mut out, progress)?
                 }
-                Profile::Pacbio(model) => long::run(&long::Job { model, haplotypes, coverage, seed }, &mut out, progress)?,
+                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, haplotypes, coverage, seed }, &mut out, progress)?,
             };
             for o in &mut out {
                 o.flush()?;
