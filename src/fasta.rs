@@ -68,3 +68,12 @@ pub fn runs(seq: &[u8], out: &mut Vec<u8>) {
         i += n;
     }
 }
+
+pub fn gc_percent(seq: &[u8]) -> Option<usize> {
+    let (mut gc, mut n) = (0, 0);
+    for &b in seq {
+        gc += (b == b'G' || b == b'C') as usize;
+        n += (b != b'N') as usize;
+    }
+    (n * 2 > seq.len()).then(|| (gc * 100 + n / 2) / n)
+}

@@ -1,115 +1,22 @@
-use crate::fasta::{code, complement, runs, Contig};
-use crate::model::{low_suffix, quality_group, span, tail_group, Model, BIN, CLASSES, FORMAT, GROUPS, RATIOS, RUN, SHARES, SPANS, TAILS};
+use super::{low_suffix, quality_group, span, tail_group, Illumina, BIN, CLASSES, GROUPS, RATIOS, RUN, SHARES, SPANS, TAILS};
+use crate::bam::{mean, normalise, scan, Read, MAX_INSERT};
+use crate::fasta::{code, complement, gc_percent, runs, Contig};
 use crate::rng::Rng;
 use crate::Result;
-use noodles::bam;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
 use std::path::Path;
 
-const MAX_INSERT: usize = 3000;
 const MIN_DEPTH: u16 = 10;
 /// Reads kept to estimate variation between reads.
 const SAMPLED: usize = 40_000;
-
-/// One primary alignment. Sequence and quality keep the BAM's reference orientation.
-#[derive(Default)]
-struct Read {
-    name: u64,
-    contig: usize,
-    start: usize,
-    mapq: u8,
-    reverse: bool,
-    mate: usize,
-    /// Faces its mate on the same sequence. The aligner's own proper flag rejects long fragments.
-    inward: bool,
-    template: i32,
-    hard: bool,
-    seq: Vec<u8>,
-    qual: Vec<u8>,
-    ops: Vec<(Kind, usize)>,
-}
-
-fn scan(path: &Path, reference: &[Contig], mut visit: impl FnMut(&Read)) -> Result<()> {
-    let mut reader = bam::io::reader::Builder.build_from_path(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-    let header = reader.read_header()?;
-    let mut ids = Vec::new();
-    for (name, info) in header.reference_sequences() {
-        let name = name.to_string();
-        let id = reference.iter().position(|c| c.name == name);
-        if let Some(i) = id {
-            let (want, got) = (usize::from(info.length()), reference[i].seq.len());
-            if want != got {
-                return Err(format!("{name} has {want} bases in the BAM and {got} in the reference. Use the FASTA the reads were aligned to.").into());
-            }
-        }
-        ids.push(id.ok_or(name));
-    }
-    let mut r = Read::default();
-    for record in reader.records() {
-        let record = record?;
-        let flags = record.flags();
-        if flags.is_secondary() || flags.is_supplementary() || flags.is_duplicate() || flags.is_qc_fail() || flags.is_unmapped() {
-            continue;
-        }
-        if !flags.is_segmented() {
-            return Err("The BAM contains single-end reads. This version trains on paired Illumina reads only.".into());
-        }
-        let (Some(id), Some(start)) = (record.reference_sequence_id(), record.alignment_start()) else { continue };
-        r.contig = match &ids[id?] {
-            Ok(i) => *i,
-            Err(name) => return Err(format!("Reads align to {name}, which is missing from the reference.").into()),
-        };
-        r.start = usize::from(start?) - 1;
-        // FNV-1a. Names only link mates and never reach the model.
-        r.name = record.name().map_or(0, |n| {
-            n.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
-        });
-        r.mapq = record.mapping_quality().map_or(0, |q| q.get());
-        r.reverse = flags.is_reverse_complemented();
-        r.mate = flags.is_last_segment() as usize;
-        r.template = record.template_length();
-        r.seq.clear();
-        r.seq.extend(record.sequence().iter());
-        r.qual.clear();
-        r.qual.extend_from_slice(record.quality_scores().as_ref());
-        let size = r.template.unsigned_abs() as usize;
-        // Below one read length the mates overlap completely and the sign carries no orientation.
-        r.inward = !flags.is_mate_unmapped()
-            && r.reverse != flags.is_mate_reverse_complemented()
-            && (1..=MAX_INSERT).contains(&size)
-            && ((r.template > 0) != r.reverse || size <= r.seq.len());
-        r.ops.clear();
-        for op in record.cigar().iter() {
-            let op = op?;
-            r.ops.push((op.kind(), op.len()));
-        }
-        r.hard = r.ops.iter().any(|(k, _)| *k == Kind::HardClip);
-        if r.qual.len() != r.seq.len() || r.seq.is_empty() {
-            return Err("The BAM has reads without base qualities, which this model needs.".into());
-        }
-        visit(&r);
-    }
-    Ok(())
-}
-
-fn mean(q: &[u8]) -> f64 {
-    q.iter().map(|&x| x as f64).sum::<f64>() / q.len() as f64
-}
-
-fn normalise(row: &mut [f32]) {
-    let total: f32 = row.iter().sum();
-    if total > 0.0 {
-        row.iter_mut().for_each(|x| *x /= total);
-    }
-}
 
 /// Eligible for learning errors.
 fn reliable(r: &Read) -> bool {
     r.inward && r.mapq >= 30 && !r.hard
 }
 
-pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
+pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     // Pass one finds read lengths, quality classes and sites that look like variants.
     let mut lengths: HashMap<usize, u64> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
@@ -117,7 +24,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
     let mut depth: Vec<Vec<u16>> = reference.iter().map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<u16>> = reference.iter().map(|_| Vec::new()).collect();
     let mut overrun = false;
-    scan(bam, reference, |r| {
+    scan(bam, reference, true, |r| {
         if !r.hard {
             *lengths.entry(r.seq.len()).or_default() += 1;
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
@@ -220,7 +127,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
     let mut run: Vec<Vec<u8>> = reference.iter().map(|_| Vec::new()).collect();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
-    scan(bam, reference, |r| {
+    scan(bam, reference, true, |r| {
         if r.hard || !supported.contains(&r.seq.len()) {
             return;
         }
@@ -386,10 +293,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
     if pooled.iter().sum::<f32>() == 0.0 {
         return Err("No complete read pairs were found in the BAM.".into());
     }
-    Ok(Model {
-        format: FORMAT,
-        mimik: env!("CARGO_PKG_VERSION").into(),
-        platform: "illumina".into(),
+    Ok(Illumina {
         reads,
         mean_identity: identity / informative.max(1) as f64,
         lengths: supported,
@@ -435,15 +339,6 @@ fn collapsed(r: &Read, reference: &[u8]) -> Option<[[f64; 2]; GROUPS]> {
     }
     let wrong: f64 = groups.iter().map(|g| g[0]).sum();
     (n < 10 || wrong <= 0.65 * n as f64).then_some(groups)
-}
-
-pub fn gc_percent(seq: &[u8]) -> Option<usize> {
-    let (mut gc, mut n) = (0, 0);
-    for &b in seq {
-        gc += (b == b'G' || b == b'C') as usize;
-        n += (b != b'N') as usize;
-    }
-    (n * 2 > seq.len()).then(|| (gc * 100 + n / 2) / n)
 }
 
 /// Sparse rows borrow from the same transition pooled over classes, then over cycles.

@@ -106,21 +106,41 @@ NanoSim 3.2.3 fitted the mismatch and indel models in the HG005 training interva
 
 The owner chose to start the tool before milestone one is complete. The note in `mimik-design.md` lists what is deferred.
 
-- **Scoring command.** `pixi run --locked score PROFILE NAME FILES -- COMMAND` compares any simulator with real data and incumbents. Panels exist for hiseq-2500, sequel2-hifi and sequel2-clr. `=` marks a gap within the largest gap between real datasets. It is a development signal. The two PacBio panels compare halves of one library, so their real gap is only a technical floor.
+- **Scoring command.** `pixi run --locked score PROFILE NAME FILES -- COMMAND` compares any simulator with real data and incumbents. Panels exist for hiseq-2500, sequel2-hifi, sequel2-fly and sequel2-clr. `=` marks a gap within the largest gap between real datasets. It is a development signal. The fly HiFi and CLR panels compare halves of one library, so their real gap is only a technical floor.
 - **HiSeq training data.** Seven HG005 flowcells without adapter masking replace the vendor BAM. Every tool trains on the same 50,000 pairs at 249 cycles and is scored on five HG002 flowcells of one library, 5,000 pairs each.
 - **InSilicoSeq 2.0.1** crashes on these data unless the fragment length is given explicitly. It now receives the same insert mean and spread as ART.
-- **Mimik 0.1.0** trains and simulates paired Illumina DNA. HiSeq 2500 is the only instrument tried.
+- **Mimik 0.1.0** trains and simulates paired Illumina DNA and PacBio HiFi. Only HiSeq 2500 and Sequel II have been tried.
 
-| HG002 endpoint | Real | ART | InSilicoSeq | Mimik, two seeds |
+**HiSeq 2500, HG002**
+
+| Endpoint | Real | ART | InSilicoSeq | Mimik, two seeds |
 |---|---:|---:|---:|---:|
-| Substitutions per Mb | 3,387 | 2,313 | 2,864 | 4,242 and 4,397 |
-| Inserted, deleted bases per Mb | 11.8, 23.6 | 1.5, 3.2 | 1.3, 0.2 | 11.4 to 13.5, 21.2 to 27.5 |
-| Reads without errors | 69.1% | 58.3% | 58.3% | 63.8 and 64.3% |
-| Neighbouring quality correlation | 0.655 | 0.151 | 0.328 | 0.635 and 0.638 |
-| Clipped reads | 5.15% | 0.12% | 0.24% | 3.3 and 3.6% |
-| Endpoints within real variation | | 8 of 26 | 10 of 26 | 15 and 12 of 26 |
+| Substitutions per Mb | 3,387 | 2,347 | 2,858 | 4,350 and 4,352 |
+| Inserted, deleted bases per Mb | 11.8, 23.6 | 1.7, 3.4 | 0.4, 0.4 | 10.6 to 13.1, 30.0 to 32.1 |
+| Reads without errors | 69.1% | 57.7% | 58.4% | 64.0 and 64.2% |
+| Neighbouring quality correlation | 0.655 | 0.151 | 0.328 | 0.635 |
+| Clipped reads | 5.15% | 0.14% | 0.26% | 3.2 and 3.4% |
+| Endpoints within real variation | | 9 of 26 | 10 of 26 | 12 and 11 of 26 |
 
 - **What the data required.** Read quality classes for both mates carry the long-range quality pattern. A low-quality read end can collapse, where 47% of bases below Q20 are wrong. The chance rises from zero to about 90% with the length of the low-quality suffix. Errors also vary between reads beyond what quality explains.
-- **Known gaps.** Substitutions are about 25 to 30% too frequent on HG002. A round trip on the training genome shows about 13%, so part is a model error and the rest may be flowcell transfer. Short homopolymer errors are too frequent. Insert size follows the training library, so its gap is expected for every tool.
+- **Fragment length drives quality.** Pairs longer than about 800 bases average 33 low-quality bases per read against 14. minimap2 does not flag them as proper pairs, so training on that flag lost 9% of reads and made simulated errors look 13% too frequent. Training now uses pairs that face each other.
+- **Transfer.** Against its own training reads Mimik gives 4,245 substitutions per Mb for 4,277 real. The excess on HG002 comes from different libraries, whose fragments are shorter and qualities higher.
+
+**Sequel II HiFi, HG002, six SMRT cells of one 11 kb library**
+
+| Endpoint | Real | CycSim | Mimik, two seeds |
+|---|---:|---:|---:|
+| Substitutions per Mb | 147 | 704 | 234 and 312 |
+| Inserted, deleted bases per Mb | 822, 600 | 1,087, 1,337 | 723 and 856, 1,047 and 1,205 |
+| Error in homopolymers of 9 or more | 14.9% | 5.1% | 14.7 and 18.6% |
+| Bases at Q30 or better | 97.3% | 61.8% | 96.7 and 96.2% |
+| Clipped reads | 22.3% | 20.3% | 22.8 and 22.1% |
+| Endpoints within real variation | | 11 of 25 | 21 and 21 of 25 |
+
+- **What the data required.** Chances of longer and shorter homopolymers by run length and read accuracy class, qualities that respond to run position and error, and a few unrelated bases at 10 to 12% of read ends.
+- **Chemistry.** HG002 used pre-release chemistry 101-490-900, training used 101-644-500. Mimik has too many substitutions and deletions here, which may reflect that.
+- **Small samples.** One cell gives 205 to 285 reads in this region, so real gaps are wide.
+- **Transfer limit.** On the fly library Mimik passes 2 of 25 endpoints and CycSim 8. That library has 19.5 kb reads against 10.4 kb in training. Longer molecules get fewer passes and are less accurate. Strain differences also count as errors there. A model should be trained on the library type it imitates.
+- **Known gaps.** Errors cluster less than in real HiFi reads, and quality calibration differs. Dinucleotide repeats have no model of their own.
 - **Caution.** Design choices were made on HG005, but HG002 scores were read between versions. These are development results. The sealed final partition remains untouched.
-- **Not built yet.** Single-end reads, RNA, circular sequences, long reads, built-in profiles and platform checks from read groups. Adapter sequence is fixed to TruSeq. Homopolymer error above ten bases is probably underestimated, because recurrent errors look like variants during training.
+- **Not built yet.** Single-end reads, RNA, circular sequences, ONT, CLR and built-in profiles. Adapter sequence is fixed to TruSeq. Homopolymer error above ten bases is probably underestimated, because recurrent errors look like variants during training.

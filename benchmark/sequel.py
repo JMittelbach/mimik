@@ -1,4 +1,4 @@
-"""Sequel II CLR and HiFi reads from one Drosophila cross against transferred simulators."""
+"""Sequel II panels. HiFi from HG002 with known variants, then HiFi and CLR from one Drosophila cross."""
 
 import json
 import os
@@ -12,6 +12,7 @@ import pysam
 
 from acquire import DATA, acquire
 from competitors import train
+from development import evaluate, hg_mask, prepare
 from metrics import alignments, reads
 from run import measure
 from score import PANELS, publish
@@ -78,9 +79,37 @@ def job(root, name, preset, tool, seed, target):
     (folder / "metrics.json").write_text(json.dumps(row))
 
 
+def human(root, training, env):
+    """Every SMRT cell of HG002 is one real dataset. Simulators keep what they learned from HG005."""
+    root.mkdir(parents=True, exist_ok=True)
+    ref, _ = prepare(root, 20)
+    if not (root / "training").exists():
+        (root / "training").symlink_to(training)
+    cells = {}
+    with pysam.AlignmentFile(str(DATA / "HG002-sequel2-11kb.bam")) as bam:
+        for r in bam:
+            if not (r.is_secondary or r.is_supplementary):
+                quality = pysam.array_to_qualitystring(r.get_forward_qualities())
+                cells.setdefault(r.query_name.split("/")[0], []).append(f"@{r.query_name}\n{r.get_forward_sequence()}\n+\n{quality}\n")
+    # Matched to the mean yield of one cell.
+    bases = round(sum(len(x.split("\n")[1]) for c in cells.values() for x in c) / len(cells))
+    tools = ["cycsim-11", "cycsim-23"]
+    for name in [*cells, *tools]:
+        folder = root / name
+        folder.mkdir(exist_ok=True)
+        if (folder / "metrics.json").exists():
+            continue
+        if name in cells:
+            (folder / "reads.fq").write_text("".join(cells[name]))
+        else:
+            simulate(folder, "cycsim", int(name.split("-")[1]), dict(bases=bases), len(ref["chr"]))
+        evaluate(folder, ["reads.fq"], "map-hifi", ref, (), hg_mask(ref))
+    publish(root, "map-hifi", sorted(cells), tools, masked=True, target=dict(bases=bases))
+
+
 def main():
     items = acquire()
-    root = PANELS / "sequel2-hifi"
+    root = PANELS / "sequel2-fly"
     root.mkdir(parents=True, exist_ok=True)
     with pysam.FastxFile(str(DATA / "dm6.fa.gz")) as f, (root / "ref.fa").open("w") as out:
         for r in f:
@@ -94,6 +123,7 @@ def main():
     os.environ["PATH"] += os.pathsep + str(env / "bin")
     if not (root / "training/training.json").exists():
         train(root, "map-hifi", next(i for i in items if i["group"] == "HG005" and "ONT" not in i["file"]))
+    human(PANELS / "sequel2-hifi", root / "training", env)
     target = {}
     for mode in ("clr", "hifi"):
         with pysam.FastxFile(str(DATA / f"dmel-{mode}.fastq")) as f:

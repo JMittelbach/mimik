@@ -1,12 +1,16 @@
+mod bam;
+mod engine;
 mod fasta;
+mod illumina;
+mod long;
 mod model;
 mod rng;
-mod simulate;
-mod train;
 
 use clap::{Parser, Subcommand};
+use engine::{Out, Totals};
+use model::{Model, Profile};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, IsTerminal, Write};
+use std::io::{BufWriter, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -36,7 +40,7 @@ enum Command {
         /// Output prefix
         #[arg(long)]
         output: String,
-        /// Bases per mate, limited to lengths seen in training
+        /// Illumina only. Bases per mate, limited to lengths seen in training
         #[arg(long)]
         read_length: Option<usize>,
         /// Reproduces the same reads at any thread count
@@ -50,9 +54,12 @@ enum Command {
         /// FASTA the reads were aligned to
         #[arg(long)]
         reference: PathBuf,
-        /// Aligned paired Illumina reads
+        /// Aligned paired Illumina or PacBio HiFi reads
         #[arg(long)]
         bam: PathBuf,
+        /// illumina or pacbio, read from the BAM when omitted
+        #[arg(long)]
+        platform: Option<String>,
         /// New .mimik file
         #[arg(long)]
         output: PathBuf,
@@ -125,30 +132,61 @@ impl Drop for Pending {
 fn run(cli: Cli) -> Result<()> {
     let clock = Instant::now();
     match cli.command {
-        Command::Train { reference, bam, output, common } => {
+        Command::Train { reference, bam, platform, output, common } => {
             if output.extension().is_none_or(|e| e != "mimik") {
                 return Err("The model name must end in .mimik.".into());
             }
             let pending = Pending::new(output.clone(), &[&reference, &bam], common.overwrite)?;
-            let model = train::train(&bam, &fasta::read(&reference)?)?;
-            model.save(&pending.temp)?;
+            let stated = bam::platform(&bam)?;
+            if let (Some(a), Some(b)) = (&platform, &stated) {
+                if a != b {
+                    return Err(format!("The BAM says its platform is {b}, not {a}.").into());
+                }
+            }
+            let genome = fasta::read(&reference)?;
+            let (profile, reads, identity) = match platform.or(stated).as_deref() {
+                Some("illumina") => {
+                    let m = illumina::train::train(&bam, &genome)?;
+                    let (n, x) = (m.reads, m.mean_identity);
+                    (Profile::Illumina(m), n, x)
+                }
+                Some("pacbio") => {
+                    let m = long::train(&bam, &genome)?;
+                    let (n, x) = (m.reads, m.mean_identity);
+                    (Profile::Pacbio(m), n, x)
+                }
+                Some(other) => return Err(format!("Platform {other} is not supported yet. Use illumina or pacbio.").into()),
+                None => return Err("The BAM does not name its platform. Add --platform illumina or --platform pacbio.".into()),
+            };
+            Model::new(profile).save(&pending.temp)?;
             pending.keep()?;
             if !common.quiet {
-                eprintln!("learned {} illumina reads, {} bases per mate, mean identity {:.3}%, {:.1} s\nsaved {}",
-                    model.reads, model.lengths[0], 100.0 * model.mean_identity, clock.elapsed().as_secs_f64(), output.display());
+                eprintln!("learned from {reads} reads, mean identity {:.3}%, {:.1} s\nsaved {}",
+                    100.0 * identity, clock.elapsed().as_secs_f64(), output.display());
             }
         }
         Command::Dna { reference, model, coverage, output, read_length, seed, common } => {
             let mut inputs: Vec<&Path> = reference.iter().map(|p| p.as_path()).collect();
             inputs.push(&model);
-            let learned = model::Model::load(&model)?;
-            let length = read_length.unwrap_or(learned.lengths[0]);
-            if !learned.lengths.contains(&length) {
-                return Err(format!("The model does not support {length} bases per mate. It learned {:?}.", learned.lengths).into());
-            }
-            let pending = [1, 2].map(|i| Pending::new(format!("{output}_R{i}.fastq.gz").into(), &inputs, common.overwrite));
-            let [a, b] = pending;
-            let (a, b) = (a?, b?);
+            let profile = Model::load(&model)?.profile;
+            let length = match &profile {
+                Profile::Illumina(m) => {
+                    let n = read_length.unwrap_or(m.lengths[0]);
+                    if !m.lengths.contains(&n) {
+                        return Err(format!("The model does not support {n} bases per mate. It learned {:?}.", m.lengths).into());
+                    }
+                    n
+                }
+                Profile::Pacbio(_) if read_length.is_some() => {
+                    return Err("--read-length applies to Illumina only. Long-read lengths come from the model.".into());
+                }
+                Profile::Pacbio(_) => 0,
+            };
+            let names = match &profile {
+                Profile::Illumina(_) => vec![format!("{output}_R1.fastq.gz"), format!("{output}_R2.fastq.gz")],
+                Profile::Pacbio(_) => vec![format!("{output}.fastq.gz")],
+            };
+            let pending = names.into_iter().map(|n| Pending::new(n.into(), &inputs, common.overwrite)).collect::<Result<Vec<_>>>()?;
             if let Some(n) = common.threads {
                 rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()?;
             }
@@ -156,33 +194,38 @@ fn run(cli: Cli) -> Result<()> {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
             });
             let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
-            let genome = simulate::genome(&haplotypes);
+            let genome = engine::genome(&haplotypes);
             if !common.quiet {
-                eprintln!("{:.1} Mb genome, {} haplotype(s), {coverage}x, {length} bases per mate, seed {seed}",
+                eprintln!("{:.1} Mb genome, {} haplotype(s), {coverage}x, seed {seed}",
                     genome / 1e6, haplotypes.len());
             }
             let live = !common.quiet && std::io::stderr().is_terminal();
-            let mut out: [Box<dyn Write>; 2] = [
-                Box::new(BufWriter::new(File::create(&a.temp)?)),
-                Box::new(BufWriter::new(File::create(&b.temp)?)),
-            ];
-            let job = simulate::Job { model: &learned, haplotypes: &haplotypes, coverage, length, seed };
+            let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp)?)) as Out)).collect::<Result<Vec<_>>>()?;
+            let platform = if matches!(profile, Profile::Illumina(_)) { "illumina" } else { "pacbio" };
             let mut shown = Instant::now();
-            let totals = simulate::run(&job, &mut out, |f| {
+            let progress = |f: f64| {
                 if live && shown.elapsed().as_millis() > 100 {
-                    eprint!("\rmimicking illumina reads... {:.0}%", 100.0 * f);
+                    eprint!("\rmimicking {platform} reads... {:.0}%", 100.0 * f);
                     shown = Instant::now();
                 }
-            })?;
+            };
+            let haplotypes = &haplotypes;
+            let totals: Totals = match &profile {
+                Profile::Illumina(model) => {
+                    illumina::simulate::run(&illumina::simulate::Job { model, haplotypes, coverage, length, seed }, &mut out, progress)?
+                }
+                Profile::Pacbio(model) => long::run(&long::Job { model, haplotypes, coverage, seed }, &mut out, progress)?,
+            };
             for o in &mut out {
                 o.flush()?;
             }
             drop(out);
-            a.keep()?;
-            b.keep()?;
+            for p in pending {
+                p.keep()?;
+            }
             if !common.quiet {
-                eprintln!("{}{} reads in {} pairs, {:.2}x, mean identity {:.3}%, {:.1} s", if live { "\r" } else { "" },
-                    totals.reads, totals.reads / 2, totals.genomic as f64 / genome, 100.0 * totals.mean_identity(),
+                eprintln!("{}{} reads, {:.2}x, mean identity {:.3}%, {:.1} s", if live { "\r" } else { "" },
+                    totals.reads, totals.genomic as f64 / genome, 100.0 * totals.mean_identity(),
                     clock.elapsed().as_secs_f64());
             }
         }

@@ -2263,6 +2263,23 @@
       "purpose": "real flowcell variation and independent-sample transfer",
       "annotation": "five flowcells, instruments D00360 and HISEQ1. One library, nominal insert 350. The S3 object still contains the repeated records GIAB reported fixed in February 2019, collapsed by extract",
       "sha256": "404b6eb7dfc5f63d2d63225f1b10f57d9784055b807b2e6855258cf96bfa8db1"
+    },
+    {
+      "file": "HG002-sequel2-11kb.bam",
+      "url": "https://giab.s3.amazonaws.com/data/AshkenazimTrio/HG002_NA24385_son/PacBio_SequelII_CCS_11kb/HG002.SequelII.pbmm2.hs37d5.whatshap.haplotag.RTG.10x.trio.bam",
+      "sha256": "af70cc48699bd6b2ccac7e2da616b983107a198c9508852b21508c150ae086f4",
+      "group": "HG002",
+      "sample": "HG002",
+      "study": "GIAB HG002",
+      "region": "20:10000001-10500000",
+      "assembly": "GRCh37",
+      "platform": "Sequel II CCS",
+      "lab": "unknown",
+      "chemistry": "101-490-900",
+      "basecaller": "5.0.0",
+      "protocol": "WGS",
+      "purpose": "held-out sample for the sequel2-hifi panel",
+      "annotation": "six SMRT cells of one 11 kb library, pre-release chemistry 0.9. Training HG005 uses 101-644-500"
     }
   ],
   "final": [

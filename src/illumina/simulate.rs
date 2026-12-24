@@ -1,10 +1,8 @@
-use crate::fasta::{code, complement, runs, Contig};
-use crate::model::{low_suffix, quality_group, span, tail_group, Model, BIN, CLASSES, RATIOS, RUN};
+use crate::fasta::{code, complement, gc_percent, runs, Contig};
+use super::{low_suffix, quality_group, span, tail_group, Illumina, BIN, CLASSES, RATIOS, RUN};
+use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::rng::{Alias, Rng};
-use crate::train::gc_percent;
 use crate::Result;
-use flate2::{write::GzEncoder, Compression};
-use rayon::prelude::*;
 use std::io::Write;
 
 /// Pairs per independently seeded block.
@@ -34,39 +32,13 @@ fn threshold(p: &[f32]) -> Vec<u32> {
     p.iter().map(|&x| (x as f64 * u32::MAX as f64) as u32).collect()
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct Totals {
-    pub reads: u64,
-    /// Read bases copied from the reference, adapters excluded.
-    pub genomic: u64,
-    pub identity: f64,
-    scored: u64,
-}
-
-impl Totals {
-    fn add(&mut self, o: &Totals) {
-        self.reads += o.reads;
-        self.genomic += o.genomic;
-        self.identity += o.identity;
-        self.scored += o.scored;
-    }
-    pub fn mean_identity(&self) -> f64 {
-        self.identity / self.scored.max(1) as f64
-    }
-}
-
 pub struct Job<'a> {
-    pub model: &'a Model,
+    pub model: &'a Illumina,
     /// One entry per haplotype.
     pub haplotypes: &'a [Vec<Contig>],
     pub coverage: f64,
     pub length: usize,
     pub seed: u64,
-}
-
-struct Place<'a> {
-    hap: usize,
-    contig: &'a Contig,
 }
 
 #[derive(Default)]
@@ -78,17 +50,11 @@ struct Work {
     qual: Vec<u8>,
 }
 
-/// Mean known bases per haplotype. Unknown bases yield no reads, so they do not count towards depth.
-pub fn genome(haplotypes: &[Vec<Contig>]) -> f64 {
-    let known: usize = haplotypes.iter().flatten().map(|c| c.seq.iter().filter(|&&b| b != b'N').count()).sum();
-    known as f64 / haplotypes.len() as f64
-}
-
 fn pairs(haplotypes: &[Vec<Contig>], coverage: f64, length: usize) -> u64 {
     (coverage * genome(haplotypes) / (2 * length) as f64).round().max(1.0) as u64
 }
 
-pub fn run(job: &Job, out: &mut [Box<dyn Write>; 2], mut progress: impl FnMut(f64)) -> Result<Totals> {
+pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
     let m = job.model;
     let mut insert = Vec::with_capacity(m.insert.len());
     m.insert.iter().for_each(|&x| insert.push(insert.last().unwrap_or(&0.0) + x as f64));
@@ -109,56 +75,21 @@ pub fn run(job: &Job, out: &mut [Box<dyn Write>; 2], mut progress: impl FnMut(f6
         ins: threshold(&m.ins),
         del: threshold(&m.del),
     };
-    // Contigs are drawn by known bases, so gaps receive no share.
-    let mut places = Vec::new();
-    let mut ends = Vec::new();
-    let mut known = 0;
-    for (hap, contigs) in job.haplotypes.iter().enumerate() {
-        for contig in contigs {
-            let n = contig.seq.iter().filter(|&&b| b != b'N').count();
-            if contig.seq.len() >= job.length && n * 2 > contig.seq.len().min(2 * job.length) {
-                known += n;
-                places.push(Place { hap: hap + 1, contig });
-                ends.push(known);
-            }
-        }
-    }
-    if places.is_empty() {
-        return Err(format!("No reference sequence has {} known bases, the length of one read.", job.length).into());
-    }
+    // Half the bases must be known, or placing a fragment would mostly fail.
+    let places = Genome::new(job.haplotypes, job.length)?;
     let total = pairs(job.haplotypes, job.coverage, job.length);
-    let blocks = total.div_ceil(BLOCK);
-    let batch = rayon::current_num_threads() as u64 * 4;
-    let mut totals = Totals::default();
-    let mut at = 0;
-    while at < blocks {
-        let end = (at + batch).min(blocks);
-        // Finished blocks wait only for their own batch, which bounds memory.
-        let done: Vec<_> = (at..end).into_par_iter().map(|b| {
-            let first = b * BLOCK;
-            block(job, &tables, &places, &ends, first, BLOCK.min(total - first), &mut Rng::new(job.seed, b))
-        }).collect();
-        for r in done {
-            let (text, t) = r?;
-            totals.add(&t);
-            for (o, x) in out.iter_mut().zip(&text) {
-                o.write_all(x)?;
-            }
-        }
-        at = end;
-        progress(at as f64 / blocks as f64);
-    }
-    Ok(totals)
+    engine::run(total.div_ceil(BLOCK), job.seed, out, progress, |b, rng| {
+        let first = b * BLOCK;
+        block(job, &tables, &places, first, BLOCK.min(total - first), rng)
+    })
 }
 
-type Block = std::result::Result<([Vec<u8>; 2], Totals), String>;
-
-fn block(job: &Job, t: &Tables, places: &[Place], ends: &[usize], first: u64, n: u64, rng: &mut Rng) -> Block {
+fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64, rng: &mut Rng) -> Block {
     let mut text = [Vec::new(), Vec::new()];
     let mut totals = Totals::default();
     let mut w = Work::default();
     for id in first..first + n {
-        let (place, start, size) = fragment(job, t, places, ends, rng)?;
+        let (place, start, size) = fragment(job, t, places, rng)?;
         let source = &place.contig.seq[start..start + size];
         w.frag.clear();
         w.frag.extend_from_slice(source);
@@ -187,19 +118,12 @@ fn block(job: &Job, t: &Tables, places: &[Place], ends: &[usize], first: u64, n:
             totals.scored += 1;
         }
     }
-    // Concatenated gzip members form one valid file.
-    let packed = text.map(|x| {
-        let mut z = GzEncoder::new(Vec::with_capacity(x.len() / 2), Compression::new(4));
-        z.write_all(&x).unwrap();
-        z.finish().unwrap()
-    });
-    Ok((packed, totals))
+    Ok((text.map(compress).into(), totals))
 }
 
-fn fragment<'a>(job: &Job, t: &Tables, places: &'a [Place<'a>], ends: &[usize], rng: &mut Rng) -> std::result::Result<(&'a Place<'a>, usize, usize), String> {
+fn fragment<'a>(job: &Job, t: &Tables, places: &'a Genome<'a>, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), String> {
     for _ in 0..100_000 {
-        let u = rng.below(*ends.last().unwrap());
-        let place = &places[ends.partition_point(|&e| e <= u)];
+        let place = places.pick(rng);
         let len = place.contig.seq.len();
         let x = rng.unit() * t.insert[t.insert.len() - 1];
         let size = t.insert.partition_point(|&v| v <= x);
@@ -224,7 +148,7 @@ fn fragment<'a>(job: &Job, t: &Tables, places: &'a [Place<'a>], ends: &[usize], 
 
 /// Writes one read. Returns template bases consumed, matching bases, aligned columns and genomic read bases.
 #[allow(clippy::too_many_arguments)]
-fn sequence(m: &Model, t: &Tables, mate: usize, class: usize, length: usize, template: &[u8], run: &mut Vec<u8>,
+fn sequence(m: &Illumina, t: &Tables, mate: usize, class: usize, length: usize, template: &[u8], run: &mut Vec<u8>,
             seq: &mut Vec<u8>, qual: &mut Vec<u8>, rng: &mut Rng) -> (usize, usize, usize, usize) {
     let (k, bins) = (m.alphabet.len(), m.bins());
     runs(&template[..template.len().min(length + 100)], run);
