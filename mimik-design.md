@@ -4,6 +4,8 @@
 
 **Build and independently validate the benchmark first.** Complete section 1 before implementing Mimik's simulator or trainer. Run existing simulators and deliberate test cases first. A plan, an empty benchmark runner or a collection of plots alone does not complete this milestone.
 
+> **Owner decision, 24 December 2026.** Development of the tool starts before milestone one is complete. The benchmark first needs only version control, one scoring command for any candidate and clean HiSeq 2500 training data. Work begins with a minimal train-to-FASTQ path for HiSeq 2500 DNA, then PacBio HiFi. The remaining section 1 work is deferred, not dropped. Add evidence for each profile before building it, RNA validation before RNA mode, structural variant and assembly tests once long reads exist, remaining competitors before any superiority claim, and calibrated statistics and the sealed final test before release. Until then results are exploratory, and no profile is validated.
+
 Mimik should generate reads that behave like real sequencing data, including the errors that make downstream analyses difficult. It should be easy to run on consumer hardware. Maximise throughput and minimise peak memory while preserving fidelity. There is no fixed time, RAM or speedup target.
 
 **Decision authority.** The product scope, commands, argument names, defaults and terminal layouts below are agreed. Ask the owner before changing the public interface. Codex owns the statistical research, implementation choices and benchmark design within these requirements. Items labelled *proposed* are engineering decisions to verify. Command examples describe the intended software. No model or performance result is claimed here.
