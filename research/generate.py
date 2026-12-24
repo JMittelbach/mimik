@@ -11,10 +11,16 @@ def draw(p):
     return len(p)-1
 
 @nb.njit(cache=True)
-def sample(seed, ends, b, base, ln, grp, dim, fg, fl, fs, ff, d, rg, rl, sg, sl, zg, zl, ss, sf, f2, called, T, init, pi, pq, alpha, step, call, qual, stop):
+def past(a, b, step, slope):
+    """Group of the previous quality, with its change against the one before."""
+    if not slope: return a//step
+    m = a-b; return a//step*5 + (0 if m < -7 else 1 if m < -1 else 2 if m < 2 else 3 if m < 8 else 4)
+
+@nb.njit(cache=True)
+def sample(seed, ends, b, base, ln, grp, dim, fg, fl, fs, ff, d, rg, rl, sg, sl, zg, zl, ss, sf, f2, called, T, init, pi, pq, alpha, step, slope, call, qual, stop):
     np.random.seed(seed); o = 0; P = pq.shape[2]
     for r in range(len(ends)-1):
-        c = draw(pi); k = -1; prev = P-1; gone = False
+        c = draw(pi); k = -1; e1 = e2 = 93; prev = past(93, 93, step, slope); gone = False
         for t in range(ends[r], ends[r+1]):
             k = draw(init[c]) if k < 0 else draw(T[c, k])
             L = min(ln[t], RUN-1); g = grp[t]; G = rg[b[t], L]*fg[t]*sg[k, g]; S = rl[b[t], L]*fl[t]*sl[k, g]; z = min(1.0, .9/(G+S)); u = np.random.random(); chg = 0
@@ -24,16 +30,16 @@ def sample(seed, ends, b, base, ln, grp, dim, fg, fl, fs, ff, d, rg, rl, sg, sl,
             if n and np.random.random() < min(.5, ss[k]*fs[t]*ln[t]): sub = np.random.randint(n)
             for j in range(n):
                 tag = 30 if j == sub else (g*3 + (0 if j == 0 else 2 if j == n-1 else 1))*2 + (chg != 0 or (gone and j == 0))
-                q = draw(pq[tag, d[t], prev, :, k]); prev = alpha[q]//step; qual[o] = alpha[q]; call[o] = draw(np.exp(called[dim[t]])) if j == sub else base[t]; o += 1
+                q = draw(pq[tag, d[t], prev, :, k]); e2 = e1; e1 = alpha[q]; prev = past(e1, e2, step, slope); qual[o] = alpha[q]; call[o] = draw(np.exp(called[dim[t]])) if j == sub else base[t]; o += 1
             if np.random.random() < min(.5, sf[k]*ff[t]*ln[t]):
-                for _ in range(1 + draw(np.exp(f2))): q = draw(pq[31, d[t], prev, :, k]); prev = alpha[q]//step; qual[o] = alpha[q]; call[o] = np.random.randint(4); o += 1
+                for _ in range(1 + draw(np.exp(f2))): q = draw(pq[31, d[t], prev, :, k]); e2 = e1; e1 = alpha[q]; prev = past(e1, e2, step, slope); qual[o] = alpha[q]; call[o] = np.random.randint(4); o += 1
             gone = n == 0
         stop[r] = o
     return o
 
 def from_hmm(m, d, seed):
     x = m.prepare(d); fg, fl, fs, ff, dg = m.factors(x); N = int(d['len'].sum()*1.3)+1000; call, qual, stop = np.empty(N, np.uint8), np.empty(N, np.uint8), np.empty(len(d['ends'])-1, np.int64)
-    a = (x['ends'], x['b'], d['base'].astype(np.int64), x['len'], x['grp'], x['dim'], fg, fl, fs, ff, dg, *m.run, *m.sg, *m.sz, m.ss, m.sf, m.f2, m.called, m.T, m.init, m.pi, np.exp(m.lq), m.alpha.astype(np.int64), m.prev, call, qual, stop)
+    a = (x['ends'], x['b'], d['base'].astype(np.int64), x['len'], x['grp'], x['dim'], fg, fl, fs, ff, dg, *m.run, *m.sg, *m.sz, m.ss, m.sf, m.f2, m.called, m.T, m.init, m.pi, np.exp(m.lq), m.alpha.astype(np.int64), m.prev, m.slope, call, qual, stop)
     t = time.time(); o = sample(seed, *a); return call[:o], qual[:o], stop, time.time()-t
 
 def from_net(p, d, R, seed):

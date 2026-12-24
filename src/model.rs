@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 pub struct Model {

@@ -1,23 +1,22 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{low_suffix, quality_group, span, tail_group, Illumina, BIN, CLASSES, RATIOS, RUN};
+use super::{extend, low_suffix, quality_group, rows, span, tail_group, Illumina, ADAPTER, BIN, LEVELS, NONE, RATIOS, RUN};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
+use crate::net::{draw, State};
 use crate::rng::{Alias, Rng};
 use crate::Result;
 use std::io::Write;
 
 /// Pairs per independently seeded block.
 const BLOCK: u64 = 4096;
-/// Bases read when a fragment ends before the read does.
-const ADAPTER: [&[u8]; 2] = [b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA", b"AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT"];
 const BASES: [u8; 4] = *b"ACGT";
 
 /// Sampling tables derived from a model.
 struct Tables {
     insert: Vec<f64>,
     gc: Vec<f32>,
-    class: Alias,
-    first: Alias,
-    next: Alias,
+    /// Level of read one by fragment length group, then of read two given both.
+    one: Alias,
+    two: Alias,
     called: Alias,
     ins_size: Alias,
     del_size: Alias,
@@ -46,6 +45,7 @@ struct Work {
     frag: Vec<u8>,
     flip: Vec<u8>,
     run: Vec<u8>,
+    ahead: Vec<u8>,
     seq: Vec<u8>,
     qual: Vec<u8>,
 }
@@ -59,13 +59,11 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     let mut insert = Vec::with_capacity(m.insert.len());
     m.insert.iter().for_each(|&x| insert.push(insert.last().unwrap_or(&0.0) + x as f64));
     let top = m.gc.iter().cloned().fold(0.0, f32::max);
-    let k = m.alphabet.len();
     let tables = Tables {
         insert,
         gc: m.gc.iter().map(|x| x / top).collect(),
-        class: Alias::new(&m.class, CLASSES * CLASSES),
-        first: Alias::new(&m.first, k),
-        next: Alias::new(&m.next, k),
+        one: Alias::new(&m.level.chunks(LEVELS).map(|x| x.iter().sum()).collect::<Vec<f32>>(), LEVELS),
+        two: Alias::new(&m.level, LEVELS),
         called: Alias::new(&m.called, 4),
         ins_size: Alias::new(&m.ins_size, m.ins_size.len()),
         del_size: Alias::new(&m.del_size, m.del_size.len()),
@@ -97,13 +95,14 @@ fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64, rng: &mut R
         w.flip.extend(source.iter().rev().map(|&b| complement(b)));
         // Either strand can carry read one.
         let forward = rng.next() >> 63 == 0;
-        let class = t.class.sample(span(size), rng);
+        let one = t.one.sample(span(size), rng);
+        let levels = [one, t.two.sample(span(size) * LEVELS + one, rng)];
         for mate in 0..2 {
             let plus = forward == (mate == 0);
             let template = if plus { &w.frag } else { &w.flip };
-            let c = [class / CLASSES, class % CLASSES][mate];
+            let level = levels[mate];
             let (used, right, aligned, genomic) =
-                sequence(job.model, t, mate, c, job.length, template, &mut w.run, &mut w.seq, &mut w.qual, rng);
+                sequence(job.model, t, mate, level, job.length, template, &mut w.run, &mut w.ahead, &mut w.seq, &mut w.qual, rng);
             let (a, b) = if plus { (start, start + used) } else { (start + size - used, start + size) };
             let o = &mut text[mate];
             write!(o, "@read_{} hap={} ref={}:{}-{} strand={}\n", id + 1, place.hap, place.contig.name, a + 1, b,
@@ -148,23 +147,26 @@ fn fragment<'a>(job: &Job, t: &Tables, places: &'a Genome<'a>, rng: &mut Rng) ->
 
 /// Writes one read. Returns template bases consumed, matching bases, aligned columns and genomic read bases.
 #[allow(clippy::too_many_arguments)]
-fn sequence(m: &Illumina, t: &Tables, mate: usize, class: usize, length: usize, template: &[u8], run: &mut Vec<u8>,
+fn sequence(m: &Illumina, t: &Tables, mate: usize, level: usize, length: usize, template: &[u8], run: &mut Vec<u8>, ahead: &mut Vec<u8>,
             seq: &mut Vec<u8>, qual: &mut Vec<u8>, rng: &mut Rng) -> (usize, usize, usize, usize) {
     let (k, bins) = (m.alphabet.len(), m.bins());
     runs(&template[..template.len().min(length + 100)], run);
     seq.clear();
     qual.clear();
-    let (mut at, mut last, mut prev) = (0, 0, 0);
+    let (mut at, mut last, mut prev) = (0, [k; 2], 0);
     let (mut right, mut aligned, mut genomic, mut extra) = (0, 0, 0, 0);
-    let group = mate * CLASSES + class;
+    let group = mate * LEVELS + level;
+    ahead.clear();
+    ahead.extend_from_slice(&template[..template.len().min(length + 3)]);
+    extend(ahead, mate, length);
     // Qualities come first, because a poor end decides whether the read collapses there.
+    let (mut state, mut weights) = (State::default(), [0f32; 94]);
     for cycle in 0..length {
-        last = if cycle == 0 {
-            t.first.sample(group, rng)
-        } else {
-            t.next.sample(((group * bins) + cycle / BIN) * k + last, rng)
-        };
-        qual.push(last as u8);
+        let rows = rows(ahead, cycle, mate, level, last, m.lengths[0], k);
+        m.net.tick(&rows, &mut state);
+        m.net.quality(NONE, &state, &mut weights[..k]);
+        last = [draw(&weights[..k], rng), last[0]];
+        qual.push(last[0] as u8);
     }
     let suffix = low_suffix(qual.iter().map(|&q| m.alphabet[q as usize]));
     let factor = rng.gamma(m.spread as f64);

@@ -5,9 +5,11 @@ warnings.filterwarnings('ignore'); W = 200
 def features(prefix):
     """Windows of 200 steps, and whole reads. Only confident sequence away from known variants."""
     st, bs, rd = (np.fromfile(f'{prefix}.{k}', t) for k, t in (('steps',ST),('bases',BS),('reads',RD))); b0 = np.concatenate([[0], np.cumsum(st['nb'], dtype=np.int64)]); n = np.bincount(st['read'], minlength=len(rd)); s0 = np.concatenate([[0], np.cumsum(n)]); X, G = [], []; Y = []
+    rng = np.random.default_rng(3)
     for r in range(len(rd)):
-        rows = []
-        for a in range(s0[r]+1, s0[r+1]-W, W):
+        rows = []; lo, hi = s0[r], s0[r+1]
+        if hi-lo > TRUNC: lo += rng.integers(0, hi-lo-TRUNC+1); hi = lo+TRUNC   # reads from the tool are cut like the real ones
+        for a in range(lo+1, hi-W, W):
             s = st[a:a+W]; c = s['clean'] > 0
             if c.mean() < .9: continue
             q = bs['q'][b0[a]:b0[a+W]].astype(float)

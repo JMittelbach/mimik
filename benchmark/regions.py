@@ -35,6 +35,8 @@ def truth(sample, windows):
 def run_of(read, profile, item):
     if profile.startswith("ont"):
         return item["flowcell"]
+    if profile.startswith("nova"):  # all samples shared one flow cell
+        return item["sample"]
     return read.query_name.split("/")[0] if "hifi" in profile else read.query_name.split(":")[2]
 
 
@@ -69,7 +71,9 @@ def build(profile, limit=6000):
     root = ROOT / profile
     root.mkdir(parents=True, exist_ok=True)
     (root / "ref.fa").write_text("".join(f">{w['chrom']}\n{w['dna']}\n" for w in windows))
-    status = truth(items[0]["sample"], windows)
+    # Where several samples are pooled, a base must be confident and free of variants in all of them.
+    each = [truth(sample, windows) for sample in sorted({i["sample"] for i in items})]
+    status = {w["chrom"]: [1 if all(s == 1 for s in x) else 0 for x in zip(*(t[w["chrom"]] for t in each))] for w in windows}
     (root / "truth.bin").write_bytes(b"".join(bytes(status[w["chrom"]]) for w in windows))
     # The trainer skips N, so known variants and unverified sequence cannot be learned as errors.
     (root / "masked.fa").write_text("".join(

@@ -60,7 +60,9 @@ def accumulate(a, b, b0, clean, d, tag, pg, q, gam, w, cq, base, ln, grp, fg, fl
             for k in range(K): cq[tag[x], d[t], pg[x], q[x], k] += w*gam[i, k]
 
 class HMM:
-    def __init__(s, C=1, K=10, moving=False, wide=False, D=1, prev=10, bases4=False, name=''):
+    slope = False
+    def __init__(s, C=1, K=10, moving=False, wide=False, D=1, prev=10, bases4=False, slope=False, name=''):
+        s.slope = slope
         s.C, s.K, s.moving, s.wide, s.D, s.prev, s.bases4, s.name = C, K, moving, wide, D, prev, bases4, name
     def prepare(s, d):
         """Model inputs from raw data."""
@@ -71,6 +73,9 @@ class HMM:
         lg = np.minimum(d['len'], 3) - 1
         x['c5'] = five*3 + lg; x['c7'] = ((c[:, 2]*4 + c[:, 5])*1024 + five)*3 + lg
         x['qi'] = s.qi[np.minimum(d['q'], 93)]; x['pg'] = np.minimum(d['pq']//s.prev, 93//s.prev).astype(np.int64); x['pg'][d['b0'][d['ends'][:-1]]] = 93//s.prev
+        s.P = 93//s.prev + 1
+        if s.slope:
+            q = d['q'].astype(int); a = d['pq'].astype(int); b = np.r_[93, 93, q[:-2]]; m = np.digitize(a - b, (-7, -1, 2, 8)); x['pg'] = x['pg']*5 + m; s.P *= 5
         x['clean'] = d['clean'].copy()
         return x
     def factors(s, x):
@@ -110,7 +115,7 @@ class HMM:
         s.sz = [v - np.log(np.exp(v).sum(1, keepdims=True)) for v in s.sz]
         s.f2 = np.log(np.bincount(x['forn'][forn > 0], minlength=3)[1:]/max(1, forn.sum()) + 1e-3)
         cd = np.full((16, 4), 1.0); m = sub > 0; np.add.at(cd, (x['dim'][m], (x['sub'][m]-1) % 4), 1); cd[np.arange(16), np.arange(16) % 4] = 1e-9; s.called = np.log(cd/cd.sum(1, keepdims=True))
-        nq = len(used); shape = (32, s.D, 93//s.prev+1, nq, K)
+        nq = len(used); shape = (32, s.D, s.P, nq, K)
         cq = np.zeros(shape); first_counts(x['b0'], ok, s.group_of[x['c7']] if s.wide else np.zeros(n, np.int64), x['tag'], x['pg'], x['qi'], G, cq); s.mstep(x, G, cq)
         last = -1e99
         for it in range(iters):

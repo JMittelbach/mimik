@@ -141,7 +141,7 @@ def build(profile):
     env = Path(os.environ["CONDA_PREFIX"]).parent
     illumina = PRESETS.get(profile.split("-")[0]) == "sr"
     preset = PRESETS.get(profile.split("-")[0], "map-hifi")
-    root = PANELS / profile
+    root = PANELS / f"{profile}-38"
     root.mkdir(parents=True, exist_ok=True)
     (root / "ref.fa").write_text("".join(f">{w['chrom']}\n{w['dna']}\n" for w in windows))
     mask = truth("HG002", windows)

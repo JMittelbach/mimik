@@ -468,6 +468,31 @@
       "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
       "panel": "windows",
       "study": "GIAB HG003"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "study": "GIAB HG003",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG003-benchmark.bed",
+      "url": "https://giab.s3.amazonaws.com/release/AshkenazimTrio/HG003_NA24149_father/NISTv4.2.1/GRCh38/HG003_GRCh38_1_22_v4.2.1_benchmark_noinconsistent.bed",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "652afd3046705af3200f9c87c255fef11bb212dd76c75a19999c9b2df8a3180c"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "study": "GIAB HG003",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG003-benchmark.vcf",
+      "url": "https://giab.s3.amazonaws.com/release/AshkenazimTrio/HG003_NA24149_father/NISTv4.2.1/GRCh38/HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+      "region": "chr11:29165001-29465000 chr13:48899001-49199000 chr16:59075001-59375000 chr10:27631001-27931000 chr7:130366001-130666000 chr18:74183001-74483000 chr12:12984001-13284000 chr15:43450001-43750000 chr2:85089001-85389000 chr9:135677001-135977000",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "15fc65d0c0155740370c96320652c4d051b3c65a9150ca5b391cdea828d23787"
     }
   ],
   "development": [
