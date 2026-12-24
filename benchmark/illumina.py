@@ -29,10 +29,11 @@ def full_length(folder):
 
 
 def inserts(path):
-    """Robust location and scale of proper-pair inserts in the training sample."""
+    """Robust location and scale of inserts in the training sample. The aligner's proper flag would drop
+    fragments above about 800 bases, so pairs only need to face each other."""
     with pysam.AlignmentFile(str(path)) as bam:
-        sizes = [r.template_length for r in bam if r.is_proper_pair and r.template_length > 0
-                 and r.mapping_quality >= 20 and not r.is_secondary and not r.is_supplementary]
+        sizes = [r.template_length for r in bam if 0 < r.template_length <= 3000 and not r.is_reverse
+                 and r.mate_is_reverse and r.mapping_quality >= 20 and not r.is_secondary and not r.is_supplementary]
     centre = median(sizes)
     return round(centre), round(1.4826 * median(abs(s - centre) for s in sizes))
 

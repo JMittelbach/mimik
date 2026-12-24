@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, runs, Contig};
-use crate::model::{low_suffix, quality_group, tail_group, Model, BIN, CLASSES, RATIOS, RUN};
+use crate::model::{low_suffix, quality_group, span, tail_group, Model, BIN, CLASSES, RATIOS, RUN};
 use crate::rng::{Alias, Rng};
 use crate::train::gc_percent;
 use crate::Result;
@@ -166,7 +166,7 @@ fn block(job: &Job, t: &Tables, places: &[Place], ends: &[usize], first: u64, n:
         w.flip.extend(source.iter().rev().map(|&b| complement(b)));
         // Either strand can carry read one.
         let forward = rng.next() >> 63 == 0;
-        let class = t.class.sample(0, rng);
+        let class = t.class.sample(span(size), rng);
         for mate in 0..2 {
             let plus = forward == (mate == 0);
             let template = if plus { &w.frag } else { &w.flip };

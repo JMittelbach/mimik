@@ -5,12 +5,14 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// Upper share of reads in each quality class. Fine steps at the bottom, where most errors sit.
 pub const SHARES: [f64; 10] = [0.01, 0.03, 0.06, 0.1, 0.16, 0.25, 0.4, 0.6, 0.8, 1.0];
 pub const CLASSES: usize = SHARES.len();
 /// Cycles sharing one quality transition table.
 pub const BIN: usize = 10;
+/// Fragment length groups of 100 bases. Long fragments sequence worse.
+pub const SPANS: usize = 16;
 /// Low-quality suffixes are grouped in tens of cycles, with zero for none.
 pub const TAILS: usize = 27;
 /// Collapsed length relative to that suffix, in tenths.
@@ -32,7 +34,7 @@ pub struct Model {
     pub insert: Vec<f32>,
     /// Relative recovery by fragment GC percent.
     pub gc: Vec<f32>,
-    /// Joint weight of both mates' quality class, [class 1][class 2].
+    /// Joint weight of both mates' quality class, [fragment length group][class 1][class 2].
     pub class: Vec<f32>,
     pub alphabet: Vec<u8>,
     /// [mate][class][quality]
@@ -80,6 +82,10 @@ pub fn low_suffix(qual: impl DoubleEndedIterator<Item = u8>) -> usize {
     length
 }
 
+pub fn span(fragment: usize) -> usize {
+    (fragment / 100).min(SPANS - 1)
+}
+
 pub fn tail_group(suffix: usize) -> usize {
     suffix.div_ceil(10).min(TAILS - 1)
 }
@@ -117,7 +123,7 @@ impl Model {
         }
         let sizes = [
             (self.gc.len(), 101),
-            (self.class.len(), CLASSES * CLASSES),
+            (self.class.len(), SPANS * CLASSES * CLASSES),
             (self.first.len(), 2 * CLASSES * k),
             (self.next.len(), 2 * CLASSES * self.bins() * k * k),
             (self.no_call.len(), k),

@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, runs, Contig};
-use crate::model::{low_suffix, quality_group, tail_group, Model, BIN, CLASSES, FORMAT, GROUPS, RATIOS, RUN, SHARES, TAILS};
+use crate::model::{low_suffix, quality_group, span, tail_group, Model, BIN, CLASSES, FORMAT, GROUPS, RATIOS, RUN, SHARES, SPANS, TAILS};
 use crate::rng::Rng;
 use crate::Result;
 use noodles::bam;
@@ -21,7 +21,8 @@ struct Read {
     mapq: u8,
     reverse: bool,
     mate: usize,
-    proper: bool,
+    /// Faces its mate on the same sequence. The aligner's own proper flag rejects long fragments.
+    inward: bool,
     template: i32,
     hard: bool,
     seq: Vec<u8>,
@@ -67,12 +68,17 @@ fn scan(path: &Path, reference: &[Contig], mut visit: impl FnMut(&Read)) -> Resu
         r.mapq = record.mapping_quality().map_or(0, |q| q.get());
         r.reverse = flags.is_reverse_complemented();
         r.mate = flags.is_last_segment() as usize;
-        r.proper = flags.is_properly_segmented();
         r.template = record.template_length();
         r.seq.clear();
         r.seq.extend(record.sequence().iter());
         r.qual.clear();
         r.qual.extend_from_slice(record.quality_scores().as_ref());
+        let size = r.template.unsigned_abs() as usize;
+        // Below one read length the mates overlap completely and the sign carries no orientation.
+        r.inward = !flags.is_mate_unmapped()
+            && r.reverse != flags.is_mate_reverse_complemented()
+            && (1..=MAX_INSERT).contains(&size)
+            && ((r.template > 0) != r.reverse || size <= r.seq.len());
         r.ops.clear();
         for op in record.cigar().iter() {
             let op = op?;
@@ -100,7 +106,7 @@ fn normalise(row: &mut [f32]) {
 
 /// Eligible for learning errors.
 fn reliable(r: &Read) -> bool {
-    r.proper && r.mapq >= 30 && !r.hard
+    r.inward && r.mapq >= 30 && !r.hard
 }
 
 pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
@@ -208,7 +214,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
     let mut tail_errors = [[0f64; 2]; GROUPS];
     let mut insert = vec![0f32; MAX_INSERT + 1];
     let mut gc = vec![0f64; 101];
-    let mut pair = vec![0f32; CLASSES * CLASSES];
+    let mut pair = vec![0f32; SPANS * CLASSES * CLASSES];
+    let mut pooled = vec![0f32; CLASSES * CLASSES];
     let mut waiting: HashMap<u64, (usize, usize)> = HashMap::new();
     let mut run: Vec<Vec<u8>> = reference.iter().map(|_| Vec::new()).collect();
     let mut reads = 0u64;
@@ -222,7 +229,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
         match waiting.remove(&r.name) {
             Some((mate, other)) if mate != r.mate => {
                 let (a, b) = if mate == 0 { (other, c) } else { (c, other) };
-                pair[a * CLASSES + b] += 1.0;
+                pooled[a * CLASSES + b] += 1.0;
+                if r.inward {
+                    let at = span(r.template.unsigned_abs() as usize);
+                    pair[(at * CLASSES + a) * CLASSES + b] += 1.0;
+                }
             }
             _ => { waiting.insert(r.name, (r.mate, c)); }
         }
@@ -335,7 +346,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
         ).into());
     }
     if insert.iter().sum::<f32>() < 1000.0 {
-        return Err("Fewer than 1,000 properly paired fragments. Fragment lengths cannot be learned.".into());
+        return Err("Fewer than 1,000 pairs align facing each other. Fragment lengths cannot be learned.".into());
     }
 
     smooth_next(&mut next, bins, k);
@@ -366,8 +377,13 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Model> {
     ins_size[0] += 1.0;
     del_size[0] += 1.0;
     let mut insert = insert;
-    [&mut insert, &mut pair, &mut ins_size, &mut del_size].into_iter().for_each(|t| normalise(t));
-    if pair.iter().sum::<f32>() == 0.0 {
+    [&mut insert, &mut pooled, &mut ins_size, &mut del_size].into_iter().for_each(|t| normalise(t));
+    // Rare fragment lengths fall back to the classes of all pairs.
+    for row in pair.chunks_mut(CLASSES * CLASSES) {
+        row.iter_mut().zip(&pooled).for_each(|(x, p)| *x += 50.0 * p);
+        normalise(row);
+    }
+    if pooled.iter().sum::<f32>() == 0.0 {
         return Err("No complete read pairs were found in the BAM.".into());
     }
     Ok(Model {
