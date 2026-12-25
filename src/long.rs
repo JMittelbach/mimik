@@ -79,6 +79,8 @@ pub struct Long {
     /// Quality level of the next stretch, [read group][level before, last for the first stretch][level].
     pub drift: Vec<f32>,
     pub alphabet: Vec<u8>,
+    /// Multiplies the odds of a wrong base, so that written reads hold as many as real ones.
+    pub doubt: f32,
     pub net: Net<MEMORY>,
 }
 
@@ -95,7 +97,7 @@ impl Long {
             return Err("tables are incomplete");
         }
         let all = [&self.lengths, &self.size, &self.foreign, &self.ragged, &self.ragged_size, &self.ragged_quality, &self.drift, &self.groups];
-        if self.cap.iter().any(|&c| c == 0 || c > RUN) || all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
+        if !self.doubt.is_finite() || self.doubt <= 0.0 || self.cap.iter().any(|&c| c == 0 || c > RUN) || all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
             return Err("tables contain invalid values");
         }
         Ok(())
@@ -520,10 +522,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     normalise(&mut histogram);
     let mut model = Long {
         reads, mean_identity: identity / reads.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
-        ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, alphabet, net,
+        ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, alphabet, net, doubt: 1.0,
         spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
-    let real = data.seen(k);
+    let mut real = data.seen(k);
+    real.wrong = data.ticks.iter().filter(|t| t.known && t.outcome[1] as usize != (t.rows[5] as usize - OWN) / (RUN + 1)).count() as u64;
     for _ in 0..CORRECTIONS {
         let t = Tables::new(&model);
         let written = trials.par_iter().enumerate().map(|(i, (template, length))| {
@@ -534,9 +537,12 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         if std::env::var_os("MIMIK_LOSS").is_some() {
             let share = |s: &Seen| s.errors.map(|x| (1e6 * x as f64 / s.errors[..7].iter().sum::<u64>() as f64) as u64);
             let mean = |s: &Seen| s.qualities.iter().zip(&model.alphabet).map(|(&n, &q)| n as f64 * q as f64).sum::<f64>() / s.qualities.iter().sum::<u64>() as f64;
-            eprintln!("outcomes per million real {:?} {:.2} written {:?} {:.2}", share(&real), mean(&real), share(&written), mean(&written));
+            eprintln!("outcomes per million real {:?} {:.2} written {:?} {:.2} wrong {} of {} and {} of {}", share(&real), mean(&real), share(&written), mean(&written),
+                real.wrong, real.errors[..7].iter().sum::<u64>(), written.wrong, written.errors[..7].iter().sum::<u64>());
         }
         model.net.correct(&real, &written);
+        let rate = |s: &Seen| (s.wrong + 1) as f32 / s.errors[..PARTS[1]].iter().sum::<u64>().max(1) as f32;
+        model.doubt *= (rate(&real) / rate(&written)).sqrt();
     }
     Ok(model)
 }
@@ -629,6 +635,14 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     Ok((vec![compress(text)], totals))
 }
 
+/// A base that belongs to neither neighbour. One that did would only lengthen a run.
+fn stranger(before: u8, after: u8, rng: &mut Rng) -> u8 {
+    loop {
+        let b = b"ACGT"[rng.below(4)];
+        if b != before && b != after { return b }
+    }
+}
+
 /// Writes a template, all or part of a molecule of `length` bases. Returns matching bases and aligned columns.
 #[allow(clippy::too_many_arguments)]
 fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
@@ -662,6 +676,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
         let rows = rows(context(template, p, len, false, &m.cap), before, levels[stretch(p, template.len())], last);
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);
+        for b in (0..4).filter(|&b| b != code(base)) { odds[PARTS[1] + b] *= m.doubt }
         let mut part = |i: usize, rng: &mut Rng| {
             let x = draw(&odds[PARTS[i]..PARTS[i + 1]], rng);
             seen.errors[PARTS[i] + x] += 1;
@@ -670,6 +685,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
         let change = part(0, rng) as i32 - LARGE as i32;
         let call = part(1, rng);
         let mut foreign = part(2, rng);
+        seen.wrong += (call != code(base)) as u64;
         let mut size = change.unsigned_abs() as usize;
         if size == LARGE { size += t.size.sample((change < 0) as usize * RUNS + run_group(len), rng) }
         if foreign == 2 { foreign += t.foreign.sample(0, rng) }
@@ -677,8 +693,9 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
         let wrong = if n > 0 && call != code(base) { rng.below(n) } else { usize::MAX };
         aligned += len.max(n) + foreign;
         right += len.min(n) - (wrong < len.min(n)) as usize;
+        let next = *template.get(p + len).unwrap_or(&b'N');
         for j in 0..n + foreign {
-            let (role, letter) = if j >= n { (Role::Foreign, b"ACGT"[rng.below(4)]) }
+            let (role, letter) = if j >= n { (Role::Foreign, stranger(if j == n { base } else { b'N' }, if j + 1 == n + foreign { next } else { b'N' }, rng)) }
                 else if j == wrong { (Role::Sub, b"ACGT"[call]) } else { (Role::Run, base) };
             let tag = tag(role, len, j, n, n != len || (gone && j == 0));
             m.net.quality(extra(tag, last), &state, &mut weights[..values]);
@@ -740,6 +757,16 @@ mod tests {
         let back: Vec<u8> = forward.iter().rev().map(|&b| complement(b)).collect();
         assert_eq!(context(forward, 3, 3, false, &[RUN; 4]), context(&back, 3, 3, true, &[RUN; 4]));
         assert_ne!(context(forward, 3, 3, false, &[RUN; 4]), context(&back, 3, 3, false, &[RUN; 4]));
+    }
+
+    #[test]
+    fn foreign_bases_differ_from_their_neighbours() {
+        let mut rng = Rng::new(1, 0);
+        let mut seen = HashSet::new();
+        for _ in 0..200 { seen.insert(stranger(b'A', b'T', &mut rng)); }
+        assert_eq!(seen, HashSet::from([b'C', b'G']));
+        for _ in 0..200 { seen.insert(stranger(b'N', b'N', &mut rng)); }
+        assert_eq!(seen.len(), 4);
     }
 
     #[test]

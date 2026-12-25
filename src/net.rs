@@ -142,12 +142,13 @@ pub struct Mark { pub extra: [u16; EXTRA], pub value: u8 }
 
 /// How often each outcome occurred.
 #[derive(Clone)]
-pub struct Seen { pub errors: [u64; E], pub qualities: Vec<u64> }
+pub struct Seen { pub errors: [u64; E], pub wrong: u64, pub qualities: Vec<u64> }
 
 impl Seen {
-    pub fn new(values: usize) -> Self { Seen { errors: [0; E], qualities: vec![0; values] } }
+    pub fn new(values: usize) -> Self { Seen { errors: [0; E], wrong: 0, qualities: vec![0; values] } }
     pub fn merge(mut self, other: Seen) -> Seen {
         self.errors.iter_mut().zip(other.errors).for_each(|(a, b)| *a += b);
+        self.wrong += other.wrong;
         self.qualities.iter_mut().zip(other.qualities).for_each(|(a, b)| *a += b);
         self
     }
