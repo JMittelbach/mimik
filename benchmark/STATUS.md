@@ -138,6 +138,10 @@ HiFi qualities still follow their neighbours slightly too loosely. Lone confiden
 
 The held-out NovaSeq scorecard first fell from 10 to 6 measures with the new design. The calibration step above was the answer. NovaSeq has only two real runs to compare, so its limits are narrow and single measures change sides easily.
 
+### One run or several: NovaSeq 6000, ONT HAC and Revio
+
+These rules were written down before any result. One model learns from one run, the other from several, with the same total number of reads, code and settings, each with three seeds. One whole flow cell or SMRT cell serves validation only. The classifier on that cell decides first, then the scorecard with the same real runs and limits for both. The several-run model is kept if it is better or equal within the noise. The one-run model is kept only if it is better by more than the noise. A tie is reported as a tie. The design of the model does not change. HG002 is scored only after the decision.
+
 ## Results, 25 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Closest* was added after the first scores were known.
