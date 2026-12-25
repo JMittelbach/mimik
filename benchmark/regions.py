@@ -161,7 +161,7 @@ def label(name, profile, split):
     """Run of one read by its name. Nanopore reads of older sets fall back to the split, which held one flow cell."""
     if profile.startswith("ont"):
         return split
-    return name.split("/")[0] if "hifi" in profile else name.split(":")[2] if profile.startswith("hiseq") else split
+    return name.split("/")[0] if "hifi" in profile else name.split(":")[2]
 
 
 if __name__ == "__main__":

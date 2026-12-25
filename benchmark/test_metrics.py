@@ -511,3 +511,7 @@ class HaploidTest(unittest.TestCase):
         self.assertEqual(bad(plain[:6] + gone), around(80))
         self.assertEqual(bad(plain[:6] + more), around(9))
         self.assertEqual(len(bad(plain[:8])), len(seq))
+        # A donor with two haplotypes: a fifth of the reads on each strand is enough.
+        fifth = plain[:8] + [read(0, change(60), k) for k in range(2)]
+        self.assertEqual(bad(fifth), set())
+        self.assertEqual({i for i, x in enumerate(agrees(tally(fifth, len(seq)), seq, 0.2, 5)) if not x}, around(60))

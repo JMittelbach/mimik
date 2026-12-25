@@ -7,6 +7,22 @@
     "yeast": {
       "url": "https://ftp.ensembl.org/pub/release-110/fasta/saccharomyces_cerevisiae/dna/Saccharomyces_cerevisiae.R64-1-1.dna.toplevel.fa.gz",
       "organism": "Saccharomyces cerevisiae S288C"
+    },
+    "nissle": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP022686.1&rettype=fasta",
+      "organism": "Escherichia coli Nissle 1917"
+    },
+    "pao1": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE004091.2&rettype=fasta",
+      "organism": "Pseudomonas aeruginosa PAO1"
+    },
+    "h37rv": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AL123456.3&rettype=fasta",
+      "organism": "Mycobacterium tuberculosis H37Rv"
+    },
+    "pombe": {
+      "url": "https://ftp.ensemblgenomes.ebi.ac.uk/pub/fungi/release-58/fasta/schizosaccharomyces_pombe/dna/Schizosaccharomyces_pombe.ASM294v2.dna.toplevel.fa.gz",
+      "organism": "Schizosaccharomyces pombe 972h-"
     }
   },
   "profiles": {
@@ -64,7 +80,16 @@
     "DRR171213": 760683,
     "SRR30616035": 3081467,
     "SRR30815953": 11216674,
-    "SRR28362223": 4124868
+    "SRR28362223": 4124868,
+    "SRR39853573": 12879614,
+    "SRR39858473": 9509162,
+    "SRR41893973": 3699249,
+    "SRR31892396": 5361847,
+    "SRR35259559": 14793147,
+    "SRR28521145": 769965,
+    "ERR1473739": 1097394,
+    "DRR198805": 2757949,
+    "SRR27106981": 696082
   },
   "sha256": {
     "SRR39865434_1.fastq": "9aeb37c4b8ea2d35106a0d9f8f2ca525d0b6d3dfa0b42989aa11d8716b4409af",
@@ -96,7 +121,20 @@
     "SRR28362223_1.fastq": "13215e9ee3d00ff6ae08679f80c199d4407f45e65c1618185b71d0dae62d213c",
     "SRR28362223_2.fastq": "d5c66634a213f034a75a9e0868858bc6c007da579d68f5f10e55a02cb1745ba8",
     "ecoli.fa": "28a7167d8bab60570cd6e3ddacdde75d5c51db60e1009fb8c241f1da446b6152",
-    "yeast.fa": "a9953096d6a041a01a4cb5352b0232ee9373bf4c050fb23cb7ae673b2e1bb528"
+    "yeast.fa": "a9953096d6a041a01a4cb5352b0232ee9373bf4c050fb23cb7ae673b2e1bb528",
+    "SRR39853573_1.fastq": "147124655b6dba0eb9c5328be7b47b12f83c7e3c7ac04a85e561c243da136f2c",
+    "SRR39853573_2.fastq": "b5fb5b0146a22b2499c41d1a17b3dd9ddab63ac6c52ff723edffdc11255d6580",
+    "SRR39858473_1.fastq": "e952b7cc556b9989a5721742314192abfe76f4f675cfd474062186cda4d866f0",
+    "SRR39858473_2.fastq": "ca070d75e111b2edcfbae5fe6b5254b9c79de5a48f91c1792b4fd210697d7a27",
+    "SRR41893973_1.fastq": "d7b62c7a94585af3bbb38b02a59575c63153453553726a45ff59fc0e64d8c6ae",
+    "SRR41893973_2.fastq": "ac28dfc916f9ac9854bbd57ed087d2d68cdf712e4319d0ed6ba722c701ee96d6",
+    "SRR31892396_1.fastq": "eb7bb01fa817b50cebdd1f51fd560ba9e8a67eb6fad646cbe127f0f621896dee",
+    "SRR31892396_2.fastq": "395cab88f44594a82e0f60983accf931818cfd7e9fade2120c96808d9644d3c7",
+    "SRR35259559_1.fastq": "5a8a52e2c15a7205dd9c8e0d131eaff30bbb00d8062abfd15b05b047c4d751fc",
+    "SRR35259559_2.fastq": "e6d5e48ca443510be6f6e66f596186e1d8628317aaaff67a13076b59e7c260a8",
+    "SRR28521145_1.fastq": "bd41f71083b1d637d181a53316730ac3d7a63285e696444fc31000f3b4fa878c",
+    "SRR28521145_2.fastq": "0c440876d5b76ec86fc835586912b0d1b7b164616258c2986329ab745bb26181",
+    "pao1.fa": "af2a1e645e0515c1e65da11e6726722bc45bc6496d9b0ee5e301b3b553cdfa7b"
   },
   "unsuitable": {
     "SRR39865434": "Fragments of about 98 bases, 73% of reads contain adapter",

@@ -7,7 +7,7 @@ import shutil; own = str(EX/f'mimik-{p}-{label}'); shutil.copy(exe, own); exe = 
 tag = os.environ.get('TAGGED', ''); r = f'data/train/{p}'; b = '.pixi/envs/default/bin'; f = EX/f'{p}={label}'
 def go(c): subprocess.run(c, shell=True, check=True)
 if 'skip' not in sys.argv: go(f'{sys.executable} research/rust.py {p}')
-if p.startswith(('hiseq', 'novaseq')):
+if p.startswith(('hiseq', 'novaseq', 'nextseq', 'miseq')):
     go(f'{exe} dna --reference {r}/ref.fa --model data/models/{p}{tag}.mimik --coverage 10x --output {f} --seed 5 --threads 2 --overwrite')
     go(f"{b}/minimap2 -t 2 -ax sr {r}/ref.fa {f}_R1.fastq.gz {f}_R2.fastq.gz 2>/dev/null | {b}/samtools view -b -F 2308 -o {f}.bam && rm {f}_R[12].fastq.gz")
     go(f'{sys.executable} research/pairs.py {p} {label}'); os.remove(f'{f}.bam'); os.remove(own); sys.exit()

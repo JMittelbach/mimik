@@ -125,14 +125,15 @@ def tally(reads, size):
     return seen
 
 
-def agrees(seen, seq):
-    """1 where the strain has the base of the reference, 0 where it differs or coverage is thin, FLANK bases wide."""
+def agrees(seen, seq, share=0.25, each=3):
+    """1 where the sample has the base of the reference, 0 where it differs or coverage is thin, FLANK bases wide.
+    It differs where this share of the reads on each strand disagrees. Each strand needs some reads."""
     code = np.full(256, 4)
     code[list(b"ACGT")] = range(4)
     want = code[np.frombuffer(seq.encode(), np.uint8)]
     depth = seen[:, :, :5].sum(2)
     other = depth - seen[:, np.arange(len(seq)), want] + seen[:, :, 5]
-    bad = (want == 4) | (depth.min(0) < 3) | (depth.sum(0) < DEPTH) | (4 * other >= depth).all(0)
+    bad = (want == 4) | (depth.min(0) < each) | (depth.sum(0) < DEPTH) | (other >= share * depth).all(0)
     return (np.convolve(bad, np.ones(2 * FLANK + 1), "same") < 0.5).astype(np.uint8).tobytes()
 
 

@@ -138,9 +138,36 @@ HiFi qualities still follow their neighbours slightly too loosely. Lone confiden
 
 The held-out NovaSeq scorecard first fell from 10 to 6 measures with the new design. The calibration step above was the answer. NovaSeq has only two real runs to compare, so its limits are narrow and single measures change sides easily.
 
-### One run or several: NovaSeq 6000, ONT HAC and Revio
+### One run or several
 
 These rules were written down before any result. One model learns from one run, the other from several, with the same total number of reads, code and settings, each with three seeds. One whole flow cell or SMRT cell serves validation only. The classifier on that cell decides first, then the scorecard with the same real runs and limits for both. The several-run model is kept if it is better or equal within the noise. The one-run model is kept only if it is better by more than the noise. A tie is reported as a tie. The design of the model does not change. HG002 is scored only after the decision.
+
+NovaSeq X and MiSeq were added to the test under the same rules, also before any result. The noise is the spread between the three seeds of one arm. Where the several-run model is kept, the released one is the training with the default seed, not the best of three.
+
+**NovaSeq 6000: a tie, the several-run model is kept**
+
+All five runs are human, PCR-free, 2 x 150 or 151, with original qualities (2, 11, 25, 37). Machine and flow cell come from the read names.
+
+| Flow cell | Machine, lab | Sample | Role |
+|---|---|---|---|
+| HV3C3DSXX | A00744, Google | HG005 | one-run set, and a quarter of the other |
+| HWYJHDSXX | A00740, Google | HG006 | a quarter |
+| HWWK3DSXX | A00744, Google | HG007 | a quarter |
+| H3LLJDSXC | A00132, New York Genome Center | HG008, normal tissue | a quarter |
+| HV5TMDSX7 | A00733, Baylor | HG008, normal tissue | validation only |
+
+| Seed | One run | Several runs |
+|---|---:|---:|
+| Classifier on the held-out cell, 0.5 is best | 0.723, 0.710, 0.703 | 0.710, 0.688, 0.691 |
+| Measures within real variation, of 26 | 22, 22, 22 | 23, 23, 23 |
+
+- **Result.** Several runs are better by 0.016 on average and with each seed, but the seeds of one arm differ by up to 0.022. That is a tie. Real reads of the four training cells against the held-out cell score 0.626, so different cells are easy to tell apart too.
+- **What changed.** The several-run model gets inserted bases into the real range and its qualities are closer (0.08 against 0.13 Phred). Errors still cluster too little (22% against 29%), qualities follow their neighbours too loosely, and depth is too even.
+- **The runs differ strongly.** In aligned bases without clipping, first and second mates hold 1,821 and 3,210 wrong bases per Mb on HV3C3DSXX, 1,366 and 3,740 on HWYJHDSXX, 2,568 and 5,052 on HWWK3DSXX. A new run can lie anywhere in this range, and no simulator can know where.
+- **Masks.** HG008 has no known variants, so places were masked where at least a fifth of the reads on each strand disagree with the reference. On HG006 and HG007 this gives the same error rates as the known variants (3,355 against 3,350 and 3,262 against 3,258 per Mb).
+- **Same flow cell.** HG002 and HG004 of this platform were sequenced on HV3C3DSXX, the cell of the original training data. Their scores are therefore no test of a new run.
+- **Rejected.** SEQC2 sets on a NovaSeq (early quality codes no present machine writes), and all sets with recalibrated qualities (1000 Genomes, the New York BAM of HG008, for which the original FASTQ files were used).
+- **Next steps for the model**, not done here: errors that both mates share where they overlap, stronger clustering of errors, and uneven coverage.
 
 ## Results, 25 December 2026
 
