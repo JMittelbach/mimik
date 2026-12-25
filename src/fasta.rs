@@ -50,7 +50,13 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
 /// A0 C1 G2 T3, anything else 4.
 #[inline]
 pub fn code(b: u8) -> usize {
-    match b { b'A' => 0, b'C' => 1, b'G' => 2, b'T' => 3, _ => 4 }
+    const CODES: [u8; 256] = {
+        let mut x = [4; 256];
+        let mut i = 0;
+        while i < 4 { x[b"ACGT"[i] as usize] = i as u8; i += 1 }
+        x
+    };
+    CODES[b as usize] as usize
 }
 
 #[inline]

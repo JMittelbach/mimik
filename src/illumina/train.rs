@@ -1,5 +1,5 @@
 use super::simulate::agreement;
-use super::{ADAPTER, clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
+use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
@@ -115,7 +115,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let keep = SAMPLE / (total as f64 * cycles as f64);
     let mut rng = Rng::new(1, 0);
     let mut data = Data::default();
-    let (mut template, mut path) = (Vec::new(), Vec::new());
+    let (mut template, mut trio, mut path) = (Vec::new(), Vec::new(), Vec::new());
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
@@ -160,6 +160,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         if rng.unit() < keep {
             origin(r, seq, &mut template);
             extend(&mut template, &adapter[r.mate], len);
+            trios(&template, &mut trio);
             follow(r, &mut path);
             data.starts.push(data.ticks.len() as u32);
             let (mut last, mut before) = ([k; 2], Call::Right);
@@ -178,7 +179,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 errors += (known && t < fallen && call == Call::Wrong) as usize;
                 checked += (known && t < fallen) as usize;
                 data.ticks.push(Tick {
-                    rows: rows(&template, s.at, t, r.mate, c, if t < fallen { CLEAN } else { FALLEN }, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
+                    rows: rows(&trio, s.at, t, r.mate, c, if t < fallen { CLEAN } else { FALLEN }, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
                     at: data.marks.len() as u32,
                 });
                 data.sites.push(site::note(site::key(&template, s.at, 1, false), due));

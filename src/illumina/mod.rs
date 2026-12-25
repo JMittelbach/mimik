@@ -85,15 +85,24 @@ pub fn entries(cycles: usize, values: usize) -> usize {
     CYCLE + 2 * cycles + 5 * (values + 1) + 2 * LEVELS + CLEAN + 2
 }
 
-/// Table rows of one cycle. `template` holds what the molecule offers from the first cycle on and `at` the base that is
-/// due. `class` is `CLEAN` where the errors of a read are not known and `FALLEN` once it has collapsed. `last` gives the two previous qualities with `values` for none, `call` what happened in the cycle before.
+/// Every three neighbouring bases of a template as one number, starting `BEFORE` bases ahead of it. Unknown ones count as A.
+pub fn trios(template: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let mut x = 0;
+    let bases = template.iter().map(|&b| code(b) as u8 % 4).chain([0; 2]);
+    out.resize(BEFORE - 2, 0);
+    out.extend(bases.map(|b| { x = (x * 4 + b) % 64; x }));
+}
+const BEFORE: usize = 8;
+
+/// Table rows of one cycle. `trio` comes from `trios` of what the molecule offers from the first cycle on and `at` is the
+/// base that is due. `class` is `CLEAN` where the errors of a read are not known and `FALLEN` once it has collapsed. `last` gives the two previous qualities with `values` for none, `call` what happened in the cycle before.
 #[allow(clippy::too_many_arguments)]
-pub fn rows(template: &[u8], at: usize, cycle: usize, mate: usize, level: usize, class: usize, last: [usize; 2], call: Call, cycles: usize, values: usize) -> [u16; ROWS] {
-    let base = |j: isize| usize::try_from(at as isize + j).ok().and_then(|p| template.get(p)).map_or(0, |&b| code(b) % 4);
-    let three = |a, b, c| (base(a) * 4 + base(b)) * 4 + base(c);
+pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, class: usize, last: [usize; 2], call: Call, cycles: usize, values: usize) -> [u16; ROWS] {
+    let three = |j: usize| trio.get(at + j).map_or(0, |&x| x as usize);
     let quality = CYCLE + 2 * cycles;
     [
-        three(-2, -1, 0), 64 + three(-5, -4, -3), 128 + three(-8, -7, -6), 192 + three(1, 2, 3), 256 + three(-1, 0, 1),
+        three(BEFORE - 2), 64 + three(BEFORE - 5), 128 + three(0), 192 + three(BEFORE + 1), 256 + three(BEFORE - 1),
         CYCLE + mate * cycles + cycle, quality + call as usize * (values + 1) + last[0], quality + 4 * (values + 1) + last[1],
         quality + 5 * (values + 1) + mate * LEVELS + level, quality + 5 * (values + 1) + 2 * LEVELS + class,
     ].map(|x| x as u16)
@@ -154,6 +163,11 @@ mod tests {
         let mut t = b"TTTT".to_vec();
         extend(&mut t, ADAPTER[1], 20);
         assert_eq!((&t[4..8], t[t.len() - 1], t.len()), (&b"AGAT"[..], b'A', 20 + ROOM));
+        let mut trio = Vec::new();
+        trios(b"ACGT", &mut trio);
+        assert_eq!(trio, [0, 0, 0, 0, 0, 0, 0, 1, 6, 27, 44, 48]); // ..., AAA, AAC, ACG, CGT, GTA, TAA
+        trios(&t, &mut trio);
+        let t = trio;
         assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454]);
         let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));

@@ -159,6 +159,7 @@ mod fast {
                 let (out, x) = (out.add(l * n), x.as_ptr().add(l));
                 let mut i = 0;
                 while i + 8 * $wide <= n { tile::<$wide, $lanes, H>(out.add(i), n, x, rows.add(i)); i += 8 * $wide }
+                if $lanes < 4 { while i + 32 <= n { tile::<4, $lanes, H>(out.add(i), n, x, rows.add(i)); i += 32 } }
                 while i < n { tile::<1, $lanes, H>(out.add(i), n, x, rows.add(i)); i += 8 }
                 l += $lanes;
             }} }
@@ -609,15 +610,20 @@ fn score(x: &mut [f32], seen: usize) -> f32 {
 /// Draws an outcome in proportion to its weight. Sums of eight are independent of each other, which is quicker.
 #[inline]
 pub fn draw(weights: &[f32], rng: &mut Rng) -> usize {
+    if weights.len() < 8 {
+        let mut left = rng.unit() as f32 * weights.iter().sum::<f32>();
+        let passed = weights.iter().map(|w| { left -= w; (left >= 0.0) as usize }).sum::<usize>();
+        if passed < weights.len() { return passed }
+        return weights.iter().rposition(|&w| w > 0.0).unwrap_or(0);
+    }
     let mut sums = [0f32; 32];
     for (s, w) in sums.iter_mut().zip(weights.chunks(8)) { *s = w.iter().sum() }
     let mut left = rng.unit() as f32 * sums.iter().sum::<f32>();
     for (i, (w, s)) in weights.chunks(8).zip(sums).enumerate() {
         if left >= s { left -= s; continue }
-        for (j, w) in w.iter().enumerate() {
-            left -= w;
-            if left < 0.0 { return 8 * i + j }
-        }
+        // Weights are never negative, so counting finds the first place below zero without a branch per value.
+        let passed = w.iter().map(|w| { left -= w; (left >= 0.0) as usize }).sum::<usize>();
+        if passed < w.len() { return 8 * i + passed }
     }
     // Rounding can leave a tiny rest.
     weights.iter().rposition(|&w| w > 0.0).unwrap_or(0)

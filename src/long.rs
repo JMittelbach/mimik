@@ -157,6 +157,16 @@ fn stretches(len: usize) -> usize {
 /// Table rows for the run `at..at + len` in reading direction. Missing neighbours count as a base that differs from the
 /// run, as one that equals it would belong to it.
 fn context(seq: &[u8], at: usize, len: usize, reverse: bool, cap: &[usize; 4]) -> [u16; 6] {
+    if !reverse && at >= 6 && at + len + 6 <= seq.len() {
+        // The usual case, without a check for every neighbour.
+        let (b, a) = (&seq[at - 6..at], &seq[at + len..at + len + 6]);
+        let three = |x: [u8; 3]| x.iter().fold(0, |x, &b| x * 4 + code(b).min(3));
+        let own = code(seq[at]).min(3);
+        return [
+            three([b[3], b[4], b[5]]), 64 + three([b[0], b[1], b[2]]), 128 + three([a[0], a[1], a[2]]), 192 + three([a[3], a[4], a[5]]),
+            256 + three([b[5], seq[at], a[0]]), OWN + own * (RUN + 1) + len.min(cap[own]),
+        ].map(|x| x as u16);
+    }
     let turn = |b: u8| code(if reverse { complement(b) } else { b }).min(3);
     let own = turn(seq[at]);
     let base = |p: Option<usize>| p.and_then(|p| seq.get(p)).map_or((own + 1) % 4, |&b| turn(b));
@@ -670,7 +680,7 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     while sum < target {
         let place = places.index(&mut rng);
         let n = m.length((lengths.sample(0, &mut rng) as f64 + rng.unit()) / LENGTHS as f64) as usize;
-        let n = n.clamp(1, places.places[place].contig.seq.len());
+        let n = n.clamp(1, places.places[place].longest);
         // The last read is kept when that brings the total closer.
         if sum + n as u64 / 2 > target && !plan.is_empty() { break }
         sum += n as u64;
@@ -690,10 +700,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         let fold = (rng.unit() < m.fold as f64).then(|| m.folds[rng.below(m.folds.len())]);
         let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
         let whole = &place.contig.seq;
-        let start = (0..40_000).find_map(|_| {
-            let s = rng.below(whole.len() - n + 1);
-            (rng.unit() < uneven::keep(&m.uneven, place.key, s + n / 2) && !whole[s..s + n].contains(&b'N')).then_some(s)
-        })
+        let start = engine::start(whole, n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2))
             .ok_or_else(|| format!("Could not place a {n} base read on {}. It may contain too many unknown bases.", place.contig.name))?;
         let forward = rng.next() >> 63 == 0;
         let mut template = whole[start..start + n].to_vec();
@@ -844,6 +851,8 @@ struct Pen {
     last: usize,
     before: usize,
     gone: bool,
+    /// Length of the run at that place.
+    run: usize,
 }
 
 /// What one lane writes for the current run.
@@ -854,7 +863,7 @@ impl Pen {
     fn new(parts: Vec<Part>, rng: Rng) -> Self {
         let n = parts.iter().map(|p| p.template.len()).sum::<usize>();
         Pen { rng, parts, seq: Vec::with_capacity(n + n / 8), qual: Vec::with_capacity(n + n / 8), path: None, right: 0, aligned: 0,
-            levels: Vec::new(), at: 0, last: 0, before: 0, gone: false }
+            levels: Vec::new(), at: 0, last: 0, before: 0, gone: false, run: 0 }
     }
 
     /// Prepares the next part.
@@ -892,19 +901,18 @@ impl Pen {
         true
     }
 
-    fn rows(&self, m: &Long) -> [u16; ROWS] {
+    fn rows(&mut self, m: &Long) -> [u16; ROWS] {
         let part = &self.parts[self.parts.len() - 1];
         let (template, p) = (&part.template, self.at);
-        let len = template[p..].iter().take_while(|&&b| b == template[p]).count();
-        rows(context(template, p, len, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length)], self.last)
+        self.run = template[p..].iter().take_while(|&&b| b == template[p]).count();
+        rows(context(template, p, self.run, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length)], self.last)
     }
 
     /// Draws the errors of the current run.
     fn plan(&mut self, m: &Long, t: &Tables, odds: &mut [f32; PAD]) -> Plan {
         let template = &self.parts[self.parts.len() - 1].template;
-        let (p, rng) = (self.at, &mut self.rng);
+        let (p, len, rng) = (self.at, self.run, &mut self.rng);
         let base = template[p];
-        let len = template[p..].iter().take_while(|&&b| b == base).count();
         let factors = &m.odds[(len.min(LONG) - 1) * PARTS[3]..][..PARTS[3]];
         for i in (0..PARTS[1]).chain(PARTS[2]..PARTS[3]) { odds[i] *= factors[i] }
         for b in 0..4 { odds[PARTS[1] + b] *= factors[PARTS[1] + (b != code(base)) as usize] }
@@ -962,7 +970,7 @@ fn write(m: &Long, t: &Tables, pens: Vec<Pen>) -> Vec<Pen> {
         }
         if lanes.is_empty() { break }
         rows.clear();
-        rows.extend(lanes.iter().map(|(_, pen)| pen.rows(m)));
+        rows.extend(lanes.iter_mut().map(|(_, pen)| pen.rows(m)));
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);
         for (((_, pen), odds), plan) in lanes.iter_mut().zip(&mut odds).zip(&mut plans) { *plan = pen.plan(m, t, odds) }
@@ -1042,6 +1050,9 @@ mod tests {
         let back: Vec<u8> = forward.iter().rev().map(|&b| complement(b)).collect();
         assert_eq!(context(forward, 3, 3, false, &[RUN; 4]), context(&back, 3, 3, true, &[RUN; 4]));
         assert_ne!(context(forward, 3, 3, false, &[RUN; 4]), context(&back, 3, 3, false, &[RUN; 4]));
+        let long = b"GATTACACCCTGCATGCA";
+        let back: Vec<u8> = long.iter().rev().map(|&b| complement(b)).collect();
+        assert_eq!(context(long, 7, 3, false, &[RUN; 4]), context(&back, 8, 3, true, &[RUN; 4]));
         // Beyond the ends no neighbour equals the run, which training could never show.
         for (seq, at) in [(b"AAC", 0), (b"CAA", 1)] {
             let own = context(seq, at, 2, false, &[RUN; 4])[4] as usize - 256;

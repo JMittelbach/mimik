@@ -70,6 +70,25 @@ Development scorecard, eight flow cells as real data, CycSim and Badread trained
 - **Still outside:** depth is too even at 1 kb, a few reads do not map while all real ones do, and errors by neighbouring bases differ slightly.
 - **Caution:** eight flow cells vary more than two, which makes this scorecard easier to pass than earlier ones. It includes the five training cells. CycSim had to learn from a random 120 million bases, as more would not fit into 6 GB.
 
+### Step 3: speed
+
+Almost all time goes into the network. Reads in each thread are now written sixteen at a time with explicit vector loops, the memory is split into cells of 32 numbers, and draws and table rows have no unpredictable branches. The last two steps left every read unchanged.
+
+Million bases per second on the human genome, compressed output, laptop with four fast and four slow cores:
+
+| Platform | 1 thread, before | 1 thread, now | Gain | 2 | 4, before | 4, now | 8, before | 8, now |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| HiSeq 2500 | 1.34 | 2.89 | 2.2x | 5.7 | 3.5 | 7.1 | 4.0 | 8.1 |
+| NovaSeq 6000 | 1.64 | 3.33 | 2.0x | 6.5 | 4.2 | 8.2 | 5.0 | 9.4 |
+| Sequel II HiFi | 0.71 | 1.61 | 2.3x | 2.8 | 1.7 | 3.5 | 2.0 | 4.3 |
+| ONT R10 SUP | 0.82 | 1.79 | 2.2x | 3.0 | 2.0 | 4.2 | 2.3 | 4.8 |
+
+- The goal of 2x is reached on all four, with the classifier scores of the same models unchanged within noise.
+- Beyond two threads the gain is small, before and now. The processor lowers its clock when more cores work, and threads five to eight share cores. A desktop or server should scale better, which was not tested.
+- Memory stays at 3.0 to 3.1 GB, which is the genome itself. Loading it takes 6 seconds.
+- The same seed gives identical reads with 1, 2, 3 and 4 threads.
+- **Fault found:** a run stopped when a long read was planned on a small contig of mostly unknown bases. Such reads are now shortened to the longest known stretch.
+
 ## Results, 25 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Closest* was added after the first scores were known.
