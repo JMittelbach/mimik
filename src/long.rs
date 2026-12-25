@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 
 /// Stretches of this many reference bases have a quality level of their own, because quality drifts along a read.
@@ -40,7 +41,7 @@ const MEMORY: usize = 64;
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 4;
 /// Bases written in each of so many rounds to correct the frequencies of outcomes.
-const TRIALS: usize = 6_000_000;
+const TRIALS: usize = 8_000_000;
 const CORRECTIONS: usize = 8;
 
 /// First row of each feature in the tick table. Five triplets of bases come first.
@@ -253,34 +254,43 @@ fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)]) -> Vec<f64
     sum.iter().map(|x| { if x.1 > 0.0 { before = x.0 / x.1 } before }).collect()
 }
 
-/// Adds one walked alignment to the training data in reading direction.
+/// A random piece with this share of `n` places. Pieces of all reads represent the few poor ones, which hold a large
+/// part of all errors, far better than a sample of whole reads.
+fn piece(n: usize, share: f64, rng: &mut Rng) -> Range<usize> {
+    let size = ((n as f64 * share + rng.unit()) as usize).min(n);
+    let start = rng.below(n - size + 1);
+    start..start + size
+}
+
+/// Adds the steps `wanted` of a walked alignment to the training data, all in reading direction.
 #[allow(clippy::too_many_arguments)]
 fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)], known: impl Fn(usize) -> bool,
-           index: &[usize; 94], values: usize, levels: &[usize], cap: &[usize; 4], out: &mut Data) {
+           index: &[usize; 94], values: usize, levels: &[usize], cap: &[usize; 4], wanted: Range<usize>, out: &mut Data) {
     out.starts.push(out.ticks.len() as u32);
     let turn = |b: u8| code(if r.reverse { complement(b) } else { b }).min(3) as u8;
     let base = |j: usize| bases[if r.reverse { bases.len() - 1 - j } else { j }];
     let (mut at, mut gone, mut last, mut before) = (0, false, values, PAST - 1);
-    for i in 0..steps.len() {
+    for i in 0..wanted.end {
         let j = if r.reverse { steps.len() - 1 - i } else { i };
         let s = &steps[j];
         let begin = at;
         while at < bases.len() && base(at).1 == j { at += 1 }
         let context = context(seq, s.start, s.len, r.reverse, cap);
         let sub = s.sub.map(|(_, b)| turn(b));
-        out.ticks.push(Tick {
+        let inside = i >= wanted.start;
+        if inside { out.ticks.push(Tick {
             rows: rows(context, before, levels[place(steps, j, r.reverse)], last),
             outcome: [(s.change().clamp(-(LARGE as i32), LARGE as i32) + LARGE as i32) as u8, sub.unwrap_or(turn(s.base)), s.foreign.min(2) as u8],
             known: known(j),
             at: out.marks.len() as u32,
-        });
+        }) }
         let own = (begin..at).filter(|&x| base(x).2 != Role::Foreign).count();
         let mut k = 0;
         for x in begin..at {
             let (q, _, role) = base(x);
             let value = index[(r.qual[q] as usize).min(93)];
             let tag = tag(role, s.len, k, own, s.change() != 0 || (gone && k == 0));
-            out.marks.push(Mark { extra: extra(tag, last), value: if known(j) { value as u8 } else { SKIP } });
+            if inside { out.marks.push(Mark { extra: extra(tag, last), value: if known(j) { value as u8 } else { SKIP } }) }
             last = value;
             k += (role != Role::Foreign) as usize;
         }
@@ -395,14 +405,14 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     lengths.sort_unstable();
     let spans: Vec<usize> = (1..SPANS).map(|i| lengths[i * lengths.len() / SPANS] as usize).collect();
     let mut quality = vec![0.1f32; SPANS * READS];
-    let keep = SAMPLE * 1.35 / aligned;
+    let keep = (SAMPLE * 1.35 / aligned).min(1.0);
     let mut rng = Rng::new(1, 0);
     let mut data = Data::default();
     let mut lengths_seen = [[0u64; RUN + 1]; 4];
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
     let mut clips: Vec<Vec<u8>> = Vec::new();
-    let mut trials: Vec<Vec<u8>> = Vec::new();
+    let mut trials: Vec<(Vec<u8>, usize)> = Vec::new();
     let (mut identity, mut reads) = (0.0, 0u64);
     scan(bam, reference, false, |r| {
         if !usable(r) { return }
@@ -438,15 +448,15 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
             before = level;
         }
-        if rng.unit() < keep {
-            if trials.iter().map(Vec::len).sum::<usize>() < TRIALS {
-                // Unknown bases become random ones.
-                let source = seq[steps[0].start..steps[ends].start + steps[ends].len].iter();
-                let mut t: Vec<u8> = source.map(|&b| if code(b) > 3 { b"ACGT"[rng.below(4)] } else { b }).collect();
-                if r.reverse { t = t.iter().rev().map(|&b| complement(b)).collect() }
-                trials.push(t);
-            }
-            collect(r, seq, &steps, &bases, known, &index, k, &levels, &[RUN; 4], &mut data);
+        let wanted = piece(steps.len(), keep, &mut rng);
+        if !wanted.is_empty() { collect(r, seq, &steps, &bases, known, &index, k, &levels, &[RUN; 4], wanted, &mut data) }
+        let source = &seq[steps[0].start..steps[ends].start + steps[ends].len];
+        let wanted = piece(source.len(), TRIALS as f64 / aligned, &mut rng);
+        if !wanted.is_empty() {
+            // Unknown bases become random ones.
+            let mut t: Vec<u8> = source[wanted].iter().map(|&b| if code(b) > 3 { b"ACGT"[rng.below(4)] } else { b }).collect();
+            if r.reverse { t = t.iter().rev().map(|&b| complement(b)).collect() }
+            trials.push((t, source.len()));
         }
         // An alignment that stops at the edge of the reference clips good bases.
         if r.start >= 200 && steps[ends].start + 200 < seq.len() {
@@ -516,9 +526,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let real = data.seen(k);
     for _ in 0..CORRECTIONS {
         let t = Tables::new(&model);
-        let written = trials.par_iter().enumerate().map(|(i, template)| {
+        let written = trials.par_iter().enumerate().map(|(i, (template, length))| {
             let mut seen = Seen::new(k);
-            sequence(&model, &t, template, &mut Vec::new(), &mut Vec::new(), &mut seen, &mut Rng::new(2, i as u64));
+            sequence(&model, &t, template, *length, &mut Vec::new(), &mut Vec::new(), &mut seen, &mut Rng::new(2, i as u64));
             seen
         }).reduce(|| Seen::new(k), Seen::merge);
         if std::env::var_os("MIMIK_LOSS").is_some() {
@@ -604,7 +614,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         } else {
             template.extend(whole[start..start + n].iter().rev().map(|&b| complement(b)));
         }
-        let (right, aligned) = sequence(m, t, &template, &mut seq, &mut qual, &mut seen, rng);
+        let (right, aligned) = sequence(m, t, &template, template.len(), &mut seq, &mut qual, &mut seen, rng);
         writeln!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1,
             start + n, if forward { '+' } else { '-' }).unwrap();
         text.extend_from_slice(&seq);
@@ -619,12 +629,13 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     Ok((vec![compress(text)], totals))
 }
 
-/// Returns matching bases and aligned columns.
-fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut Vec<u8>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
+/// Writes a template, all or part of a molecule of `length` bases. Returns matching bases and aligned columns.
+#[allow(clippy::too_many_arguments)]
+fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
     seq.clear();
     qual.clear();
     let values = m.alphabet.len();
-    let span = m.spans.partition_point(|&x| x <= template.len());
+    let span = m.spans.partition_point(|&x| x <= length);
     let (group, mut level) = (t.groups.sample(span, rng), LEVELS);
     let levels: Vec<usize> = (0..stretches(template.len())).map(|_| {
         level = t.drift.sample(group * (LEVELS + 1) + level, rng);
@@ -732,6 +743,15 @@ mod tests {
     }
 
     #[test]
+    fn pieces_have_the_right_share() {
+        let mut rng = Rng::new(6, 0);
+        let all: Vec<_> = (0..20_000).map(|_| piece(7, 0.2, &mut rng)).collect();
+        assert!(all.iter().all(|x| x.end <= 7));
+        assert!((all.iter().map(|x| x.len()).sum::<usize>() as f64 / 20_000.0 - 1.4).abs() < 0.02);
+        assert_eq!(piece(7, 1.0, &mut rng), 0..7);
+    }
+
+    #[test]
     fn stretches_follow_reading_direction() {
         assert_eq!((stretches(10), stretches(740), stretches(760), stretch(999, 740), stretch(600, 1300)), (1, 1, 2, 0, 1));
         let genome: Vec<u8> = (0..1000).map(|i| b"ACGT"[i % 4]).collect();
@@ -762,10 +782,17 @@ mod tests {
             }
             walk(&r, &genome, &mut steps, &mut bases);
             let mut d = Data::default();
-            collect(&r, &genome, &steps, &bases, |_| true, &index, 4, &[7], &[RUN; 4], &mut d);
+            collect(&r, &genome, &steps, &bases, |_| true, &index, 4, &[7], &[RUN; 4], 0..steps.len(), &mut d);
             seen.push((d.ticks.iter().map(|t| (t.rows, t.outcome, t.at)).collect::<Vec<_>>(), d.marks.iter().map(|m| (m.extra, m.value)).collect::<Vec<_>>()));
         }
         assert_eq!(seen[0], seen[1]);
+        // A piece shows the same rows as the whole read.
+        let r = read(0, b"GATTGAGGACCATG", vec![(Kind::Match, 2), (Kind::Deletion, 1), (Kind::Match, 12)]);
+        walk(&r, reference, &mut steps, &mut bases);
+        let mut d = Data::default();
+        collect(&r, reference, &steps, &bases, |_| true, &index, 4, &[7], &[RUN; 4], 2..5, &mut d);
+        assert_eq!(d.ticks.iter().map(|t| (t.rows, t.outcome)).collect::<Vec<_>>(), seen[0].0[2..5].iter().map(|t| (t.0, t.1)).collect::<Vec<_>>());
+        assert_eq!(d.marks.len() as u32, seen[0].0[5].2 - seen[0].0[2].2);
         assert_eq!(seen[0].0[2].1, [2, 3, 0]); // T run one shorter
         assert_eq!(seen[0].0[3].1, [3, 2, 0]); // C called G
         assert_eq!(seen[0].0[3].0[6] as usize, LAST + past(-1, false, false));
