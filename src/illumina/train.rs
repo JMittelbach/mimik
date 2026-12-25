@@ -1,5 +1,5 @@
-use super::{clean, entries, extend, extra, rows, share, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
-use crate::bam::{mean, normalise, scan, Read, MAX_INSERT};
+use super::{clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
+use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
@@ -91,22 +91,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let k = alphabet.len();
     let mut index = [0usize; 94];
     alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
-    let cuts: Vec<Vec<usize>> = means.iter().map(|h| {
-        let n: u64 = h.iter().sum();
-        let mut seen = 0;
-        let mut cuts = Vec::new();
-        for (i, &c) in h.iter().enumerate() {
-            seen += c;
-            while cuts.len() < LEVELS - 1 && seen as f64 > n as f64 * share(cuts.len()) {
-                cuts.push(i);
-            }
-        }
-        cuts
-    }).collect();
-    let class = |r: &Read| {
-        let v = (mean(&r.qual) * 64.0) as usize;
-        cuts[r.mate].iter().filter(|&&c| v > c).count()
-    };
+    let cuts = means.map(|h| split(&h, LEVELS));
+    let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
 
     let masked = masks_variants(reference);
     let excluded = |c: usize, p: usize| {

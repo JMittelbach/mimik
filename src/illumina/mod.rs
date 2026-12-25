@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Numbers the network remembers. Twice as many did not help.
 pub const MEMORY: usize = 32;
-/// Reads fall into levels of mean quality.
+/// Reads fall into levels of mean quality, see `split`.
 pub const LEVELS: usize = 32;
 /// Reads differ in their number of errors far more than their qualities tell. Classes hold 0, 1, 2, 3 to 4, 5 to 8, 9 to
 /// 16 and so on, the last one more than 128 errors.
@@ -51,11 +51,6 @@ pub struct Illumina {
 
 pub fn span(fragment: usize) -> usize {
     (fragment / 100).min(SPANS - 1)
-}
-
-/// Upper share of reads in level `i`. Steps are finer at the bottom, where most errors sit.
-pub fn share(i: usize) -> f64 {
-    ((i + 1) as f64 / LEVELS as f64).powf(1.5)
 }
 
 /// Bases read when a fragment ends before the read does.

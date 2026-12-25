@@ -97,6 +97,23 @@ pub fn mean(q: &[u8]) -> f64 {
     q.iter().map(|&x| x as f64).sum::<f64>() / q.len() as f64
 }
 
+/// Edges that split a histogram of reads into `n` parts. The lowest parts are the smallest, because few very poor
+/// reads hold a large part of all errors.
+pub fn split(seen: &[u64], n: usize) -> Vec<usize> {
+    let total: u64 = seen.iter().sum();
+    let (mut sum, mut cuts) = (0, Vec::new());
+    for (i, &x) in seen.iter().enumerate() {
+        sum += x;
+        while cuts.len() < n - 1 && sum as f64 > total as f64 * ((cuts.len() + 1) as f64 / n as f64).powi(2) { cuts.push(i) }
+    }
+    cuts
+}
+
+/// Part of `split` that holds a mean quality counted in steps of 1/64.
+pub fn part(cuts: &[usize], mean: f64) -> usize {
+    cuts.partition_point(|&c| (mean * 64.0) as usize > c)
+}
+
 pub fn normalise(row: &mut [f32]) {
     let total: f32 = row.iter().sum();
     if total > 0.0 {
@@ -120,4 +137,18 @@ pub fn platform(path: &Path) -> Result<Option<String>> {
         return Err(format!("The BAM mixes platforms: {}. Train on one at a time.", found.join(", ")).into());
     }
     Ok(found.pop())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_are_finer_at_the_bottom() {
+        let seen = vec![1; 1000];
+        assert_eq!(split(&seen, 4), [62, 250, 562]);
+        assert_eq!((part(&[20], 20.0 / 64.0), part(&[20], 21.0 / 64.0)), (0, 1));
+        // One value that holds everything leaves the lower parts empty.
+        assert_eq!(split(&[0, 5], 3), [1, 1]);
+    }
 }

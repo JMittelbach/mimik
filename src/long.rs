@@ -2,7 +2,7 @@
 //! cannot be placed inside one and its risk depends on the length of the whole run. The network takes one tick per
 //! run. It sees six bases on either side, what happened before and how good the read is overall.
 
-use crate::bam::{mean, normalise, scan, Read};
+use crate::bam::{mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
 use crate::net::{draw, Data, Mark, Net, Seen, State, Tick, EXTRA, PARTS, ROWS, SKIP};
@@ -17,9 +17,9 @@ use std::path::Path;
 
 /// Stretches of this many reference bases have a quality level of their own, because quality drifts along a read.
 const STRETCH: usize = 500;
-/// Stretches fall into equally large levels of mean quality, whole reads into equally large groups.
+/// Stretches fall into levels of mean quality, whole reads into groups, see `split`.
 const LEVELS: usize = 32;
-const READS: usize = 8;
+const READS: usize = 16;
 /// Equally large groups of read lengths. Longer HiFi molecules get fewer passes, short nanopore reads are worse.
 const SPANS: usize = 8;
 /// Longest run with a table row of its own.
@@ -253,22 +253,6 @@ fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)]) -> Vec<f64
     sum.iter().map(|x| { if x.1 > 0.0 { before = x.0 / x.1 } before }).collect()
 }
 
-/// Edges that split a histogram into `n` equally large parts.
-fn quantiles(seen: &[u64], n: usize) -> Vec<usize> {
-    let total: u64 = seen.iter().sum();
-    let (mut sum, mut cuts) = (0, Vec::new());
-    for (i, &x) in seen.iter().enumerate() {
-        sum += x;
-        while cuts.len() < n - 1 && sum as f64 > total as f64 * (cuts.len() + 1) as f64 / n as f64 { cuts.push(i) }
-    }
-    cuts
-}
-
-/// Part of `quantiles` that holds a mean quality.
-fn part(cuts: &[usize], mean: f64) -> usize {
-    cuts.partition_point(|&c| (mean * 64.0) as usize > c)
-}
-
 /// Adds one walked alignment to the training data in reading direction.
 #[allow(clippy::too_many_arguments)]
 fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)], known: impl Fn(usize) -> bool,
@@ -406,11 +390,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
 
     // Pass three keeps a random part of the reads for the network and measures the rest from all of them.
     let k = alphabet.len();
-    let (groups, cuts) = (quantiles(&means, READS), quantiles(&local, LEVELS));
+    let (groups, cuts) = (split(&means, READS), split(&local, LEVELS));
     let mut drift = vec![0f32; READS * (LEVELS + 1) * LEVELS];
     lengths.sort_unstable();
     let spans: Vec<usize> = (1..SPANS).map(|i| lengths[i * lengths.len() / SPANS] as usize).collect();
-    let mut quality = vec![1f32; SPANS * READS];
+    let mut quality = vec![0.1f32; SPANS * READS];
     let keep = SAMPLE * 1.35 / aligned;
     let mut rng = Rng::new(1, 0);
     let mut data = Data::default();
@@ -502,7 +486,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut pooled = vec![0.1 / LEVELS as f32; (LEVELS + 1) * LEVELS];
     drift.iter().enumerate().for_each(|(i, x)| pooled[i % ((LEVELS + 1) * LEVELS)] += x);
     pooled.chunks_mut(LEVELS).for_each(normalise);
-    drift.iter_mut().enumerate().for_each(|(i, x)| *x += 10.0 * pooled[i % ((LEVELS + 1) * LEVELS)]);
+    drift.iter_mut().enumerate().for_each(|(i, x)| *x += 3.0 * pooled[i % ((LEVELS + 1) * LEVELS)]);
     drift.chunks_mut(LEVELS).for_each(normalise);
     for clip in &clips {
         let mut prev = k;
@@ -758,10 +742,6 @@ mod tests {
         assert_eq!(means_of(&r, &steps, &bases), [10.0, 30.0]);
         r.reverse = true;
         assert_eq!(means_of(&r, &steps, &bases), [30.0, 10.0]);
-        let mut seen = vec![0; 100];
-        (seen[10], seen[20]) = (50, 50);
-        assert_eq!(quantiles(&seen, 2), [20]);
-        assert_eq!((part(&[20], 20.0 / 64.0), part(&[20], 21.0 / 64.0)), (0, 1));
     }
 
     /// A read written by the model must teach exactly what the model was told when it wrote it.
