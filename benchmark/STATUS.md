@@ -47,12 +47,26 @@ Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads j
 
 ### Checks
 
-- The same seed gives identical reads with 1 and 3 threads on HiSeq 2500, NovaSeq 6000, Sequel II and ONT SUP.
-- Confident alignments fall inside the origin stated in the header for 100% of HiFi, 99.99% of Illumina and 99.8% of ONT reads. The misses are repeats, or a few extra bases matching by chance.
+- The same seed gives identical reads with 1 and 3 threads on all ten platforms.
+- Confident alignments fall inside the origin stated in the header for 100% of HiFi, at least 99.97% of Illumina and 99% (HAC, 106 alignments) to 99.8% (SUP) of ONT reads. The misses are repeats, or a few extra bases matching by chance.
 - After the last change to the Illumina model all Illumina panels were scored again. The four current long-read models write exactly the same reads as before. ONT HAC had been scored with a model that lacked the last long-read fix, so it was scored again.
 - 41 Python and 32 Rust tests pass from a clean clone.
 
-<!-- speed -->
+### Speed and memory
+
+Mimik on the human genome, 60 Mb of reads, gzip output included. `research/scale.py` measures this.
+
+| Platform | Mb/s, 1 thread | Mb/s, 2 threads | Peak memory |
+|---|---:|---:|---:|
+| HiSeq 2500, MiSeq | 1.3 to 1.4 | 2.7 | 3.0 GB |
+| NovaSeq 6000 and X, NextSeq 2000 | 1.6 | 3.1 to 3.3 | 3.0 GB |
+| Sequel II HiFi | 0.7 | 1.3 | 3.0 GB |
+| Revio HiFi | 0.9 | 1.7 | 3.0 GB |
+| ONT R10 SUP, HAC | 0.8 to 0.9 | 1.5 to 1.6 | 3.0 GB |
+
+Speed is the same on a 3 Mb genome, where memory is 20 to 60 MB. The human genome adds 6 seconds to read and its own size in memory, so two haplotypes should need about 6 GB. More than two threads were not measured. At 1.5 Mb/s, 30x of a human genome from long reads takes about 17 hours on two threads.
+
+Against competitors, in Mb per CPU second on the same panels: ART 11 to 13, Mimik 1.3 to 1.6, InSilicoSeq 0.3. On HiFi, CycSim 2.2 to 2.5, Mimik 0.7 to 0.9. On ONT, CycSim 0.9, Mimik 0.8, Badread 0.3.
 
 ### Every use of HG002
 
@@ -217,7 +231,7 @@ NanoSim 3.2.3 fitted the mismatch and indel models in the HG005 training interva
 - InSilicoSeq first emitted 25-base reads because 87 hard-clipped supplementary records in 99,357 set its read length. Training now uses primary records and every simulation is checked for median length and quantity.
 - ReSeq 1.1 trained in 201 s and fitted qualities in a further 220 s with two threads, then aborted with an out-of-range vector access. It also aborted when simulating its own training reference, without substitution or indel errors, without reference bias, and after refitting on unclipped proper pairs free of N. Cause unresolved. It is recorded as a failure on these data, not as poor fidelity.
 
-## Tool development, 24 December 2026
+## Tool development, 24 December 2026, replaced by the results above
 
 The owner chose to start the tool before milestone one is complete. The note in `mimik-design.md` lists what is deferred.
 
@@ -258,4 +272,4 @@ The owner chose to start the tool before milestone one is complete. The note in 
 - **Transfer limit.** On the fly library Mimik passes 2 of 25 endpoints and CycSim 8. That library has 19.5 kb reads against 10.4 kb in training. Longer molecules get fewer passes and are less accurate. Strain differences also count as errors there. A model should be trained on the library type it imitates.
 - **Known gaps.** Errors cluster less than in real HiFi reads, and quality calibration differs. Dinucleotide repeats have no model of their own.
 - **Caution.** Design choices were made on HG005, but HG002 scores were read between versions. These are development results. The sealed final partition remains untouched.
-- **Not built yet.** Single-end reads, RNA, circular sequences, ONT, CLR and built-in profiles. Adapter sequence is fixed to TruSeq. Homopolymer error above ten bases is probably underestimated, because recurrent errors look like variants during training.
+- **Not built at that time.** Single-end reads, RNA, circular sequences, ONT, CLR and built-in profiles. Homopolymer error above ten bases is probably underestimated, because recurrent errors look like variants during training.
