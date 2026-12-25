@@ -1,6 +1,6 @@
 # Mimik
 
-Sequencing read simulation project. The [independent development benchmark](benchmark/README.md) is the first milestone. See the [design](mimik-design.md) for scope.
+Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. [Status](benchmark/STATUS.md) says what works, how it compares and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
 
 On Linux x86-64 with Pixi and GNU time installed, run from the project root.
 
@@ -11,4 +11,9 @@ pixi run --locked test
 pixi run --locked smoke
 ```
 
-See the [milestone audit](benchmark/STATUS.md) for results and unvalidated profiles.
+Build the tool with `pixi run --locked -e build build`. Then train on a BAM and simulate:
+
+```sh
+target/release/mimik train --reference ref.fa --bam reads.bam --output my.mimik
+target/release/mimik dna --reference genome.fa --model my.mimik --coverage 30x --output sample
+```

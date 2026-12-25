@@ -1,3 +1,48 @@
+# Status
+
+Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
+
+<!-- results -->
+
+## The model, chosen 25 December 2026
+
+One small recurrent network serves every platform. It walks along the read, remembers what happened, and draws each error and each quality value from what it has seen.
+
+- **Long reads** (`src/long.rs`). One step per homopolymer run, memory of 64 numbers. It sees six bases on either side, the run length, the last error and the last quality. A slower layer gives every 500 bases a quality level. Reads that fold back along the opposite strand, and ragged ends, are learned as rates and sizes. HiFi and nanopore share all code. Fold-backs come out as zero for HiFi.
+- **Illumina** (`src/illumina/`). One step per cycle, memory of 32 numbers. Both mates get a quality level that depends on fragment length, and an error class that depends on the level. Indels use tables by homopolymer length.
+- **Calibration**. After training, the model writes reads, aligns them and compares its error and quality counts with the real ones. It then shifts its odds until they agree.
+
+### Why this one
+
+All candidates saw the same training reads. They were judged on whole sequencing runs of HG005 that no model had seen. HG002 played no part.
+
+| Held-out log likelihood per base, higher is better | ONT R10 SUP | HiFi | HiSeq qualities |
+|---|---:|---:|---:|
+| Tables with read classes (the first design) | -1.724 | -1.817 | -1.423 |
+| Hidden states | -1.630 | -1.770 | -1.389 |
+| Best table variant tried | -1.575 | -1.732 | -1.406 |
+| Small recurrent network | -1.462 | -1.645 | -1.298 |
+
+A classifier then tried to tell simulated from real reads. 0.5 means it cannot. The last column compares two real runs.
+
+| Classifier score, short window / whole read | Read classes | Hidden states | Network, final | Real against real |
+|---|---:|---:|---:|---:|
+| ONT R10 SUP | 0.99 / 1.00 | 0.80 / 0.96 | 0.69 / 0.87 | 0.58 / 0.67 |
+| Sequel II HiFi | 0.86 / 1.00 | 0.65–0.68 / 0.95–0.97 | 0.62 / 0.84 | 0.50 / 0.48 |
+| HiSeq 2500, both mates | | | 0.78 | 0.64 |
+
+- **Cost of the network.** Training takes one to four minutes and 0.5 GB. Models are about 1 MB. The hidden-state version wrote long reads about six times faster. The network was chosen because fidelity comes first and it remains faster than most alternatives.
+- **Size.** Networks with 96 numbers were not clearly better and cost twice the time. With 32, long reads were easier to recognise.
+- **Noise.** Retraining alone moves the HiFi scores by about 0.03. Smaller differences mean nothing.
+
+### What the data required
+
+- **Errors are counted after alignment.** An aligner explains neighbouring errors in the simplest way, so it reports about 12% fewer than were written. The first networks were therefore too accurate on nanopore data. Calibration now counts what an aligner reports.
+- **Poor reads matter most.** Reads below Q20 are about 3% of ONT bases and hold a third of the errors. The model learns from a piece of every read and separates the poorest reads more finely.
+- **Fold-backs.** 2.7% of R10 reads continue along the opposite strand, at about 10 Phred lower quality. Without them 1.3 to 1.8% of bases were missing.
+- **Recurring errors.** With known variants masked, errors that recur at one place stay in the training data. For your own sample the trainer must guess: a difference seen on both strands in at least 20 to 30% of reads counts as a variant.
+- **Fragment length.** On HiSeq 2500 longer fragments have clearly lower quality.
+
 # Milestone 1 audit and analysis contract
 
 Initial audit (24 December 2026) found seven passing synthetic tests, a locked smoke environment and three generators. No registered real runs, held-out samples, candidate registration test, competing callers, uncertainty estimates, scaling study or full rerun existed. No Mimik implementation is in scope.

@@ -1,6 +1,18 @@
 # Reproduce the development benchmark
 
-The [status and analysis contract](STATUS.md) records the acceptance audit and limitations. The [manifest](datasets.json) lists inputs grouped by partition. The simulator and trainer remain out of scope.
+The [status and analysis contract](STATUS.md) records the acceptance audit and limitations. The [manifest](datasets.json) lists inputs grouped by partition. The simulator and trainer live in `src/`. [STATUS.md](STATUS.md) says how they perform.
+
+## Test the tool
+
+```bash
+pixi run --locked regions PROFILE              # training and validation runs, HG005 or HG003
+pixi run --locked regions panel=PROFILE        # scorecard on those runs, for development
+pixi run --locked windows PROFILE              # HG002 test panel with trained competitors
+pixi run --locked haploid PROFILE              # E. coli or yeast runs from other labs
+pixi run --locked hg002 PANEL MODEL NOTE       # two seeds of Mimik beside them, logged
+```
+
+`hg002` writes a row to [hg002.tsv](hg002.tsv) or [lab.tsv](lab.tsv) each time. Panels ending in `-train` hold no HG002 and are not logged. Scripts in `research/` compare models and explain gaps. They read data written by `research/src`, a small exporter.
 
 ## Setup
 
