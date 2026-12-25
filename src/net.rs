@@ -12,11 +12,45 @@ pub const EXTRA: usize = 2;
 /// Error outcomes: length change from -3 to 3, called base, foreign bases from 0 to 2.
 pub const PARTS: [usize; 4] = [0, 7, 11, 14];
 const E: usize = PARTS[3];
+/// Scores are padded to whole vectors of eight. Rows of sixteen hold the error outcomes.
+pub const PAD: usize = 16;
+/// Memory comes in cells of this many numbers. Only numbers of one cell change each other directly.
+pub const CELL: usize = 32;
 /// Ticks between updates of the weights.
 const SPAN: usize = 128;
 const LANES: usize = 96;
 /// Fixed groups of lanes. Their gradients are summed in order.
 const GROUPS: usize = 8;
+
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct Line([f32; 16]);
+
+/// Numbers that start at a cache line. Wide loads that cross two lines cost twice as much.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "Vec<f32>", into = "Vec<f32>")]
+pub struct Weights(Vec<Line>, usize);
+
+impl From<Vec<f32>> for Weights {
+    fn from(x: Vec<f32>) -> Self {
+        let line = |x: &[f32]| Line(std::array::from_fn(|i| x.get(i).copied().unwrap_or(0.0)));
+        Weights(x.chunks(16).map(line).collect(), x.len())
+    }
+}
+
+impl From<Weights> for Vec<f32> {
+    fn from(x: Weights) -> Self { x.to_vec() }
+}
+
+impl std::ops::Deref for Weights {
+    type Target = [f32];
+    // A line is sixteen numbers and nothing else.
+    fn deref(&self) -> &[f32] { unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast(), self.1) } }
+}
+
+impl std::ops::DerefMut for Weights {
+    fn deref_mut(&mut self) -> &mut [f32] { unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast(), self.1) } }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Net<const H: usize> {
@@ -24,7 +58,7 @@ pub struct Net<const H: usize> {
     pub entries: usize,
     pub extras: usize,
     pub values: usize,
-    pub weights: Vec<f32>,
+    pub weights: Weights,
 }
 
 /// Start of each weight block. Matrices are stored by input, so products need no horizontal sums.
@@ -36,10 +70,15 @@ fn layout<const H: usize>(entries: usize, extras: usize, values: usize) -> Layou
     let mut at = 0;
     let mut take = |n: usize| { at += n; at - n };
     Layout {
-        gate: take(entries * g), skip: take(entries * m), risk: take(entries * m), extra: take(extras * m), turn: take(H * g),
-        gate_bias: take(g), a: take(H * m), a_bias: take(m), b: take(m * values), b_bias: take(values),
-        c: take(H * m), c_bias: take(m), d: take(m * E), d_bias: take(E), end: take(0),
+        gate: take(entries * g), skip: take(entries * m), risk: take(entries * m), extra: take(extras * m), turn: take(H * 3 * CELL),
+        gate_bias: take(g), a: take(H * m), a_bias: take(m), b: take(m * wide(values)), b_bias: take(wide(values)),
+        c: take(H * m), c_bias: take(m), d: take(m * PAD), d_bias: take(PAD), end: take(0),
     }
+}
+
+/// Room for this many scores.
+pub fn wide(values: usize) -> usize {
+    values.next_multiple_of(8)
 }
 
 #[inline(always)]
@@ -67,16 +106,87 @@ fn axpy(out: &mut [f32], k: f32, row: &[f32]) {
     out.iter_mut().zip(row).for_each(|(a, b)| *a = b.mul_add(k, *a));
 }
 
-/// out += sum of x[j] * rows[j], four rows at a time.
-#[inline(always)]
-fn product(out: &mut [f32], x: &[f32], rows: &[f32]) {
+/// out += sum of x[j] * rows[j] in every lane, with `n` numbers in a row, a multiple of eight.
+#[inline]
+fn product<const H: usize>(out: &mut [f32], n: usize, x: &[[f32; H]], rows: &[f32]) {
+    assert!(n % 8 == 0 && out.len() == n * x.len() && rows.len() == n * H);
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        // The features and all sizes were just checked.
+        return unsafe { fast::product(out, n, x, rows) };
+    }
+    plain_product(out, n, x, rows)
+}
+
+fn plain_product<const H: usize>(out: &mut [f32], n: usize, x: &[[f32; H]], rows: &[f32]) {
+    for (out, x) in out.chunks_exact_mut(n).zip(x) {
+        for (&x, row) in x.iter().zip(rows.chunks_exact(n)) { axpy(out, x, row) }
+    }
+}
+
+/// out = start + the sum of `ROWS` rows of a table.
+#[inline]
+fn gather(out: &mut [f32], start: &[f32], table: &[f32], rows: &[u16; ROWS]) {
     let n = out.len();
-    for (x, r) in x.chunks_exact(4).zip(rows.chunks_exact(4 * n)) {
-        let (a, r) = r.split_at(n);
-        let (b, r) = r.split_at(n);
-        let (c, d) = r.split_at(n);
-        for i in 0..n {
-            out[i] = d[i].mul_add(x[3], c[i].mul_add(x[2], b[i].mul_add(x[1], a[i].mul_add(x[0], out[i]))));
+    let rows = rows.map(|i| &table[i as usize * n..][..n]);
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") && n % 8 == 0 {
+        assert!(start.len() >= n);
+        // The feature and all sizes were just checked.
+        return unsafe { fast::gather(out, start, &rows) };
+    }
+    plain_gather(out, start, &rows)
+}
+
+fn plain_gather(out: &mut [f32], start: &[f32], rows: &[&[f32]; ROWS]) {
+    for (i, out) in out.iter_mut().enumerate() { *out = rows.iter().fold(start[i], |x, r| x + r[i]) }
+}
+
+/// The two loops that take most of the time. They add in the same order as the plain ones and give the same bits, but
+/// keep their sums in registers.
+#[cfg(target_arch = "x86_64")]
+mod fast {
+    use super::ROWS;
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn product<const H: usize>(out: &mut [f32], n: usize, x: &[[f32; H]], rows: &[f32]) {
+        let (out, rows) = (out.as_mut_ptr(), rows.as_ptr());
+        let mut l = 0;
+        while l < x.len() {
+            // A product takes four cycles, two start in each. Eight or more sums keep the processor busy.
+            macro_rules! lanes { ($lanes:literal, $wide:literal) => {{
+                let (out, x) = (out.add(l * n), x.as_ptr().add(l));
+                let mut i = 0;
+                while i + 8 * $wide <= n { tile::<$wide, $lanes, H>(out.add(i), n, x, rows.add(i)); i += 8 * $wide }
+                while i < n { tile::<1, $lanes, H>(out.add(i), n, x, rows.add(i)); i += 8 }
+                l += $lanes;
+            }} }
+            match x.len() - l { 1 => lanes!(1, 8), 2 | 3 => lanes!(2, 4), _ => lanes!(4, 2) }
+        }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn tile<const V: usize, const L: usize, const H: usize>(out: *mut f32, n: usize, x: *const [f32; H], rows: *const f32) {
+        let mut sums = [[_mm256_setzero_ps(); V]; L];
+        for l in 0..L { for v in 0..V { sums[l][v] = _mm256_loadu_ps(out.add(l * n + 8 * v)) } }
+        for j in 0..H {
+            let row: [__m256; V] = std::array::from_fn(|v| _mm256_loadu_ps(rows.add(j * n + 8 * v)));
+            for l in 0..L {
+                let x = _mm256_set1_ps((*x.add(l))[j]);
+                for v in 0..V { sums[l][v] = _mm256_fmadd_ps(row[v], x, sums[l][v]) }
+            }
+        }
+        for l in 0..L { for v in 0..V { _mm256_storeu_ps(out.add(l * n + 8 * v), sums[l][v]) } }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn gather(out: &mut [f32], start: &[f32], rows: &[&[f32]; ROWS]) {
+        for i in (0..out.len()).step_by(8) {
+            let mut x = _mm256_loadu_ps(start.as_ptr().add(i));
+            for r in rows { x = _mm256_add_ps(x, _mm256_loadu_ps(r.as_ptr().add(i))) }
+            _mm256_storeu_ps(out.as_mut_ptr().add(i), x);
         }
     }
 }
@@ -115,13 +225,27 @@ macro_rules! wide {
     };
 }
 
-/// Memory of one molecule and the scores shared by all outcomes of its current tick.
-#[derive(Clone)]
-pub struct State<const H: usize> { h: [f32; H], quality: [f32; H] }
+/// Molecules written side by side.
+pub const WIDTH: usize = 16;
+
+/// Memory of up to `WIDTH` molecules and the scores shared by all qualities of their current ticks.
+#[repr(align(64))]
+pub struct State<const H: usize> { h: [[f32; H]; WIDTH], quality: [[f32; H]; WIDTH] }
 
 impl<const H: usize> Default for State<H> {
-    fn default() -> Self { State { h: [0.0; H], quality: [0.0; H] } }
+    fn default() -> Self { State { h: [[0.0; H]; WIDTH], quality: [[0.0; H]; WIDTH] } }
 }
+
+impl<const H: usize> State<H> {
+    /// Starts a new molecule in this lane.
+    pub fn clear(&mut self, lane: usize) { self.h[lane] = [0.0; H] }
+    /// Moves the molecule of one lane to another.
+    pub fn shift(&mut self, from: usize, to: usize) { self.h[to] = self.h[from] }
+}
+
+/// Working space that starts at a cache line.
+#[repr(align(64))]
+struct Lanes<T>(T);
 
 /// One training tick. Rows index the tick table, `outcome` the three error parts.
 #[derive(Clone, Copy)]
@@ -140,20 +264,6 @@ pub const SKIP: u8 = u8::MAX;
 #[derive(Clone, Copy)]
 pub struct Mark { pub extra: [u16; EXTRA], pub value: u8 }
 
-/// How often each outcome occurred.
-#[derive(Clone)]
-pub struct Seen { pub errors: [u64; E], pub wrong: u64, pub qualities: Vec<u64> }
-
-impl Seen {
-    pub fn new(values: usize) -> Self { Seen { errors: [0; E], wrong: 0, qualities: vec![0; values] } }
-    pub fn merge(mut self, other: Seen) -> Seen {
-        self.errors.iter_mut().zip(other.errors).for_each(|(a, b)| *a += b);
-        self.wrong += other.wrong;
-        self.qualities.iter_mut().zip(other.qualities).for_each(|(a, b)| *a += b);
-        self
-    }
-}
-
 /// Training molecules laid end to end. The tick list ends with one spare entry that closes the last tick.
 #[derive(Default)]
 pub struct Data {
@@ -161,18 +271,11 @@ pub struct Data {
     pub marks: Vec<Mark>,
     /// Start of every molecule.
     pub starts: Vec<u32>,
+    /// Name of the place of every tick, see `site`.
+    pub sites: Vec<u32>,
 }
 
 impl Data {
-    pub fn seen(&self, values: usize) -> Seen {
-        let mut seen = Seen::new(values);
-        for t in self.ticks.iter().filter(|t| t.known) {
-            for part in 0..3 { seen.errors[PARTS[part] + t.outcome[part] as usize] += 1 }
-        }
-        self.marks.iter().filter(|m| m.value != SKIP).for_each(|m| seen.qualities[m.value as usize] += 1);
-        seen
-    }
-
     pub fn close(&mut self) {
         self.starts.push(self.ticks.len() as u32);
         self.ticks.push(Tick { rows: [0; ROWS], outcome: [0; 3], known: false, at: self.marks.len() as u32 });
@@ -181,7 +284,7 @@ impl Data {
 
 /// What the backward pass needs from one tick.
 #[derive(Clone)]
-struct Trace<const H: usize> { tick: u32, first: bool, before: [f32; H], r: [f32; H], z: [f32; H], n: [f32; H], u: [f32; H], after: [f32; H], back: [f32; H] }
+struct Trace<const H: usize> { tick: u32, first: bool, before: [f32; H], r: [f32; H], z: [f32; H], n: [f32; H], u: [[f32; H]; 3], after: [f32; H], back: [f32; H] }
 
 struct Lane<const H: usize> { molecules: Vec<u32>, which: usize, tick: u32, h: [f32; H] }
 
@@ -189,12 +292,14 @@ impl<const H: usize> Net<H> {
     /// Weights per row of the three gates.
     const G: usize = 3 * H;
     const M: usize = H;
+    /// Weights from one memory number to the gates of its cell.
+    const T: usize = 3 * CELL;
 
     pub fn check(&self) -> bool {
         self.values > 0 && self.weights.len() == layout::<H>(self.entries, self.extras, self.values).end && self.weights.iter().all(|x| x.is_finite())
     }
 
-    fn new(entries: usize, extras: usize, values: usize, rng: &mut Rng) -> Self {
+    pub fn new(entries: usize, extras: usize, values: usize, rng: &mut Rng) -> Self {
         let l = layout::<H>(entries, extras, values);
         let mut weights = vec![0f32; l.end];
         let mut fill = |at: usize, n: usize, size: f64| {
@@ -203,79 +308,98 @@ impl<const H: usize> Net<H> {
         fill(l.gate, entries * Self::G, 0.15);
         fill(l.skip, l.extra - l.skip, 0.1);
         fill(l.extra, extras * Self::M, 0.3);
-        fill(l.turn, H * Self::G, (1.0 / H as f64).sqrt());
-        for (at, n) in [(l.a, H * Self::M), (l.a_bias, Self::M), (l.b, Self::M * values), (l.c, H * Self::M), (l.c_bias, Self::M), (l.d, Self::M * E)] { fill(at, n, (1.0 / Self::M as f64).sqrt()) }
-        Net { entries, extras, values, weights }
+        fill(l.turn, H * Self::T, (1.0 / CELL as f64).sqrt());
+        for (at, n) in [(l.a, H * Self::M), (l.a_bias, Self::M), (l.b, Self::M * wide(values)), (l.c, H * Self::M), (l.c_bias, Self::M), (l.d, Self::M * PAD)] { fill(at, n, (1.0 / Self::M as f64).sqrt()) }
+        Net { entries, extras, values, weights: weights.into() }
     }
 
     fn row(&self, at: usize, i: usize, n: usize) -> &[f32] {
         &self.weights[at + i * n..][..n]
     }
 
+    /// What the memory adds to its gates, [cell][gate][number].
     #[inline(always)]
-    fn step(&self, l: &Layout, rows: &[u16; ROWS], h: &[f32; H]) -> ([f32; H], [f32; H], [f32; H], [f32; H], [f32; H]) {
-        let mut x = [[0f32; H]; 3];
-        let x = x.as_flattened_mut();
-        x.copy_from_slice(&self.weights[l.gate_bias..][..Self::G]);
-        for &i in rows { add(x, self.row(l.gate, i as usize, Self::G)) }
+    fn turn(&self, l: &Layout, h: &[f32; H]) -> [[f32; H]; 3] {
         let mut u = [[0f32; H]; 3];
-        let u = u.as_flattened_mut();
-        product(u, h, &self.weights[l.turn..][..H * Self::G]);
-        let (mut r, mut z, mut n, mut out, mut un) = ([0f32; H], [0f32; H], [0f32; H], [0f32; H], [0f32; H]);
-        for i in 0..H { r[i] = sigmoid(x[i] + u[i]) }
-        for i in 0..H { z[i] = sigmoid(x[H + i] + u[H + i]) }
-        for i in 0..H {
-            un[i] = u[2 * H + i];
-            n[i] = 2.0 * sigmoid(2.0 * un[i].mul_add(r[i], x[2 * H + i])) - 1.0;
-            out[i] = z[i].mul_add(h[i] - n[i], n[i]);
+        let cells = u.as_flattened_mut().chunks_exact_mut(Self::T).zip(h.as_chunks::<CELL>().0);
+        for ((u, h), rows) in cells.zip(self.weights[l.turn..][..H * Self::T].chunks_exact(CELL * Self::T)) {
+            product(u, Self::T, std::slice::from_ref(h), rows);
         }
-        (r, z, n, un, out)
+        u
     }
 
+    /// Gates and new memory from the inputs `x`, the memory `h` and what the memory adds to the gates, `u`.
     #[inline(always)]
-    fn layer(&self, matrix: usize, bias: usize, skip: usize, rows: &[u16; ROWS], h: &[f32; H]) -> [f32; H] {
-        let mut out: [f32; H] = self.weights[bias..][..Self::M].try_into().unwrap();
-        for &i in rows { add(&mut out, self.row(skip, i as usize, Self::M)) }
-        product(&mut out, h, &self.weights[matrix..][..H * Self::M]);
-        out
+    fn gates(x: &[[f32; H]; 3], u: &[[f32; H]; 3], h: &[f32; H]) -> ([f32; H], [f32; H], [f32; H], [f32; H]) {
+        let (mut r, mut z, mut n, mut out) = ([0f32; H], [0f32; H], [0f32; H], [0f32; H]);
+        let (x, u) = (x.as_flattened(), u.as_flattened());
+        for c in 0..H / CELL {
+            let (x, u) = (x[c * Self::T..][..Self::T].as_chunks::<CELL>().0, u[c * Self::T..][..Self::T].as_chunks::<CELL>().0);
+            let c = c * CELL;
+            for i in 0..CELL { r[c + i] = sigmoid(x[0][i] + u[0][i]) }
+            for i in 0..CELL { z[c + i] = sigmoid(x[1][i] + u[1][i]) }
+            for i in 0..CELL {
+                n[c + i] = 2.0 * sigmoid(2.0 * u[2][i].mul_add(r[c + i], x[2][i])) - 1.0;
+                out[c + i] = z[c + i].mul_add(h[c + i] - n[c + i], n[c + i]);
+            }
+        }
+        (r, z, n, out)
+    }
+
+    /// One hidden layer in every lane, before negative values are cut.
+    #[inline(always)]
+    fn layer(&self, matrix: usize, bias: usize, skip: usize, rows: &[[u16; ROWS]], h: &[[f32; H]], out: &mut [[f32; H]]) {
+        for (out, rows) in out.iter_mut().zip(rows) {
+            gather(out, &self.weights[bias..], &self.weights[skip..], rows);
+        }
+        product(out.as_flattened_mut(), H, h, &self.weights[matrix..][..H * Self::M]);
     }
 
     wide! {
-        /// Moves the memory on by one tick.
-        pub fn tick(&self, rows: &[u16; ROWS], s: &mut State<H>) {
+        /// Moves the memory of the first `rows.len()` lanes on by one tick.
+        pub fn tick(&self, rows: &[[u16; ROWS]], s: &mut State<H>) {
             let l = layout::<H>(self.entries, self.extras, self.values);
-            s.h = self.step(&l, rows, &s.h).4;
-            s.quality = self.layer(l.a, l.a_bias, l.skip, rows, &s.h);
+            let n = rows.len();
+            for (h, rows) in s.h.iter_mut().zip(rows) {
+                let mut x = [[0f32; H]; 3];
+                gather(x.as_flattened_mut(), &self.weights[l.gate_bias..], &self.weights[l.gate..], rows);
+                *h = Self::gates(&x, &self.turn(&l, h), h).3;
+            }
+            self.layer(l.a, l.a_bias, l.skip, rows, &s.h[..n], &mut s.quality[..n]);
         }
     }
 
     wide! {
         /// Relative weights of the error outcomes of this tick.
-        pub fn errors(&self, rows: &[u16; ROWS], s: &State<H>, out: &mut [f32; 14]) {
+        pub fn errors(&self, rows: &[[u16; ROWS]], s: &State<H>, out: &mut [[f32; PAD]; WIDTH]) {
             let l = layout::<H>(self.entries, self.extras, self.values);
-            let mut a = self.layer(l.c, l.c_bias, l.risk, rows, &s.h);
-            for x in &mut a { *x = x.max(0.0) }
-            *out = self.weights[l.d_bias..][..E].try_into().unwrap();
-            product(out, &a, &self.weights[l.d..][..Self::M * E]);
-            for x in out.iter_mut() { *x = exp(*x) }
+            let mut a = Lanes([[0f32; H]; WIDTH]);
+            let a = &mut a.0;
+            let n = rows.len();
+            self.layer(l.c, l.c_bias, l.risk, rows, &s.h[..n], &mut a[..n]);
+            for x in a[..n].as_flattened_mut() { *x = x.max(0.0) }
+            for out in &mut out[..n] { *out = self.weights[l.d_bias..][..PAD].try_into().unwrap() }
+            product(out[..n].as_flattened_mut(), PAD, &a[..n], &self.weights[l.d..][..Self::M * PAD]);
+            for x in out[..n].as_flattened_mut() { *x = exp(*x) }
         }
     }
 
     wide! {
-        /// Relative weights of the quality values of the next base of this tick.
-        pub fn quality(&self, extra: [u16; EXTRA], s: &State<H>, out: &mut [f32]) {
+        /// Relative weights of the quality values of the next base in some lanes, one after another in `out` with `wide` places each.
+        pub fn quality(&self, next: &[(usize, [u16; EXTRA])], s: &State<H>, out: &mut [f32]) {
             let l = layout::<H>(self.entries, self.extras, self.values);
-            let mut a = s.quality;
-            for i in extra { add(&mut a, self.row(l.extra, i as usize, Self::M)) }
-            for x in &mut a { *x = x.max(0.0) }
-            let n = self.values;
-            out[..n].copy_from_slice(&self.weights[l.b_bias..][..n]);
-            for (x, r) in a.chunks_exact(4).zip(self.weights[l.b..][..Self::M * n].chunks_exact(4 * n)) {
-                for i in 0..n {
-                    out[i] = r[3 * n + i].mul_add(x[3], r[2 * n + i].mul_add(x[2], r[n + i].mul_add(x[1], r[i].mul_add(x[0], out[i]))));
-                }
+            let mut a = Lanes([[0f32; H]; WIDTH]);
+            let a = &mut a.0;
+            for (a, &(lane, extra)) in a.iter_mut().zip(next) {
+                *a = s.quality[lane];
+                for i in extra { add(a, self.row(l.extra, i as usize, Self::M)) }
+                for x in a.iter_mut() { *x = x.max(0.0) }
             }
-            for x in &mut out[..n] { *x = exp(*x) }
+            let n = wide(self.values);
+            let out = &mut out[..n * next.len()];
+            for out in out.chunks_exact_mut(n) { out.copy_from_slice(&self.weights[l.b_bias..][..n]) }
+            product(out, n, &a[..next.len()], &self.weights[l.b..][..Self::M * n]);
+            for x in out { *x = exp(*x) }
         }
     }
 
@@ -286,7 +410,12 @@ impl<const H: usize> Net<H> {
             let nq = self.values;
             let mut total = [0f64; 3];
             let mut trace: Vec<Trace<H>> = Vec::with_capacity(SPAN);
-            let mut p = vec![0f32; nq];
+            let mut p = vec![0f32; wide(nq)];
+            let one = |matrix, bias, skip, rows: &[u16; ROWS], h: &[f32; H]| {
+                let mut out = [[0f32; H]];
+                self.layer(matrix, bias, skip, std::slice::from_ref(rows), std::slice::from_ref(h), &mut out);
+                out[0]
+            };
             for lane in lanes {
                 trace.clear();
                 for _ in 0..SPAN {
@@ -301,14 +430,18 @@ impl<const H: usize> Net<H> {
                     }
                     let t = &data.ticks[id as usize];
                     let before = lane.h;
-                    let (r, z, n, u, h) = self.step(&l, &t.rows, &before);
+                    let mut x = [[0f32; H]; 3];
+                    gather(x.as_flattened_mut(), &self.weights[l.gate_bias..], &self.weights[l.gate..], &t.rows);
+                    let u = self.turn(&l, &before);
+                    let (r, z, n, h) = Self::gates(&x, &u, &before);
                     lane.h = h;
                     let mut back = [0f32; H];
                     if t.known {
-                        let mut a = self.layer(l.c, l.c_bias, l.risk, &t.rows, &h);
+                        let mut a = one(l.c, l.c_bias, l.risk, &t.rows, &h);
                         for x in &mut a { *x = x.max(0.0) }
-                        let mut o: [f32; E] = self.weights[l.d_bias..][..E].try_into().unwrap();
-                        product(&mut o, &a, &self.weights[l.d..][..Self::M * E]);
+                        let mut o: [f32; PAD] = self.weights[l.d_bias..][..PAD].try_into().unwrap();
+                        product(&mut o, PAD, std::slice::from_ref(&a), &self.weights[l.d..][..Self::M * PAD]);
+                        o[E..].fill(0.0);
                         for part in 0..3 {
                             let o = &mut o[PARTS[part]..PARTS[part + 1]];
                             total[0] += score(o, t.outcome[part] as usize) as f64;
@@ -317,14 +450,15 @@ impl<const H: usize> Net<H> {
                         }
                         if train { self.pull(&o, &a, l.d, l.d_bias, l.c, l.c_bias, l.risk, &t.rows, &h, &[], l.extra, grad, &mut back) }
                     }
-                    let shared = self.layer(l.a, l.a_bias, l.skip, &t.rows, &h);
+                    let shared = one(l.a, l.a_bias, l.skip, &t.rows, &h);
                     for mark in data.marks[t.at as usize..data.ticks[id as usize + 1].at as usize].iter().filter(|m| m.value != SKIP) {
                         let mut a = shared;
                         for i in mark.extra { add(&mut a, self.row(l.extra, i as usize, Self::M)) }
                         for x in &mut a { *x = x.max(0.0) }
-                        p.copy_from_slice(&self.weights[l.b_bias..][..nq]);
-                        for (x, row) in a.iter().zip(self.weights[l.b..].chunks_exact(nq)) { axpy(&mut p, *x, row) }
-                        total[1] += score(&mut p, mark.value as usize) as f64;
+                        p.copy_from_slice(&self.weights[l.b_bias..][..wide(nq)]);
+                        product(&mut p, wide(nq), std::slice::from_ref(&a), &self.weights[l.b..][..Self::M * wide(nq)]);
+                        p[nq..].fill(0.0);
+                        total[1] += score(&mut p[..nq], mark.value as usize) as f64;
                         total[2] += 1.0;
                         if train { self.pull(&p, &a, l.b, l.b_bias, l.a, l.a_bias, l.skip, &t.rows, &h, &mark.extra, l.extra, grad, &mut back) }
                     }
@@ -334,23 +468,26 @@ impl<const H: usize> Net<H> {
                 for t in trace.iter().rev() {
                     let mut g = [[0f32; H]; 3];
                     let g = g.as_flattened_mut();
+                    let u = t.u.as_flattened();
                     let mut kept = [0f32; H];
-                    let mut un = [0f32; H];
+                    // The place of each gate of number i.
+                    let at = |gate: usize, i: usize| i / CELL * Self::T + gate * CELL + i % CELL;
                     for i in 0..H {
                         let d = next[i] + t.back[i];
                         kept[i] = d * t.z[i];
-                        g[H + i] = d * (t.before[i] - t.n[i]) * t.z[i] * (1.0 - t.z[i]);
-                        g[2 * H + i] = d * (1.0 - t.z[i]) * (1.0 - t.n[i] * t.n[i]);
-                        g[i] = g[2 * H + i] * t.u[i] * t.r[i] * (1.0 - t.r[i]);
-                        un[i] = g[2 * H + i] * t.r[i];
+                        let new = d * (1.0 - t.z[i]) * (1.0 - t.n[i] * t.n[i]);
+                        g[at(1, i)] = d * (t.before[i] - t.n[i]) * t.z[i] * (1.0 - t.z[i]);
+                        g[at(2, i)] = new;
+                        g[at(0, i)] = new * u[at(2, i)] * t.r[i] * (1.0 - t.r[i]);
                     }
                     add(&mut grad[l.gate_bias..][..Self::G], g);
                     for &i in &data.ticks[t.tick as usize].rows { add(&mut grad[l.gate + i as usize * Self::G..][..Self::G], g) }
                     // The third gate sees the memory after the reset.
-                    g[2 * H..].copy_from_slice(&un);
+                    for i in 0..H { g[at(2, i)] *= t.r[i] }
                     for j in 0..H {
-                        axpy(&mut grad[l.turn + j * Self::G..][..Self::G], t.before[j], g);
-                        next[j] = kept[j] + dot(self.row(l.turn, j, Self::G), g);
+                        let g = &g[j / CELL * Self::T..][..Self::T];
+                        axpy(&mut grad[l.turn + j * Self::T..][..Self::T], t.before[j], g);
+                        next[j] = kept[j] + dot(self.row(l.turn, j, Self::T), g);
                     }
                     if t.first { next = [0.0; H] }
                     debug_assert!(t.after[0].is_finite());
@@ -425,22 +562,6 @@ impl<const H: usize> Net<H> {
         net
     }
 
-    /// Moves the offsets of outcomes towards the frequencies seen in real reads. A network that reads its own output
-    /// can drift from them although it predicts real reads well.
-    pub fn correct(&mut self, real: &Seen, written: &Seen) {
-        let l = layout::<H>(self.entries, self.extras, self.values);
-        let step = |a: &[u64], b: &[u64], i: usize| {
-            let (x, y) = (a.iter().sum::<u64>() as f64, b.iter().sum::<u64>() as f64);
-            // Two pseudo-counts keep rare outcomes in place.
-            (((a[i] as f64 + 2.0 * x / (x + y)) / (b[i] as f64 + 2.0 * y / (x + y))) * y / x).ln() as f32
-        };
-        for part in [0, 2] {
-            let r = PARTS[part]..PARTS[part + 1];
-            for i in 0..r.len() { self.weights[l.d_bias + r.start + i] += 0.5 * step(&real.errors[r.clone()], &written.errors[r.clone()], i) }
-        }
-        for i in 0..self.values { self.weights[l.b_bias + i] += 0.5 * step(&real.qualities, &written.qualities, i) }
-    }
-
     /// Mean loss per quality for errors and qualities.
     pub fn test(&self, data: &Data) -> [f64; 2] {
         let mut lanes = lanes(data, None);
@@ -485,15 +606,21 @@ fn score(x: &mut [f32], seen: usize) -> f32 {
     loss
 }
 
-/// Draws an outcome in proportion to its weight.
+/// Draws an outcome in proportion to its weight. Sums of eight are independent of each other, which is quicker.
 #[inline]
 pub fn draw(weights: &[f32], rng: &mut Rng) -> usize {
-    let mut left = rng.unit() as f32 * weights.iter().sum::<f32>();
-    for (i, w) in weights.iter().enumerate() {
-        left -= w;
-        if left < 0.0 { return i }
+    let mut sums = [0f32; 32];
+    for (s, w) in sums.iter_mut().zip(weights.chunks(8)) { *s = w.iter().sum() }
+    let mut left = rng.unit() as f32 * sums.iter().sum::<f32>();
+    for (i, (w, s)) in weights.chunks(8).zip(sums).enumerate() {
+        if left >= s { left -= s; continue }
+        for (j, w) in w.iter().enumerate() {
+            left -= w;
+            if left < 0.0 { return 8 * i + j }
+        }
     }
-    weights.len() - 1
+    // Rounding can leave a tiny rest.
+    weights.iter().rposition(|&w| w > 0.0).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -561,11 +688,11 @@ mod tests {
         let mut n = 0.0;
         for t in 0..60 {
             let k = &data.ticks[t];
-            net.tick(&k.rows, &mut state);
+            net.tick(&[k.rows], &mut state);
             for m in &data.marks[k.at as usize..data.ticks[t + 1].at as usize] {
-                let mut w = [0f32; 4];
-                net.quality(m.extra, &state, &mut w);
-                if m.value != SKIP { by_hand -= (w[m.value as usize % 4] / w.iter().sum::<f32>()).ln() as f64; n += 1.0 }
+                let mut w = [0f32; 8];
+                net.quality(&[(0, m.extra)], &state, &mut w);
+                if m.value != SKIP { by_hand -= (w[m.value as usize % 4] / w[..4].iter().sum::<f32>()).ln() as f64; n += 1.0 }
             }
         }
         let mut lane = [Lane { molecules: vec![0], which: 0, tick: 0, h: [0.0; 32] }];
@@ -574,29 +701,53 @@ mod tests {
     }
 
     #[test]
-    fn correction_reaches_real_frequencies() {
-        let mut rng = Rng::new(4, 0);
-        let mut net = Net::<32>::new(44, 8, 4, &mut rng);
-        let mut real = Seen::new(4);
-        real.qualities = vec![100, 200, 300, 400];
-        real.errors = [1, 1, 10, 976, 10, 1, 1, 250, 250, 250, 250, 900, 90, 10];
-        let write = |net: &Net<32>| {
-            let (mut seen, mut rng, mut s) = (Seen::new(4), Rng::new(5, 0), State::default());
-            for i in 0..40_000 {
-                let rows = std::array::from_fn(|j| ((i * 7 + j * 5) % 44) as u16);
-                net.tick(&rows, &mut s);
-                let (mut o, mut q) = ([0f32; 14], [0f32; 4]);
-                net.errors(&rows, &s, &mut o);
-                for part in 0..3 { seen.errors[PARTS[part] + draw(&o[PARTS[part]..PARTS[part + 1]], &mut rng)] += 1 }
-                net.quality([0, 1], &s, &mut q);
-                seen.qualities[draw(&q, &mut rng)] += 1;
+    fn lanes_do_not_influence_each_other() {
+        let mut rng = Rng::new(3, 0);
+        let net = Net::<32>::new(44, 8, 5, &mut rng);
+        let rows: Vec<[[u16; ROWS]; 3]> = (0..20).map(|_| std::array::from_fn(|_| std::array::from_fn(|_| rng.below(44) as u16))).collect();
+        let write = |lanes: &[usize]| {
+            let (mut s, mut e, mut q) = (State::default(), [[0f32; PAD]; WIDTH], [0f32; 24]);
+            for r in &rows {
+                let r: Vec<_> = lanes.iter().map(|&i| r[i]).collect();
+                net.tick(&r, &mut s);
+                net.errors(&r, &s, &mut e);
             }
-            seen
+            // Only the last lane writes a base.
+            net.quality(&[(lanes.len() - 1, [1, 2])], &s, &mut q);
+            (e[lanes.len() - 1], q[..5].to_vec())
         };
-        for _ in 0..10 { let seen = write(&net); net.correct(&real, &seen) }
-        let seen = write(&net);
-        assert!((seen.qualities[3] as f64 / 40_000.0 - 0.4).abs() < 0.02, "{:?}", seen.qualities);
-        assert!((seen.errors[2] as f64 / 40_000.0 - 0.01).abs() < 0.003 && (seen.errors[12] as f64 / 40_000.0 - 0.09).abs() < 0.01, "{:?}", seen.errors);
+        assert_eq!(write(&[2]), write(&[0, 1, 2]));
+    }
+
+    #[test]
+    fn fast_loops_give_the_same_bits() {
+        let mut rng = Rng::new(8, 0);
+        let mut fill = |n: usize| -> Vec<f32> { (0..n).map(|_| rng.unit() as f32 - 0.5).collect() };
+        for n in [8, 16, 24, 56, 64, 96] {
+            for lanes in [1, 2, 3, 4, 7, WIDTH] {
+                let (rows, start) = (fill(n * 32), fill(n * lanes));
+                let x: Vec<[f32; 32]> = (0..lanes).map(|_| fill(32).try_into().unwrap()).collect();
+                let (mut a, mut b) = (start.clone(), start);
+                product(&mut a, n, &x, &rows);
+                plain_product(&mut b, n, &x, &rows);
+                assert_eq!(a, b);
+            }
+            let (table, start, which) = (fill(n * 20), fill(n), std::array::from_fn(|i| (i * 7 % 20) as u16));
+            let (mut a, mut b) = (vec![0.0; n], vec![0.0; n]);
+            gather(&mut a, &start, &table, &which);
+            plain_gather(&mut b, &start, &which.map(|i| &table[i as usize * n..][..n]));
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn draws_follow_the_weights() {
+        let mut rng = Rng::new(3, 0);
+        let weights: Vec<f32> = (0..21).map(|i| if i % 5 == 0 { 0.0 } else { i as f32 }).collect();
+        let mut seen = [0f64; 21];
+        for _ in 0..200_000 { seen[draw(&weights, &mut rng)] += 1.0 / 200_000.0 }
+        let sum: f32 = weights.iter().sum();
+        assert!(seen.iter().zip(&weights).all(|(s, w)| (s - (w / sum) as f64).abs() < 0.004 && (*w > 0.0 || *s == 0.0)), "{seen:?}");
     }
 
     #[test]

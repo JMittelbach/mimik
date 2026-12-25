@@ -38,6 +38,7 @@ spikes = "python benchmark/limit.py spikes.py"
 regions = "python benchmark/limit.py regions.py"
 haploid = "python benchmark/limit.py haploid.py"
 summary = "python benchmark/summary.py"
+calling = "python benchmark/limit.py calling.py"
 windows = "python benchmark/limit.py windows.py"
 score = "python benchmark/limit.py score.py"
 hg002 = "python benchmark/limit.py hg002.py"
@@ -68,6 +69,7 @@ competitors = { features = ["competitors"], no-default-feature = true }
 additional = { features = ["additional"], no-default-feature = true }
 build = { features = ["build"], no-default-feature = true }
 research = { features = ["research"], no-default-feature = true }
+calling = { features = ["calling"], no-default-feature = true }
 
 [feature.additional.dependencies]
 nanosim = "3.2.*"
@@ -90,3 +92,8 @@ pytorch-cpu = ">=2.5"
 scikit-learn = "*"
 numba = "*"
 pysam = "*"
+
+[feature.calling.dependencies]
+clair3 = "1.*"
+bcftools = ">=1.21"
+rtg-tools = "3.*"

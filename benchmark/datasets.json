@@ -313,7 +313,9 @@
       "flowcell": "PAW87816",
       "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
       "validation": [
-        "PAW88001"
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
       ]
     },
     {
@@ -359,7 +361,9 @@
       "flowcell": "PAW88001",
       "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
       "validation": [
-        "PAW88001"
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
       ]
     },
     {
@@ -493,6 +497,251 @@
       "annotation": "GIAB v4.2.1",
       "purpose": "truth for error measurement",
       "sha256": "15fc65d0c0155740370c96320652c4d051b3c65a9150ca5b391cdea828d23787"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG003-PAY87794-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG003/PAY87794/calls.sorted.bam",
+      "index_name": "HG003-PAY87794-sup.bam",
+      "sha256": "81d8214b6addc873b6cc808cd2918730f5df7ae08c0ba40d605ffab9c6406063",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG003",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PAY87794",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG003-PAY87954-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG003/PAY87954/calls.sorted.bam",
+      "index_name": "HG003-PAY87954-sup.bam",
+      "sha256": "82395600cc5a4d34272c87722bcd1040aa6cb89443ad584cc1383d3e1269b854",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG003",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PAY87954",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG006",
+      "sample": "HG006",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG006-PAY77227-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG006/PAY77227/calls.sorted.bam",
+      "index_name": "HG006-PAY77227-sup.bam",
+      "sha256": "6e38123fc72b125931333554709c3044369f1c15c1cf65b7118d124c4d41f659",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG006",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PAY77227",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG006",
+      "sample": "HG006",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG006-PBA16846-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG006/PBA16846/calls.sorted.bam",
+      "index_name": "HG006-PBA16846-sup.bam",
+      "sha256": "609bd71b2922ce6eeb7a855a1572450d910c996ecaabd49e03c09c2f27dd3209",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG006",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PBA16846",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG007",
+      "sample": "HG007",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG007-PAY12990-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG007/PAY12990/calls.sorted.bam",
+      "index_name": "HG007-PAY12990-sup.bam",
+      "sha256": "3d03508512ee7c273a696563673ec8347ac7f4a3025c7bd583b1833387cd9911",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG007",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PAY12990",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG007",
+      "sample": "HG007",
+      "assembly": "GRCh38",
+      "region": "chr11:29215001-29415000 chr13:48949001-49149000 chr16:59125001-59325000 chr10:27681001-27881000 chr7:130416001-130616000 chr18:74233001-74433000 chr12:13034001-13234000 chr15:43500001-43700000 chr2:85139001-85339000 chr9:135727001-135927000",
+      "panel": "windows",
+      "preprocessing": "regional BAM, ten windows",
+      "file": "HG007-PBA20413-sup.bam",
+      "url": "https://ont-open-data.s3.amazonaws.com/giab_2025.01/basecalling/sup/HG007/PBA20413/calls.sorted.bam",
+      "index_name": "HG007-PBA20413-sup.bam",
+      "sha256": "98b28d67e1314eea7e5fe973801e7d71e7ad2c6e5f978ad6568eafdc88974aa3",
+      "profile": "ont-r10-sup",
+      "study": "ONT GIAB 2025.01 HG007",
+      "platform": "PromethION",
+      "lab": "Oxford Nanopore Technologies",
+      "chemistry": "R10.4.1 SQK-LSK114",
+      "basecaller": "Dorado dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
+      "flowcell": "PBA20413",
+      "rights": "CC BY-NC 4.0, Oxford Nanopore Technologies Benchmark Datasets",
+      "validation": [
+        "PAW88001",
+        "PAY12990",
+        "PBA20413"
+      ]
+    },
+    {
+      "group": "HG006",
+      "sample": "HG006",
+      "assembly": "GRCh38",
+      "study": "GIAB HG006",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG006-benchmark.bed",
+      "url": "https://giab.s3.amazonaws.com/release/ChineseTrio/HG006_NA24694_father/NISTv4.2.1/GRCh38/HG006_GRCh38_1_22_v4.2.1_benchmark.bed",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "1140193050a4b9aa6bc4a057ff0dfc1b27613384a8400f9125cab6279df05510"
+    },
+    {
+      "group": "HG006",
+      "sample": "HG006",
+      "assembly": "GRCh38",
+      "study": "GIAB HG006",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG006-benchmark.vcf",
+      "url": "https://giab.s3.amazonaws.com/release/ChineseTrio/HG006_NA24694_father/NISTv4.2.1/GRCh38/HG006_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+      "region": "chr11:29165001-29465000 chr13:48899001-49199000 chr16:59075001-59375000 chr10:27631001-27931000 chr7:130366001-130666000 chr18:74183001-74483000 chr12:12984001-13284000 chr15:43450001-43750000 chr2:85089001-85389000 chr9:135677001-135977000",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "4b1c9fb75d9abab067ee68451955952b3da23b5c02531471f3f15f9a0eec090c"
+    },
+    {
+      "group": "HG007",
+      "sample": "HG007",
+      "assembly": "GRCh38",
+      "study": "GIAB HG007",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG007-benchmark.bed",
+      "url": "https://giab.s3.amazonaws.com/release/ChineseTrio/HG007_NA24695_mother/NISTv4.2.1/GRCh38/HG007_GRCh38_1_22_v4.2.1_benchmark.bed",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "e8dcb609c8697c723b99daa14e7bf1d75d2c34eafa4d166c38d918a37013d4e9"
+    },
+    {
+      "group": "HG007",
+      "sample": "HG007",
+      "assembly": "GRCh38",
+      "study": "GIAB HG007",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG007-benchmark.vcf",
+      "url": "https://giab.s3.amazonaws.com/release/ChineseTrio/HG007_NA24695_mother/NISTv4.2.1/GRCh38/HG007_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+      "region": "chr11:29165001-29465000 chr13:48899001-49199000 chr16:59075001-59375000 chr10:27631001-27931000 chr7:130366001-130666000 chr18:74183001-74483000 chr12:12984001-13284000 chr15:43450001-43750000 chr2:85089001-85389000 chr9:135677001-135977000",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for error measurement",
+      "sha256": "a6aa6163407c336c39e628426d69f032330586d669342b0ee0d4d62fc5b51843"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "region": "chr4:100000001-105000000 chr20:36000001-41000000",
+      "panel": "calling",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "preprocessing": "regional BAM",
+      "file": "HG003-calling-nova.bam",
+      "index_name": "HG003-nova.bam",
+      "url": "https://storage.googleapis.com/brain-genomics-public/research/sequencing/grch38/bam/novaseq/wgs_pcr_free/30x/HG003.novaseq.pcr-free.30x.dedup.grch38.bam",
+      "study": "Google NovaSeq HG003",
+      "platform": "NovaSeq 6000",
+      "reads": "novaseq-6000",
+      "sha256": "73bcc8141591015ca55c98d54363aa972eb83be511d17a15c169f538981fa18d"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "region": "chr4:100000001-105000000 chr20:36000001-41000000",
+      "panel": "calling",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "preprocessing": "regional BAM",
+      "file": "HG003-calling-hifi20.bam",
+      "index_name": "HG003-hifi20.bam",
+      "url": "https://giab.s3.amazonaws.com/data/AshkenazimTrio/HG003_NA24149_father/PacBio_CCS_15kb_20kb_chemistry2/GRCh38/GIAB_5mC_CpG/HG003.GRCh38.deepvariant.haplotagged.bam",
+      "study": "GIAB HG003",
+      "platform": "Sequel II CCS",
+      "reads": "sequel2-hifi-20kb",
+      "sha256": "4ea38714aa212a7c058d2244784a443e49652d26bae7470db38f53af53779344"
+    },
+    {
+      "group": "HG003",
+      "sample": "HG003",
+      "assembly": "GRCh38",
+      "study": "GIAB HG003",
+      "rights": "public GIAB reference sample, acknowledge NIST",
+      "file": "HG003-calling.vcf",
+      "url": "https://giab.s3.amazonaws.com/release/AshkenazimTrio/HG003_NA24149_father/NISTv4.2.1/GRCh38/HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+      "region": "chr4:100000001-105000000 chr20:36000001-41000000",
+      "annotation": "GIAB v4.2.1",
+      "purpose": "truth for variant calling",
+      "sha256": "0a1bb23b279f3467fc29cded9d18cdd8e7513a1dca0080dc59251114aee90934"
     }
   ],
   "development": [

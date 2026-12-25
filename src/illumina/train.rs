@@ -1,8 +1,10 @@
+use super::simulate::agreement;
 use super::{ADAPTER, clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
+use crate::site::{self, Agreement, SPREADS};
 use crate::Result;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
@@ -118,6 +120,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
     let mut insert = vec![0f32; MAX_INSERT + 1];
     let mut gc = vec![0f64; 101];
+    let mut middles: Vec<Vec<(u32, bool)>> = reference.iter().map(|_| Vec::new()).collect();
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
     // A small count keeps every pair of levels possible.
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
@@ -163,7 +166,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 let due = code(*template.get(s.at).unwrap_or(&b'A'));
                 let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
                 // Clipped ends count only where they still resemble the reference.
-                    let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || (wrong_end && t > len / 2))
+                    let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
                     && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
                 let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
                 errors += (known && call == Call::Wrong) as usize;
@@ -172,6 +175,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                     rows: rows(&template, s.at, t, r.mate, c, CLEAN, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
                     at: data.marks.len() as u32,
                 });
+                data.sites.push(site::note(site::key(&template, s.at, 1, false), due));
                 data.marks.push(Mark { extra: extra(call, b % 4), value: q as u8 });
                 last = [q, last[0]];
                 before = call;
@@ -193,6 +197,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         let size = r.template.unsigned_abs() as usize;
         if r.template > 0 && size <= MAX_INSERT && r.start + size <= seq.len() {
             insert[size] += 1.0;
+            middles[r.contig].push(((r.start + size / 2) as u32, r.name >> 17 & 1 == 1));
             if let Some(g) = gc_percent(&seq[r.start..r.start + size]) {
                 gc[g] += 1.0;
             }
@@ -250,6 +255,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     });
     classes.chunks_mut(CLEAN).for_each(normalise);
     let gc = recovery(&gc, &insert, reference, &depth);
+    let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
+    let uneven = crate::uneven::learn(&middles, reference, &gc, usual as usize);
     ins_size[0] += 1.0;
     del_size[0] += 1.0;
     let mut insert = insert;
@@ -262,13 +269,15 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     if reads > 0 && pooled.iter().all(|&x| x == pooled[0]) {
         return Err("No complete read pairs were found in the BAM.".into());
     }
-    Ok(Illumina {
+    let mut model = Illumina {
         reads,
         mean_identity: identity / informative.max(1) as f64,
         adapter,
         lengths: supported,
         insert,
         gc,
+        uneven,
+        site: [0.0; SPREADS],
         level: pair,
         clean: classes,
         no_call: n_base.iter().zip(&n_n).map(|(&n, &x)| x as f32 / n.max(1) as f32).collect(),
@@ -278,7 +287,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         del: by_run(&del, &chance),
         ins_size,
         del_size,
-    })
+    };
+    Agreement::real(&data).correct(&agreement(&model, reference), 1.0, &mut model.site);
+    Ok(model)
 }
 
 /// Counts the bases a read shows after the end of its fragment.
@@ -302,18 +313,19 @@ fn consensus(seen: &[[u32; 4]]) -> Option<Vec<u8>> {
     (best.len() >= 12 && best[..12].iter().all(|b| b.2)).then(|| best.iter().map(|b| b.1).collect())
 }
 
-/// Whether a clipped read end is of low quality but still resembles the reference. Other clips are adapters or
-/// structural variation.
-fn collapsed(r: &Read, reference: &[u8]) -> bool {
+/// First cycle of a clipped read end of low quality that still resembles the reference, or the length of the read. Other
+/// clips are adapters or structural variation. Three quarters of the bases differ by chance.
+fn collapsed(r: &Read, reference: &[u8]) -> usize {
+    let sound = r.seq.len();
     let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
     let (kind, n) = if r.reverse { r.ops[0] } else { r.ops[r.ops.len() - 1] };
-    if kind != Kind::SoftClip { return false }
+    if kind != Kind::SoftClip { return sound }
     let (i, p) = if r.reverse { (0, r.start.checked_sub(n)) } else { (r.seq.len() - n, Some(r.start + aligned)) };
-    let Some(source) = p.and_then(|p| reference.get(p..p + n)) else { return false };
+    let Some(source) = p.and_then(|p| reference.get(p..p + n)) else { return sound };
     // Masked bases say nothing.
     let known = source.iter().zip(&r.seq[i..]).filter(|(&a, _)| code(a) < 4);
     let (all, wrong) = known.fold((0, 0), |x, (a, b)| (x.0 + 1, x.1 + (a != b) as usize));
-    mean(&r.qual[i..i + n]) < 20.0 && (n < 10 || wrong as f64 <= 0.65 * all as f64)
+    if mean(&r.qual[i..i + n]) < 20.0 && (n < 10 || wrong as f64 <= 0.7 * all as f64) { sound - n } else { sound }
 }
 
 /// One cycle: the template base that was due, counted from the first cycle, and what the alignment did there.
@@ -472,11 +484,11 @@ mod tests {
     fn collapsed_ends_resemble_the_reference() {
         let genome = b"ACGTACGTACGTNNNNNNACGTAC";
         let mut r = Read { start: 0, seq: b"ACGTTTCTACTTGGGGGGACGTAC".to_vec(), qual: vec![10; 24], ops: vec![(Kind::Match, 4), (Kind::SoftClip, 20)], ..Default::default() };
-        assert!(collapsed(&r, genome)); // 4 of 14 known bases are wrong
+        assert_eq!(collapsed(&r, genome), 4); // 4 of 14 known bases are wrong
         r.qual = vec![30; 24];
-        assert!(!collapsed(&r, genome));
+        assert_eq!(collapsed(&r, genome), 24);
         (r.qual, r.seq) = (vec![10; 24], b"ACGTGTACGTACCCCCCCGTACGT".to_vec());
-        assert!(!collapsed(&r, genome));
+        assert_eq!(collapsed(&r, genome), 24);
     }
 
     #[test]

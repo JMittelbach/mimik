@@ -34,6 +34,8 @@ impl Totals {
 
 pub struct Place<'a> {
     pub hap: usize,
+    /// Number that stands for the contig name.
+    pub key: u64,
     pub contig: &'a Contig,
 }
 
@@ -51,7 +53,7 @@ impl<'a> Genome<'a> {
                 let n = contig.seq.iter().filter(|&&b| b != b'N').count();
                 if contig.seq.len() >= shortest && n * 2 > contig.seq.len().min(2 * shortest) {
                     known += n;
-                    places.push(Place { hap: hap + 1, contig });
+                    places.push(Place { hap: hap + 1, key: crate::uneven::name(&contig.name), contig });
                     ends.push(known);
                 }
             }

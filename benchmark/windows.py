@@ -158,6 +158,10 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
 
 
 def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
+    # Panels of one platform share the models that competitors learned.
+    if not (root / "training").exists():
+        (TRAINED / profile / "competitors").mkdir(exist_ok=True)
+        (root / "training").symlink_to(TRAINED / profile / "competitors")
     insert = learn(root / "training", profile, env, cycles)
     names, failed = [], []
     for tool in ("art", "iss") if preset == "sr" else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):

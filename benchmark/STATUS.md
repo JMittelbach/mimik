@@ -2,6 +2,40 @@
 
 Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
 
+## Second round, 25 December 2026
+
+This round worked on ONT accuracy, speed, variant calling and realism. Development used HG003, HG005, HG006 and HG007.
+
+### Step 1: would more data or a larger network help?
+
+ONT R10.4.1 SUP only. Every model saw the same ten windows. The score is the log likelihood per homopolymer run on three whole flow cells no model saw (PAW88001, PAY12990, PBA20413), averaged. Higher is better.
+
+| Training | Runs | Network memory | Score | Against the present setup |
+|---|---:|---:|---:|---:|
+| A quarter of the data | 3 million | 64 | -1.480 | -0.047 |
+| A quarter, read four times as often | 3 million | 64 | -1.452 | -0.019 |
+| **Present setup**, three seeds | 12 million | 64 | -1.433 | noise 0.004 |
+| Five flow cells, two seeds | 12 million | 64 | -1.432 | +0.002, noise |
+| Four times the data | 48 million | 64 | -1.417 | +0.017 |
+| Twice the size | 12 million | 128 | -1.419 | +0.015 |
+| Both | 48 million | 128 | -1.404 | +0.030 |
+
+A classifier then judged reads written by the best. 0.5 means they cannot be told from real ones. Two real flow cells score 0.58 and 0.67. Retraining alone moves these scores by about 0.03.
+
+| Model | Short window | Whole read |
+|---|---:|---:|
+| Present setup | 0.687 | 0.881 |
+| Four times the data | 0.678 | 0.878 |
+| Twice the size | 0.655 | 0.847 |
+| Both | 0.659 | 0.846 |
+
+- **Volume** and **size** both help, by about 1% of the score each. Going from a quarter to the present amount gave three times as much, so returns shrink fast.
+- **Variety** does not improve the score. A flow cell differs from another mainly in its average error rate, which one model cannot know in advance. Several cells are still used from now on, because their average is a better guess for an unknown run than any single cell.
+- HiFi confirms the gain from volume. Four times the data improved its score from -1.729 to -1.701, with noise of about 0.003.
+- **Choice.** Long-read training now uses 48 million runs. It takes 7 to 12 minutes instead of 3 to 4 and up to 1.7 GB, and writing reads stays as fast. The larger network is not used, because it would halve the speed.
+- **A GPU** would allow networks four to sixteen times larger. Each doubling was worth about 0.015 here, so perhaps 0.03 to 0.05 in all, 2 to 3% of the score. This is an extrapolation. The larger cost would come later, as reads are written on the user's processor and time grows with the size of the network.
+- All runs of this test took 1.7 hours together, the largest 33 minutes. Its training needed 1.7 GB.
+
 ## Results, 25 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Closest* was added after the first scores were known.

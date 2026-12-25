@@ -3,6 +3,7 @@ pub mod train;
 
 use crate::fasta::code;
 use crate::net::{Net, EXTRA, ROWS};
+use crate::site::SPREADS;
 use serde::{Deserialize, Serialize};
 
 /// Numbers the network remembers. Twice as many did not help.
@@ -34,6 +35,9 @@ pub struct Illumina {
     pub insert: Vec<f32>,
     /// Relative recovery by fragment GC percent.
     pub gc: Vec<f32>,
+    /// Spread of coverage and of errors from place to place, see `uneven` and `site`.
+    pub uneven: [f32; 3],
+    pub site: [f32; SPREADS],
     /// Joint weight of both mates' quality level, [fragment length group][level 1][level 2].
     pub level: Vec<f32>,
     /// Class of a read by its number of errors, [mate][level][class].
@@ -123,6 +127,9 @@ impl Illumina {
         let all = [&self.insert, &self.gc, &self.level, &self.clean, &self.no_call, &self.ins, &self.del, &self.ins_size, &self.del_size];
         if all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
             return Err("tables contain invalid values");
+        }
+        if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) {
+            return Err("unevenness is invalid");
         }
         if [&self.insert, &self.gc, &self.level, &self.ins_size, &self.del_size].iter().any(|t| t.iter().sum::<f32>() <= 0.0) {
             return Err("a required distribution is empty");

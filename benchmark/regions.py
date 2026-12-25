@@ -1,9 +1,11 @@
 """Training and validation reads from ten GRCh38 windows, split by whole sequencing run."""
 
 import json
+import os
 import random
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pysam
 
@@ -84,7 +86,7 @@ def build(profile, limit=6000):
     # The trainer skips N, so known variants and unverified sequence cannot be learned as errors.
     (root / "masked.fa").write_text("".join(
         f">{w['chrom']}\n{''.join(b if s == 1 else 'N' for b, s in zip(w['dna'], status[w['chrom']]))}\n" for w in windows))
-    chosen, table = {"train": [], "valid": []}, {}
+    chosen, table, cells = {"train": [], "valid": []}, {}, {}
     for item in items:
         if digest(DATA / item["file"]) != item["sha256"]:
             raise ValueError(f"corrupt {item['file']}")
@@ -94,6 +96,8 @@ def build(profile, limit=6000):
                 reads = reads[:limit]
             split = "valid" if run in item["validation"] else "train"
             chosen[split] += reads
+            if profile.startswith("ont"):  # their names do not tell the flow cell
+                cells.update((r[0][1:].split(maxsplit=1)[0], run) for r in reads)
             table.setdefault(split, {}).setdefault(run, {})[chrom] = len(reads)
     preset = preset_of(profile)
     platform = {"sr": "ILLUMINA", "map-ont": "ONT"}.get(preset, "PACBIO")
@@ -108,11 +112,12 @@ def build(profile, limit=6000):
         measure(root, ["samtools", "index", f"{split}.bam"], "index.txt", f"index-{split}")
         (root / f"{split}.sam").unlink()
     (root / "runs.json").write_text(json.dumps(table, indent=1))
+    (root / "cells.json").write_text(json.dumps(cells))
     print(profile, {k: {r: sum(v.values()) for r, v in t.items()} for k, t in table.items()}, flush=True)
 
 
 def panel(profile, pairs=20000, bases=20_000_000):
-    """The scorecard on training windows, with every run as one real dataset. No HG002 involved."""
+    """The scorecard on training windows, with every run as one real dataset and competitors. No HG002 involved."""
     from development import evaluate
     source, root = ROOT / profile, PANELS / f"{profile}-train"
     root.mkdir(parents=True, exist_ok=True)
@@ -127,11 +132,12 @@ def panel(profile, pairs=20000, bases=20_000_000):
     for name, seq in ref.items():
         mask[name], data = data[:len(seq)], data[len(seq):]
     names, cycles = [], 0
+    cells = json.loads((source / "cells.json").read_text()) if (source / "cells.json").exists() else {}
     for split in ("valid", "train"):
         files = sorted(p for p in source.glob(f"{split}_[12].fq"))
         runs = defaultdict(list)
         for records in zip(*(pysam.FastxFile(str(f)) for f in files)):
-            runs[label(records[0].name, profile, split)].append([f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in records])
+            runs[cells.get(records[0].name) or label(records[0].name, profile, split)].append([f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in records])
         for run, reads in sorted(runs.items()):
             total = keep = 0
             while keep < len(reads) and (keep < pairs if preset == "sr" else total < bases):
@@ -146,11 +152,13 @@ def panel(profile, pairs=20000, bases=20_000_000):
             if not (folder / "metrics.json").exists():
                 evaluate(folder, local, preset, ref, (), mask)
             names.append(folder.name)
-    publish(root, preset, names, [], failed=[], masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles)
+    from windows import compete
+    tools, failed, insert = compete(root, profile, preset, ref, mask, bases, cycles, pairs, Path(os.environ["CONDA_PREFIX"]).parent)
+    publish(root, preset, names, tools, failed=failed, masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles, insert=insert)
 
 
 def label(name, profile, split):
-    """Run of one read. ONT names do not tell, but each split holds one flow cell."""
+    """Run of one read by its name. Nanopore reads of older sets fall back to the split, which held one flow cell."""
     if profile.startswith("ont"):
         return split
     return name.split("/")[0] if "hifi" in profile else name.split(":")[2] if profile.startswith("hiseq") else split
