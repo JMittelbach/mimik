@@ -665,20 +665,22 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         }
         seq.clear();
         qual.clear();
-        let sign = |forward: bool| if forward { '+' } else { '-' };
-        write!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1, start + n, sign(forward)).unwrap();
+        write!(text, "@read_{} hap={} ref={}:{}-{}", first + i + 1, place.hap, place.contig.name, start + 1, start + n).unwrap();
+        let sign = |forward: bool| if forward { "+" } else { "-" };
+        let mut strand = sign(forward).to_string();
         // A read that folds back repeats the end of its molecule along the other strand.
         let back = fold.map(|f| (turn(n, total - n, f.1 as usize), f.2 as usize)).filter(|b| !b.0.is_empty());
         let (mut right, mut aligned) = sequence(m, t, &template, Order { from: 0, length: n, group: None, ends: [true, back.is_none()] }, &mut seq, &mut qual, None, &mut seen, rng);
         if let Some((part, group)) = back {
             let (a, b) = if forward { (start + part.start, start + part.end) } else { (start + n - part.end, start + n - part.start) };
-            write!(text, " then={}:{}-{} strand={}", place.contig.name, a + 1, b, sign(!forward)).unwrap();
+            write!(text, ",{}:{}-{}", place.contig.name, a + 1, b).unwrap();
+            strand = format!("{strand},{}", sign(!forward));
             template = template[part].iter().rev().map(|&b| complement(b)).collect();
             let more = sequence(m, t, &template, Order { from: 0, length: template.len(), group: Some(group), ends: [false, true] }, &mut seq, &mut qual, None, &mut seen, rng);
             right += more.0;
             aligned += more.1;
         }
-        text.push(b'\n');
+        writeln!(text, " strand={strand}").unwrap();
         text.extend_from_slice(&seq);
         text.extend_from_slice(b"\n+\n");
         text.extend_from_slice(&qual);
