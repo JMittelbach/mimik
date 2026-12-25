@@ -1,5 +1,5 @@
 use super::simulate::agreement;
-use super::{ADAPTER, clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
+use super::{ADAPTER, clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
@@ -14,6 +14,8 @@ const MIN_DEPTH: u16 = 10;
 /// Cycles used to train the network and passes over them.
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
+/// Shortest clip that counts as a collapse.
+const SHORT: usize = 10;
 /// Longest adapter learned.
 const TAIL: usize = 100;
 
@@ -115,6 +117,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let mut data = Data::default();
     let (mut template, mut path) = (Vec::new(), Vec::new());
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
+    let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
@@ -149,11 +152,14 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             n_base[index[q as usize]] += 1;
             n_n[index[q as usize]] += (b == b'N') as u64;
         }
+        let seq = &reference[r.contig].seq;
+        let wrong_end = collapsed(r, seq);
+        // Shorter clips are single errors near the end.
+        let fallen = if wrong_end + SHORT <= len { wrong_end } else { len };
+        if reliable(r) { fall[(r.mate * LEVELS + c) * (FALLS + 1) + if fallen < len { fallen * FALLS / len } else { FALLS }] += 1.0 }
         if rng.unit() < keep {
-            let seq = &reference[r.contig].seq;
             origin(r, seq, &mut template);
             extend(&mut template, &adapter[r.mate], len);
-            let wrong_end = collapsed(r, seq);
             follow(r, &mut path);
             data.starts.push(data.ticks.len() as u32);
             let (mut last, mut before) = ([k; 2], Call::Right);
@@ -169,10 +175,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                     let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
                     && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
                 let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
-                errors += (known && call == Call::Wrong) as usize;
-                checked += known as usize;
+                errors += (known && t < fallen && call == Call::Wrong) as usize;
+                checked += (known && t < fallen) as usize;
                 data.ticks.push(Tick {
-                    rows: rows(&template, s.at, t, r.mate, c, CLEAN, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
+                    rows: rows(&template, s.at, t, r.mate, c, if t < fallen { CLEAN } else { FALLEN }, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
                     at: data.marks.len() as u32,
                 });
                 data.sites.push(site::note(site::key(&template, s.at, 1, false), due));
@@ -180,17 +186,16 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 last = [q, last[0]];
                 before = call;
             }
-            if checked * 10 >= len * 9 {
+            if checked * 10 >= fallen * 9 {
                 let class = clean(errors);
                 classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
                 // The class is the last row and was written as unknown.
-                data.ticks[begin..].iter_mut().for_each(|t| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
+                data.ticks[begin..begin + fallen].iter_mut().for_each(|t| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
             }
         }
         if !reliable(r) {
             return;
         }
-        let seq = &reference[r.contig].seq;
         if run[r.contig].is_empty() {
             runs(seq, &mut run[r.contig]);
         }
@@ -254,6 +259,13 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
     classes.chunks_mut(CLEAN).for_each(normalise);
+    let mut falls = vec![0f32; FALLS + 1];
+    fall.chunks(FALLS + 1).for_each(|x| falls.iter_mut().zip(x).for_each(|(a, b)| *a += b));
+    normalise(&mut falls);
+    for row in fall.chunks_mut(FALLS + 1) {
+        row.iter_mut().zip(&falls).for_each(|(x, p)| *x += 20.0 * p);
+        normalise(row);
+    }
     let gc = recovery(&gc, &insert, reference, &depth);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
     let uneven = crate::uneven::learn(&middles, reference, &gc, usual as usize);
@@ -280,6 +292,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         site: [0.0; SPREADS],
         level: pair,
         clean: classes,
+        fall,
         no_call: n_base.iter().zip(&n_n).map(|(&n, &x)| x as f32 / n.max(1) as f32).collect(),
         alphabet,
         net,
@@ -325,7 +338,7 @@ fn collapsed(r: &Read, reference: &[u8]) -> usize {
     // Masked bases say nothing.
     let known = source.iter().zip(&r.seq[i..]).filter(|(&a, _)| code(a) < 4);
     let (all, wrong) = known.fold((0, 0), |x, (a, b)| (x.0 + 1, x.1 + (a != b) as usize));
-    if mean(&r.qual[i..i + n]) < 20.0 && (n < 10 || wrong as f64 <= 0.7 * all as f64) { sound - n } else { sound }
+    if mean(&r.qual[i..i + n]) < 27.0 && (n < SHORT || wrong as f64 <= 0.7 * all as f64) { sound - n } else { sound }
 }
 
 /// One cycle: the template base that was due, counted from the first cycle, and what the alignment did there.

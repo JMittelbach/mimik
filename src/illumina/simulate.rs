@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{extend, extra, span, Call, Illumina, CLEAN, LEVELS, ROOM, RUN};
+use super::{extend, extra, span, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::rng::{Alias, Rng};
@@ -21,6 +21,7 @@ struct Tables {
     one: Alias,
     two: Alias,
     clean: Alias,
+    fall: Alias,
     ins_size: Alias,
     del_size: Alias,
     no_call: Vec<u32>,
@@ -40,6 +41,7 @@ impl Tables {
             one: Alias::new(&m.level.chunks(LEVELS).map(|x| x.iter().sum()).collect::<Vec<f32>>(), LEVELS),
             two: Alias::new(&m.level, LEVELS),
             clean: Alias::new(&m.clean, CLEAN),
+            fall: Alias::new(&m.fall, FALLS + 1),
             ins_size: Alias::new(&m.ins_size, m.ins_size.len()),
             del_size: Alias::new(&m.del_size, m.del_size.len()),
             no_call: threshold(&m.no_call),
@@ -158,6 +160,8 @@ struct Mate {
     mate: usize,
     level: usize,
     class: usize,
+    /// First cycle after a collapse.
+    fall: usize,
     /// What the molecule offers, the length of the homopolymer at each place and the bases before the adapter.
     template: Vec<u8>,
     run: Vec<u8>,
@@ -179,7 +183,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, template: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, fall: 0, template: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, drawn: None }
     }
 }
@@ -198,7 +202,9 @@ impl Mate {
         seq.clear();
         qual.clear();
         let class = t.clean.sample(mate * LEVELS + level, &mut rng);
-        *self = Mate { rng, mate, level, class, template, run, real, seq, qual, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        let part = t.fall.sample(mate * LEVELS + level, &mut rng);
+        let fall = if part < FALLS { ((part as f64 + rng.unit()) * length as f64 / FALLS as f64) as usize } else { length };
+        *self = Mate { rng, mate, level, class, fall, template, run, real, seq, qual, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -252,7 +258,7 @@ fn sequence(m: &Illumina, t: &Tables, mates: &mut [Mate]) {
         rows.clear();
         for (x, gap) in mates.iter_mut().zip(&mut gaps) {
             *gap = cycle > 0 && x.indel(t);
-            rows.push(super::rows(&x.template, x.at, cycle, x.mate, x.level, x.class, x.last, x.call, m.lengths[0], k));
+            rows.push(super::rows(&x.template, x.at, cycle, x.mate, x.level, if cycle < x.fall { x.class } else { FALLEN }, x.last, x.call, m.lengths[0], k));
         }
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);

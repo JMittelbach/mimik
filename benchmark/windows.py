@@ -1,6 +1,7 @@
 """HG002 panels on three 1 Mb windows for every platform. Competitors learn from the reads Mimik learns from.
+PROFILE:HG004 builds the same panel from another sample.
 
-python benchmark/windows.py PROFILE ...
+python benchmark/windows.py PROFILE[:SAMPLE] ...
 """
 
 import json
@@ -20,6 +21,7 @@ from run import measure
 from score import PANELS, publish
 
 DEPTH, PAIRS = 10, 20000
+CYCSIM_BASES = 120e6  # its training needs about 35 bytes per base, and more than 6 GB is not available
 
 
 def run_of(name, item, illumina):
@@ -90,7 +92,12 @@ def learn(folder, profile, env, cycles):
         inserts = None
         if not (folder / "train.sam").exists():
             preset = preset_of(profile)
-            measure(folder, ["minimap2", "-t", "2", "-ax", preset, "ref.fa", "train_1.fq"], "train.sam", "align")
+            measure(folder, ["minimap2", "-t", "2", "-ax", preset, "ref.fa", "train_1.fq"], "all.sam", "align")
+            with pysam.FastxFile(str(folder / "train_1.fq")) as f:
+                share = CYCSIM_BASES / sum(len(r.sequence) for r in f)
+            # A random part of the reads if there are too many.
+            measure(folder, ["samtools", "view", "-h", *(["-s", f"{42 + share:.4f}"] if share < 1 else []), "all.sam"], "train.sam", "share")
+            (folder / "all.sam").unlink()
         kind = "nanopore" if profile.startswith("ont") else "hifi"
         jobs = [("model", "cycsim", [str(env / "competitors/bin/cycsim"), "train", "-r", kind, "-k", "7", "-t", "1",
                                      "-o", "model", "train.sam", "ref.fa"])]
@@ -196,17 +203,17 @@ def again(profile):
     publish(root, info["preset"], info["real"], names, failed=failed, masked=True, pairs=info["pairs"], cycles=info["cycles"], insert=insert)
 
 
-def build(profile):
+def build(profile, sample="HG002"):
     registry = json.loads(REGISTRY.read_text())["development"]
     windows = [dict(i, dna=json.loads((DATA / i["file"]).read_text())["dna"]) for i in registry if i["file"].startswith("test-chr")]
-    items = [i for i in registry if i.get("profile") == profile]
+    items = [i for i in registry if i.get("profile") == profile and i["sample"] == sample]
     env = Path(os.environ["CONDA_PREFIX"]).parent
     illumina = preset_of(profile) == "sr"
     preset = preset_of(profile)
-    root = PANELS / f"{profile}-38"
+    root = PANELS / f"{profile}-{38 if sample == 'HG002' else sample}"
     root.mkdir(parents=True, exist_ok=True)
     (root / "ref.fa").write_text("".join(f">{w['chrom']}\n{w['dna']}\n" for w in windows))
-    mask = truth("HG002", windows)
+    mask = truth(sample, windows)
     (root / "mask.bin").write_bytes(b"".join(bytes(mask[w["chrom"]]) for w in windows))
     ref = {w["chrom"]: w["dna"] for w in windows}
     bases = DEPTH * sum(map(len, ref.values()))
@@ -243,4 +250,4 @@ def build(profile):
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:
-        again(name) if name.startswith("hiseq") else build(name)
+        again(name) if name.startswith("hiseq") else build(*name.split(":"))

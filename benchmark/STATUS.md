@@ -30,11 +30,45 @@ A classifier then judged reads written by the best. 0.5 means they cannot be tol
 | Both | 0.659 | 0.846 |
 
 - **Volume** and **size** both help, by about 1% of the score each. Going from a quarter to the present amount gave three times as much, so returns shrink fast.
-- **Variety** does not improve the score. A flow cell differs from another mainly in its average error rate, which one model cannot know in advance. Several cells are still used from now on, because their average is a better guess for an unknown run than any single cell.
+- **Variety** does not improve this score, because it asks how well a model follows a read whose quality is already known. It does improve complete simulated reads, which also need the right mix of good and poor reads. Judged against the same reads of the three held-out cells, a model of one cell scores 0.732 and 0.892 and a model of five cells 0.608 and 0.785, trained on equal numbers of runs. This is the largest gain of the three, well above the noise. My first conclusion, that variety adds nothing, looked only at the likelihood and was wrong.
 - HiFi confirms the gain from volume. Four times the data improved its score from -1.729 to -1.701, with noise of about 0.003.
 - **Choice.** Long-read training now uses 48 million runs. It takes 7 to 12 minutes instead of 3 to 4 and up to 1.7 GB, and writing reads stays as fast. The larger network is not used, because it would halve the speed.
 - **A GPU** would allow networks four to sixteen times larger. Each doubling was worth about 0.015 here, so perhaps 0.03 to 0.05 in all, 2 to 3% of the score. This is an extrapolation. The larger cost would come later, as reads are written on the user's processor and time grows with the size of the network.
 - All runs of this test took 1.7 hours together, the largest 33 minutes. Its training needed 1.7 GB.
+
+### Step 2: ONT accuracy
+
+Training now uses five flow cells of HG005, HG003, HG006 and HG007 (PAW87816, PAY87794, PAY87954, PAY77227, PBA16846). Three more are held out whole (PAW88001, PAY12990, PBA20413).
+
+Faults found and fixed:
+
+- At the ends of reads, a missing neighbour was read as the base A. This context cannot occur inside a run of A, so the network made nearly certain errors there.
+- Inserted bases were credited to the wrong neighbouring run on one strand.
+- Error rates were adjusted on pieces too short for the network to settle. Reads therefore held 15% too few substitutions beyond their first 1,000 bases.
+- Errors now recur at the same places of the genome, as real ones do. The strength is learned.
+
+| Per Mb unless stated | Real, held out | Before these fixes, one cell | Now, five cells |
+|---|---:|---:|---:|
+| Classifier, window and read (0.5 is best) | 0.503 and 0.571 | not measured on these cells | 0.608 and 0.785 |
+| Substitutions | 3,497 | 15% too few | 2,968, 15% too few |
+| Inserted bases, sizes below 50 | 2,328 | | 2,196 |
+| Deleted bases | 3,424 | | 3,332 |
+| Bases in reads with more than 3% errors | 6.1% | | 4.9% |
+
+The remaining substitutions are missing because very poor reads are still slightly too rare. In all other reads the rates agree (1,356 against 1,288). Real reads also hold about two insertions above 50 bases per Mb. These are mostly large variants of the donors, not errors.
+
+Development scorecard, eight flow cells as real data, CycSim and Badread trained on the same reads:
+
+| Tool | Measures within real variation, of 25 |
+|---|---:|
+| **Mimik** | **22** |
+| CycSim | 9 |
+| Badread | 8 |
+
+- **Runs of 6 to 8 bases** are wrong in 6.2% of simulated and 5.6% of real cases, within real variation. CycSim has 6.7%, Badread 9.7%.
+- **Bases above Q40** still are wrong slightly too often. They hold about 0.5% of all wrong bases against 0.4% in real reads. It was three times too often before.
+- **Still outside:** depth is too even at 1 kb, a few reads do not map while all real ones do, and errors by neighbouring bases differ slightly.
+- **Caution:** eight flow cells vary more than two, which makes this scorecard easier to pass than earlier ones. It includes the five training cells. CycSim had to learn from a random 120 million bases, as more would not fit into 6 GB.
 
 ## Results, 25 December 2026
 

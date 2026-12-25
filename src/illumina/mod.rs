@@ -19,6 +19,10 @@ pub fn clean(errors: usize) -> usize {
 
 /// Fragment length groups of 100 bases. Long fragments sequence worse.
 pub const SPANS: usize = 16;
+/// Some reads collapse at one cycle and stay poor to their end. Rows of that part carry this class instead.
+pub const FALLEN: usize = CLEAN + 1;
+/// Where that happens, in equal parts of the read. The last entry means nowhere.
+pub const FALLS: usize = 32;
 /// Homopolymer lengths are pooled from here on.
 pub const RUN: usize = 16;
 
@@ -42,6 +46,8 @@ pub struct Illumina {
     pub level: Vec<f32>,
     /// Class of a read by its number of errors, [mate][level][class].
     pub clean: Vec<f32>,
+    /// Where a read collapses, [mate][level][part of the read].
+    pub fall: Vec<f32>,
     pub alphabet: Vec<u8>,
     /// Writes called bases and qualities, one tick per cycle.
     pub net: Net<MEMORY>,
@@ -76,11 +82,11 @@ const CYCLE: usize = 5 * 64;
 
 /// Size of the tick table for this many cycles and quality values.
 pub fn entries(cycles: usize, values: usize) -> usize {
-    CYCLE + 2 * cycles + 5 * (values + 1) + 2 * LEVELS + CLEAN + 1
+    CYCLE + 2 * cycles + 5 * (values + 1) + 2 * LEVELS + CLEAN + 2
 }
 
 /// Table rows of one cycle. `template` holds what the molecule offers from the first cycle on and `at` the base that is
-/// due. `class` is `CLEAN` where the errors of a read are not known. `last` gives the two previous qualities with `values` for none, `call` what happened in the cycle before.
+/// due. `class` is `CLEAN` where the errors of a read are not known and `FALLEN` once it has collapsed. `last` gives the two previous qualities with `values` for none, `call` what happened in the cycle before.
 #[allow(clippy::too_many_arguments)]
 pub fn rows(template: &[u8], at: usize, cycle: usize, mate: usize, level: usize, class: usize, last: [usize; 2], call: Call, cycles: usize, values: usize) -> [u16; ROWS] {
     let base = |j: isize| usize::try_from(at as isize + j).ok().and_then(|p| template.get(p)).map_or(0, |&b| code(b) % 4);
@@ -114,6 +120,7 @@ impl Illumina {
             (self.net.extras, EXTRAS),
             (self.net.values, k),
             (self.clean.len(), 2 * LEVELS * CLEAN),
+            (self.fall.len(), 2 * LEVELS * (FALLS + 1)),
             (self.no_call.len(), k),
             (self.ins.len(), RUN),
             (self.del.len(), RUN),
@@ -124,7 +131,7 @@ impl Illumina {
         if sizes.iter().any(|(a, b)| a != b) || !self.net.check() {
             return Err("tables are incomplete");
         }
-        let all = [&self.insert, &self.gc, &self.level, &self.clean, &self.no_call, &self.ins, &self.del, &self.ins_size, &self.del_size];
+        let all = [&self.insert, &self.gc, &self.level, &self.clean, &self.fall, &self.no_call, &self.ins, &self.del, &self.ins_size, &self.del_size];
         if all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
             return Err("tables contain invalid values");
         }
@@ -148,7 +155,7 @@ mod tests {
         extend(&mut t, ADAPTER[1], 20);
         assert_eq!((&t[4..8], t[t.len() - 1], t.len()), (&b"AGAT"[..], b'A', 20 + ROOM));
         assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454]);
-        let top = rows(&t, 19, 19, 1, LEVELS - 1, CLEAN, [5, 5], Call::AfterGap, 20, 5);
+        let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));
         // After a deletion the bases move on while the cycle does not.
         assert_eq!(rows(&t, 1, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5)[3], 192 + 60);

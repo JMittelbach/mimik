@@ -1,4 +1,5 @@
-"""Score Mimik with two seeds beside competitors. Every use of HG002 is logged in hg002.tsv, of runs from other labs in lab.tsv.
+"""Score Mimik with two seeds beside competitors. Every use of HG002 is logged in hg002.tsv, of HG004 and of runs from
+other labs in lab.tsv.
 
 Panels that end in -train hold HG005 or HG003 runs and serve model development.
 
@@ -46,7 +47,7 @@ def main(panel, model, note=""):
     score = {n: f"{sum(bool(r['tools'][n]['close']) for r in rows)}/{sum(r['tools'][n]['close'] is not None for r in rows)}" for n in groups}
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     # Panels that end in -lab hold runs from other labs and other species.
-    log = Path(__file__).with_name("lab.tsv" if panel.endswith("-lab") else "hg002.tsv")
+    log = Path(__file__).with_name("lab.tsv" if panel.endswith(("-lab", "-HG004")) else "hg002.tsv")
     fresh = not log.exists()
     with log.open("a") as out:
         if fresh:
