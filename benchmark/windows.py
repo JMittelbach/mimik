@@ -7,7 +7,7 @@ import json
 import os
 import random
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from subprocess import CalledProcessError
 
@@ -50,7 +50,23 @@ def real(item, illumina):
     return out
 
 
-def learn(folder, profile, env):
+def full_pairs(source, out, cycles):
+    """Pairs of native length, cut to equal length. InSilicoSeq copies the length of whichever read it meets."""
+    out.mkdir(exist_ok=True)
+    if (out / "train_2.fq").exists():
+        return
+    with pysam.FastxFile(str(source / "train_1.fq")) as f:
+        size = Counter(len(r.sequence) for r, _ in zip(f, range(5000))).most_common(1)[0][0]
+    size = min(size, cycles)  # the test reads may be a cycle shorter
+    with pysam.FastxFile(str(source / "train_1.fq")) as a, pysam.FastxFile(str(source / "train_2.fq")) as b, \
+            (out / "train_1.fq").open("w") as x, (out / "train_2.fq").open("w") as y:
+        for pair in zip(a, b):
+            if min(len(r.sequence) for r in pair) >= size:
+                for r, o in zip(pair, (x, y)):
+                    o.write(f"@{r.name}\n{r.sequence[:size]}\n+\n{r.quality[:size]}\n")
+
+
+def learn(folder, profile, env, cycles):
     """Competitor models from Mimik's own training reads."""
     source = TRAINED / profile
     folder.mkdir(exist_ok=True)
@@ -59,12 +75,9 @@ def learn(folder, profile, env):
             (folder / name).symlink_to((source / name).resolve())
     if PRESETS.get(profile.split("-")[0]) == "sr":
         from illumina import ISS, inserts
-        (folder / "fq").mkdir(exist_ok=True)
-        for i in (1, 2):
-            if not (folder / f"fq/train_{i}.fq").exists():
-                (folder / f"fq/train_{i}.fq").symlink_to((source / f"train_{i}.fq").resolve())
+        full_pairs(source, folder / "fq", cycles)
         if not (folder / "train.bam.bai").exists():
-            measure(folder, "minimap2 -t 2 --MD -ax sr ref.fa train_1.fq train_2.fq".split(), "train.sam", "align")
+            measure(folder, "minimap2 -t 2 --MD -ax sr ref.fa fq/train_1.fq fq/train_2.fq".split(), "train.sam", "align")
             # Hard-clipped supplementary records would shorten every InSilicoSeq read.
             measure(folder, "samtools view -b -F 2304 -o primary.bam train.sam".split(), "view.txt", "primary")
             measure(folder, "samtools sort -m 512M -o train.bam primary.bam".split(), "sort.txt", "sort")
@@ -138,7 +151,7 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
 
 
 def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
-    insert = learn(root / "training", profile, env)
+    insert = learn(root / "training", profile, env, cycles)
     names, failed = [], []
     for tool in ("art", "iss") if preset == "sr" else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):
         for seed in ("11", "23"):
