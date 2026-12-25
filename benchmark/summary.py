@@ -21,7 +21,8 @@ def main(suffixes):
         for tool in groups:
             near = sum(r["tools"][tool]["gap"] <= min(t["gap"] for t in r["tools"].values()) for r in rows)
             inside = sum(bool(r["tools"][tool]["close"]) for r in rows)
-            print(f"| | | {tool} | {inside}/{len(rows)} | {near}/{len(rows)} | {rate(lambda r: r['tools'][tool]['value'])} |")
+            inside = f"{inside}/{len(rows)}" if len(info["real"]) > 1 else "one run"
+            print(f"| | | {tool} | {inside} | {near}/{len(rows)} | {rate(lambda r: r['tools'][tool]['value'])} |")
         for name in info.get("failed", []):
             print(f"| | | {name} | failed | | |")
 

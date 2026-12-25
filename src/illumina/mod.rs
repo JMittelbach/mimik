@@ -26,6 +26,8 @@ pub const RUN: usize = 16;
 pub struct Illumina {
     pub reads: u64,
     pub mean_identity: f64,
+    /// Bases each mate reads when the fragment ends before the read does.
+    pub adapter: [Vec<u8>; 2],
     /// Supported cycles per mate, native length first.
     pub lengths: Vec<usize>,
     /// Weight by fragment length in bases, including fragments shorter than a read.
@@ -53,8 +55,8 @@ pub fn span(fragment: usize) -> usize {
     (fragment / 100).min(SPANS - 1)
 }
 
-/// Bases read when a fragment ends before the read does.
-pub const ADAPTER: [&[u8]; 2] = [b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA", b"AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT"];
+/// TruSeq adapters, for data with too few short fragments to learn from. The last base repeats.
+pub const ADAPTER: [&[u8]; 2] = [b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA", b"AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTA"];
 
 /// What happened to a base before its quality is drawn.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -87,10 +89,10 @@ pub fn rows(template: &[u8], at: usize, cycle: usize, mate: usize, level: usize,
     ].map(|x| x as u16)
 }
 
-/// Extends a template by the adapter and the dark cycles after it.
-pub fn extend(template: &mut Vec<u8>, mate: usize, cycles: usize) {
-    template.extend_from_slice(ADAPTER[mate]);
-    if template.len() < cycles + ROOM { template.resize(cycles + ROOM, b'A') }
+/// Extends a template by the adapter and whatever the instrument reports after it.
+pub fn extend(template: &mut Vec<u8>, adapter: &[u8], cycles: usize) {
+    template.extend_from_slice(adapter);
+    if template.len() < cycles + ROOM { template.resize(cycles + ROOM, adapter[adapter.len() - 1]) }
 }
 /// Template kept beyond the last cycle for deletions and for the bases ahead.
 pub const ROOM: usize = 60;
@@ -112,6 +114,9 @@ impl Illumina {
             (self.ins.len(), RUN),
             (self.del.len(), RUN),
         ];
+        if self.adapter.iter().any(|a| a.is_empty() || a.iter().any(|b| !b"ACGT".contains(b))) {
+            return Err("adapters are invalid");
+        }
         if sizes.iter().any(|(a, b)| a != b) || !self.net.check() {
             return Err("tables are incomplete");
         }
@@ -133,8 +138,8 @@ mod tests {
     #[test]
     fn rows_stay_inside_their_tables() {
         let mut t = b"TTTT".to_vec();
-        extend(&mut t, 1, 20);
-        assert_eq!((&t[4..8], t.len()), (&b"AGAT"[..], 20 + ROOM));
+        extend(&mut t, ADAPTER[1], 20);
+        assert_eq!((&t[4..8], t[t.len() - 1], t.len()), (&b"AGAT"[..], b'A', 20 + ROOM));
         assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454]);
         let top = rows(&t, 19, 19, 1, LEVELS - 1, CLEAN, [5, 5], Call::AfterGap, 20, 5);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));

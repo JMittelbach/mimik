@@ -150,7 +150,7 @@ fn sequence(m: &Illumina, t: &Tables, mate: usize, level: usize, length: usize, 
     ahead.clear();
     ahead.extend_from_slice(&template[..template.len().min(length + ROOM)]);
     let real = ahead.len();
-    extend(ahead, mate, length);
+    extend(ahead, &m.adapter[mate], length);
     runs(ahead, run);
     seq.clear();
     qual.clear();

@@ -1,4 +1,4 @@
-use super::{clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
+use super::{ADAPTER, clean, entries, extend, extra, rows, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
@@ -12,6 +12,8 @@ const MIN_DEPTH: u16 = 10;
 /// Cycles used to train the network and passes over them.
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
+/// Longest adapter learned.
+const TAIL: usize = 100;
 
 /// Differences and depth on each strand at one reference base.
 type Site = [u16; 2];
@@ -35,6 +37,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let mut depth: Vec<Vec<Site>> = reference.iter().map(|_| Vec::new()).collect();
     let mut alt: Vec<Vec<Site>> = reference.iter().map(|_| Vec::new()).collect();
     let mut overrun = false;
+    let mut tails = [vec![[0u32; 4]; TAIL], vec![[0u32; 4]; TAIL]];
     scan(bam, reference, true, |r| {
         if !r.hard {
             *lengths.entry(r.seq.len()).or_default() += 1;
@@ -44,6 +47,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         if !reliable(r) {
             return;
         }
+        tail(r, &mut tails[r.mate]);
         let seq = &reference[r.contig].seq;
         let (d, a) = (&mut depth[r.contig], &mut alt[r.contig]);
         if d.is_empty() {
@@ -86,6 +90,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         return Err("Read lengths vary too much for untrimmed Illumina data. Train on reads that were not trimmed.".into());
     }
     let cycles = supported[0];
+    let adapter = [0, 1].map(|m| consensus(&tails[m]).unwrap_or(ADAPTER[m].to_vec()));
 
     let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
     let k = alphabet.len();
@@ -144,7 +149,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         if rng.unit() < keep {
             let seq = &reference[r.contig].seq;
             origin(r, seq, &mut template);
-            extend(&mut template, r.mate, len);
+            extend(&mut template, &adapter[r.mate], len);
             let wrong_end = collapsed(r, seq);
             follow(r, &mut path);
             data.starts.push(data.ticks.len() as u32);
@@ -260,6 +265,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     Ok(Illumina {
         reads,
         mean_identity: identity / informative.max(1) as f64,
+        adapter,
         lengths: supported,
         insert,
         gc,
@@ -273,6 +279,27 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         ins_size,
         del_size,
     })
+}
+
+/// Counts the bases a read shows after the end of its fragment.
+fn tail(r: &Read, seen: &mut [[u32; 4]]) {
+    let (size, len) = (r.template.unsigned_abs() as usize, r.seq.len());
+    let start = if r.reverse { r.ops.last() } else { r.ops.first() };
+    if size >= len || start.is_some_and(|o| o.0 == Kind::SoftClip) { return }
+    for (t, count) in (size..len).zip(seen) {
+        let b = code(if r.reverse { complement(r.seq[len - 1 - t]) } else { r.seq[t] });
+        if b < 4 { count[b] += 1 }
+    }
+}
+
+/// The most common base at every place seen in enough reads, or None when even the start of an adapter is unclear.
+fn consensus(seen: &[[u32; 4]]) -> Option<Vec<u8>> {
+    let enough = seen.iter().take_while(|n| n.iter().sum::<u32>() >= 20);
+    let best: Vec<(u32, u8, bool)> = enough.map(|n| {
+        let (i, &x) = n.iter().enumerate().max_by_key(|x| (x.1, 3 - x.0)).unwrap();
+        (x, b"ACGT"[i], x * 2 > n.iter().sum())
+    }).collect();
+    (best.len() >= 12 && best[..12].iter().all(|b| b.2)).then(|| best.iter().map(|b| b.1).collect())
 }
 
 /// Whether a clipped read end is of low quality but still resembles the reference. Other clips are adapters or
@@ -385,6 +412,27 @@ fn recovery(observed: &[f64], insert: &[f32], reference: &[Contig], depth: &[Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapters_are_learned_from_short_fragments() {
+        let mut seen = vec![[0; 4]; TAIL];
+        // Fragments of 10 bases read for 30 cycles. The aligner clips what follows.
+        let (genome, adapter) = (b"GATTACAGAT", b"CTGTCTCTTATACACATCTC");
+        let forward: Vec<u8> = [&genome[..], adapter].concat();
+        let backward: Vec<u8> = forward.iter().rev().map(|&b| complement(b)).collect();
+        let ops = [(Kind::Match, 10), (Kind::SoftClip, 20)];
+        let one = Read { template: 10, inward: true, seq: forward, ops: ops.to_vec(), ..Default::default() };
+        let two = Read { template: -10, reverse: true, seq: backward, ops: ops.iter().rev().copied().collect(), ..Default::default() };
+        for _ in 0..9 { tail(&one, &mut seen); tail(&two, &mut seen) }
+        assert_eq!(consensus(&seen), None);
+        tail(&one, &mut seen);
+        tail(&two, &mut seen);
+        assert_eq!(consensus(&seen).unwrap(), adapter);
+        // A long fragment adds nothing, and bases without a majority are no adapter.
+        tail(&Read { template: 30, ..one }, &mut seen);
+        assert_eq!(seen[0].iter().sum::<u32>(), 20);
+        assert_eq!(consensus(&[[10; 4]; 20]), None);
+    }
 
     #[test]
     fn origin_follows_the_read_on_both_strands() {

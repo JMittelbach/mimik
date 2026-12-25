@@ -13,7 +13,6 @@
     "novaseq-x": {
       "reference": "ecoli",
       "train": [
-        "SRR39865434",
         "SRR33540975"
       ],
       "test": [
@@ -35,7 +34,6 @@
     "miseq": {
       "reference": "ecoli",
       "train": [
-        "DRR452205",
         "DRR398230"
       ],
       "test": [
@@ -96,6 +94,12 @@
     "SRR30815953_1.fastq": "cec659f35b931c9fc7d83100103a507a64c5d66da318d5b93b9c07e04a55e201",
     "SRR30815953_2.fastq": "96bed1f1f340135b77ba09da86b0185ed5821283bd28f69cfa59d9a7be3fb1e8",
     "SRR28362223_1.fastq": "13215e9ee3d00ff6ae08679f80c199d4407f45e65c1618185b71d0dae62d213c",
-    "SRR28362223_2.fastq": "d5c66634a213f034a75a9e0868858bc6c007da579d68f5f10e55a02cb1745ba8"
+    "SRR28362223_2.fastq": "d5c66634a213f034a75a9e0868858bc6c007da579d68f5f10e55a02cb1745ba8",
+    "ecoli.fa": "28a7167d8bab60570cd6e3ddacdde75d5c51db60e1009fb8c241f1da446b6152",
+    "yeast.fa": "a9953096d6a041a01a4cb5352b0232ee9373bf4c050fb23cb7ae673b2e1bb528"
+  },
+  "unsuitable": {
+    "SRR39865434": "Fragments of about 98 bases, 73% of reads contain adapter",
+    "DRR452205": "Fragments of about 160 bases, 89% of reads contain adapter"
   }
 }

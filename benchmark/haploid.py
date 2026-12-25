@@ -168,14 +168,17 @@ def both(masks):
     return {n: bytes(all(x) for x in zip(*(m[n] for m in masks))) for n in masks[0]}
 
 
-def train(profile, spec, limit=450_000):
+def train(profile, spec, limit=225_000):
     root = TRAINED / profile
     ref = reference(spec["reference"], root)
     bams = [align(root / run, run) for run in spec["train"]]
     good = both([known(b, ref) for b in bams])
     (root / "truth.bin").write_bytes(b"".join(good[n] for n in ref))
     (root / "masked.fa").write_text("".join(f">{n}\n{''.join(b if g else 'N' for b, g in zip(s, good[n]))}\n" for n, s in ref.items()))
-    reads = [pair for b in bams for pair in mapped(b)[:limit // len(bams)]]
+    each = [mapped(b) for b in bams]
+    # InSilicoSeq holds all reads in memory, so longer reads must be fewer.
+    limit = limit * 151 // max(151, len(each[0][0][0].split("\n")[1])) // len(bams)
+    reads = [pair for group in each for pair in group[:limit]]
     random.Random(43).shuffle(reads)
     write(root, ["train_1.fq", "train_2.fq"], reads)
     measure(root, ["minimap2", "-t", "2", "-ax", "sr", "-R", "@RG\\tID:1\\tSM:1\\tPL:ILLUMINA", "ref.fa", "train_1.fq", "train_2.fq"], "train.sam", "map-train")
