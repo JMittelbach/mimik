@@ -2,7 +2,71 @@
 
 Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
 
-<!-- results -->
+## Results, 25 December 2026
+
+Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Closest* was added after the first scores were known.
+
+**HG002, a sample never used for training**
+
+| Platform | Real runs | Mimik within / closest | Competitors within / closest |
+|---|---:|---:|---|
+| HiSeq 2500 | 5 | **11 / 14** | ART 9 / 11, InSilicoSeq 9 / 8 |
+| NovaSeq 6000 | 1 | – / **22** | ART – / 6, InSilicoSeq failed |
+| Sequel II HiFi, 11 kb | 6 | **19 / 19** | CycSim 11 / 9 |
+| Sequel II HiFi, 15 to 20 kb | 6 | **16 / 18** | CycSim 11 / 8 |
+| Revio HiFi | 2 | **11 / 21** | CycSim 3 / 6 |
+| ONT R10.4.1 HAC | 2 | **7 / 15** | CycSim 4 / 6, Badread 1 / 4 |
+| ONT R10.4.1 SUP | 2 | 0 / 10 | **CycSim 5 / 11**, Badread 1 / 4 |
+
+**Runs from other labs, *E. coli* and yeast**
+
+| Platform | Trained on | Mimik within / closest | Competitors within / closest |
+|---|---|---:|---|
+| NovaSeq 6000 | human HG005 | **20 / 24** | ART 15 / 10, InSilicoSeq failed |
+| NovaSeq X | *E. coli*, one run | **10 / 17** | ART 7 / 8, InSilicoSeq 5 / 7 |
+| NextSeq 2000 | yeast, two runs | **12 / 15** | ART 11 / 8, InSilicoSeq 10 / 9 |
+| MiSeq 2 x 301 | *E. coli*, one run | 21 / 12 | ART 20 / 9, InSilicoSeq 19 / **13** |
+
+`pixi run --locked summary` prints these with the error rates. Each panel folder holds all measures in `mimik.md`.
+
+### What does not work well
+
+- **ONT SUP on HG002.** No measure is within real variation, which is narrow because both flow cells hold one library. Mimik writes 3,859 substitutions per Mb for 5,084 real ones. On held-out HG005 it gets 4,168 for 4,778, and its own training flow cell has 4,307. Much of the gap is therefore a difference between flow cells, which CycSim shows too at 4,191. Mimik adds a few percent of its own. Runs of 6 to 8 equal bases shorten too rarely.
+- **HiSeq 2500 on HG002.** 5,183 substitutions per Mb for 3,387. The HG005 runs it learned from have 5,158. Their fragments are longer and their qualities lower.
+- **Reads can still be recognised.** A classifier given a whole long read tells real from simulated with a score of 0.80 to 0.92, against 0.48 to 0.73 between real runs. NovaSeq 6000 comes closest, with 0.59 against 0.52.
+- **High qualities.** On ONT, bases above Q40 are wrong about three times too often. They hold about 1% of all errors.
+- **Read ends.** HiSeq reads with a collapsed end are half as common as in reality. Clipped bases are 0.6% for 1.5%.
+- **Coverage.** Mimik spreads reads evenly except for GC. Real coverage varies more on the HG005 windows.
+- **Weak tests.** The two MiSeq runs have about 5,600 and 14,600 substitutions per Mb, so every tool passes. NovaSeq 6000 has one HG002 run and its HG005 and HG003 training data share one flow cell. With two seeds, ONT error rates move by about 10% because a few very poor reads hold many errors.
+
+### What each model covers
+
+A model imitates the runs it learned from: instrument, chemistry, basecaller, library type and fragment length. HiFi libraries of 11 kb and 20 kb need separate models. Short-fragment Illumina libraries give short-fragment models. NovaSeq 6000 is the only case tested across species, and there it held up.
+
+Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads joining two unrelated molecules. ONT R9 is missing because the public HG005 and HG002 reads used different basecallers.
+
+### Checks
+
+- The same seed gives identical reads with 1 and 3 threads on HiSeq 2500, NovaSeq 6000, Sequel II and ONT SUP.
+- Confident alignments fall inside the origin stated in the header for 100% of HiFi, 99.99% of Illumina and 99.8% of ONT reads. The misses are repeats, or a few extra bases matching by chance.
+- After the last change to the Illumina model all Illumina panels were scored again. The four current long-read models write exactly the same reads as before. ONT HAC had been scored with a model that lacked the last long-read fix, so it was scored again.
+- 41 Python and 32 Rust tests pass from a clean clone.
+
+<!-- speed -->
+
+### Every use of HG002
+
+[hg002.tsv](hg002.tsv) lists 14 scorings since the network was built. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
+
+- The first HiSeq score of the network was 6 of 26. Competitors had learned from an older, cleaner set of reads. All tools now share one set.
+- InSilicoSeq once scored 3 of 26 because this benchmark fed it shortened reads. The fair figure is 9.
+
+### Corrections to earlier statements
+
+- Nanopore error rates were first reported as nearly right by the trainer's own count. After alignment they were 12% too low. That is fixed.
+- The first NovaSeq 6000 training set was mapped with the HiFi settings. Training refused it, so no result was affected. It was rebuilt.
+- Two public runs chosen for NovaSeq X and MiSeq training had fragments of about 100 and 160 bases, so most of their reads end in adapter. They were replaced after the first NovaSeq X score showed 31% adapter reads. That score stays in [lab.tsv](lab.tsv). It also showed that Mimik always wrote TruSeq adapters. It now learns them.
+- Archive labels are unreliable. Several runs listed as NextSeq 2000 or NovaSeq X have read names of a NovaSeq 6000. Instruments here were checked by read name.
 
 ## The model, chosen 25 December 2026
 
@@ -23,6 +87,8 @@ All candidates saw the same training reads. They were judged on whole sequencing
 | Best table variant tried | -1.575 | -1.732 | -1.406 |
 | Small recurrent network | -1.462 | -1.645 | -1.298 |
 
+These come from Python versions of the models. The Rust network was then judged by the classifier and the scorecards.
+
 A classifier then tried to tell simulated from real reads. 0.5 means it cannot. The last column compares two real runs.
 
 | Classifier score, short window / whole read | Read classes | Hidden states | Network, final | Real against real |
@@ -30,8 +96,12 @@ A classifier then tried to tell simulated from real reads. 0.5 means it cannot. 
 | ONT R10 SUP | 0.99 / 1.00 | 0.80 / 0.96 | 0.69 / 0.87 | 0.58 / 0.67 |
 | Sequel II HiFi | 0.86 / 1.00 | 0.65–0.68 / 0.95–0.97 | 0.62 / 0.84 | 0.50 / 0.48 |
 | HiSeq 2500, both mates | | | 0.78 | 0.64 |
+| NovaSeq 6000, both mates | | | 0.59 | 0.52 |
+| Revio HiFi | | | 0.59 / 0.80 | 0.52 / 0.50 |
+| ONT R10 HAC, before the last fix | | | 0.70 / 0.89 | 0.60 / 0.73 |
+| Sequel II HiFi, 15 to 20 kb | | | 0.69 / 0.92 | 0.57 / 0.60 |
 
-- **Cost of the network.** Training takes one to four minutes and 0.5 GB. Models are about 1 MB. The hidden-state version wrote long reads about six times faster. The network was chosen because fidelity comes first and it remains faster than most alternatives.
+- **Cost of the network.** Training takes one to four minutes and 0.5 GB. Models are about 1 MB. The hidden-state version wrote long reads about six times faster. The network was chosen because fidelity comes first.
 - **Size.** Networks with 96 numbers were not clearly better and cost twice the time. With 32, long reads were easier to recognise.
 - **Noise.** Retraining alone moves the HiFi scores by about 0.03. Smaller differences mean nothing.
 
