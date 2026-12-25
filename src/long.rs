@@ -5,10 +5,11 @@
 use crate::bam::{mean, normalise, scan, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, Contig};
-use crate::net::{draw, Data, Mark, Net, State, Tick, EXTRA, PARTS, ROWS, SKIP};
+use crate::net::{draw, Data, Mark, Net, Seen, State, Tick, EXTRA, PARTS, ROWS, SKIP};
 use crate::rng::{Alias, Rng};
 use crate::Result;
 use noodles::sam::alignment::record::cigar::op::Kind;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -31,9 +32,14 @@ const PAST: usize = 29;
 /// Longest stretch of unrelated bases at a read end. Longer clips are structural variation or chimeras.
 const RAGGED: usize = 100;
 const LENGTHS: usize = 200;
+/// Numbers the network remembers.
+const MEMORY: usize = 64;
 /// Runs used to train the network and passes over them.
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 4;
+/// Bases written in each of so many rounds to correct the frequencies of outcomes.
+const TRIALS: usize = 6_000_000;
+const CORRECTIONS: usize = 8;
 
 /// First row of each feature in the tick table. Five triplets of bases come first.
 const OWN: usize = 5 * 64;
@@ -67,7 +73,7 @@ pub struct Long {
     /// Quality level of the next stretch, [read group][level before, last for the first stretch][level].
     pub drift: Vec<f32>,
     pub alphabet: Vec<u8>,
-    pub net: Net,
+    pub net: Net<MEMORY>,
 }
 
 impl Long {
@@ -128,6 +134,7 @@ fn rows(context: [u16; 6], past: usize, level: usize, quality: usize) -> [u16; R
     out[6] = (LAST + past) as u16;
     out[7] = (LEVEL + level) as u16;
     out[8] = (QUALITY + quality) as u16;
+    out[9] = out[8];
     out
 }
 
@@ -401,6 +408,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
     let mut clips: Vec<Vec<u8>> = Vec::new();
+    let mut trials: Vec<Vec<u8>> = Vec::new();
     let (mut identity, mut reads) = (0.0, 0u64);
     scan(bam, reference, false, |r| {
         if !usable(r) { return }
@@ -436,6 +444,13 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
             before = level;
         }
         if rng.unit() < keep {
+            if trials.iter().map(Vec::len).sum::<usize>() < TRIALS {
+                // Unknown bases become random ones.
+                let source = seq[steps[0].start..steps[ends].start + steps[ends].len].iter();
+                let mut t: Vec<u8> = source.map(|&b| if code(b) > 3 { b"ACGT"[rng.below(4)] } else { b }).collect();
+                if r.reverse { t = t.iter().rev().map(|&b| complement(b)).collect() }
+                trials.push(t);
+            }
             collect(r, seq, &steps, &bases, known, &index, k, &levels, &[RUN; 4], &mut data);
         }
         // An alignment that stops at the edge of the reference clips good bases.
@@ -499,10 +514,26 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         histogram[((x * LENGTHS as f64) as usize).min(LENGTHS - 1)] += 1.0;
     }
     normalise(&mut histogram);
-    Ok(Long {
+    let mut model = Long {
         reads, mean_identity: identity / reads.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, alphabet, net,
-    })
+    };
+    let real = data.seen(k);
+    for _ in 0..CORRECTIONS {
+        let t = Tables::new(&model);
+        let written = trials.par_iter().enumerate().map(|(i, template)| {
+            let mut seen = Seen::new(k);
+            sequence(&model, &t, template, &mut Vec::new(), &mut Vec::new(), &mut seen, &mut Rng::new(2, i as u64));
+            seen
+        }).reduce(|| Seen::new(k), Seen::merge);
+        if std::env::var_os("MIMIK_LOSS").is_some() {
+            let share = |s: &Seen| s.errors.map(|x| (1e6 * x as f64 / s.errors[..7].iter().sum::<u64>() as f64) as u64);
+            let mean = |s: &Seen| s.qualities.iter().zip(&model.alphabet).map(|(&n, &q)| n as f64 * q as f64).sum::<f64>() / s.qualities.iter().sum::<u64>() as f64;
+            eprintln!("outcomes per million real {:?} {:.2} written {:?} {:.2}", share(&real), mean(&real), share(&written), mean(&written));
+        }
+        model.net.correct(&real, &written);
+    }
+    Ok(model)
 }
 
 /// Reads per independently seeded block.
@@ -523,15 +554,21 @@ struct Tables {
     drift: Alias,
 }
 
+impl Tables {
+    fn new(m: &Long) -> Self {
+        Tables {
+            size: Alias::new(&m.size, SIZES),
+            foreign: Alias::new(&m.foreign, SIZES),
+            ragged_size: Alias::new(&m.ragged_size, RAGGED),
+            ragged_quality: Alias::new(&m.ragged_quality, m.alphabet.len()),
+            drift: Alias::new(&m.drift, LEVELS),
+        }
+    }
+}
+
 pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
     let m = job.model;
-    let t = Tables {
-        size: Alias::new(&m.size, SIZES),
-        foreign: Alias::new(&m.foreign, SIZES),
-        ragged_size: Alias::new(&m.ragged_size, RAGGED),
-        ragged_quality: Alias::new(&m.ragged_quality, m.alphabet.len()),
-        drift: Alias::new(&m.drift, LEVELS),
-    };
+    let t = Tables::new(m);
     let places = Genome::new(job.haplotypes, m.shortest.min(1000))?;
     // Choosing every molecule first fixes the exact depth independently of threads.
     let lengths = Alias::new(&m.lengths, LENGTHS);
@@ -557,6 +594,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     let mut text = Vec::new();
     let mut totals = Totals::default();
     let (mut template, mut seq, mut qual) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen = Seen::new(m.alphabet.len());
     for (i, &(place, n)) in plan.iter().enumerate() {
         let (place, n) = (&places.places[place as usize], n as usize);
         let whole = &place.contig.seq;
@@ -569,7 +607,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         } else {
             template.extend(whole[start..start + n].iter().rev().map(|&b| complement(b)));
         }
-        let (right, aligned) = sequence(m, t, &template, &mut seq, &mut qual, rng);
+        let (right, aligned) = sequence(m, t, &template, &mut seq, &mut qual, &mut seen, rng);
         writeln!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1,
             start + n, if forward { '+' } else { '-' }).unwrap();
         text.extend_from_slice(&seq);
@@ -585,7 +623,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
 }
 
 /// Returns matching bases and aligned columns.
-fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut Vec<u8>, rng: &mut Rng) -> (usize, usize) {
+fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut Vec<u8>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
     seq.clear();
     qual.clear();
     let values = m.alphabet.len();
@@ -615,7 +653,11 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut
         let rows = rows(context(template, p, len, false, &m.cap), before, levels[stretch(p, template.len())], last);
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);
-        let part = |i: usize, rng: &mut Rng| draw(&odds[PARTS[i]..PARTS[i + 1]], rng);
+        let mut part = |i: usize, rng: &mut Rng| {
+            let x = draw(&odds[PARTS[i]..PARTS[i + 1]], rng);
+            seen.errors[PARTS[i] + x] += 1;
+            x
+        };
         let change = part(0, rng) as i32 - LARGE as i32;
         let call = part(1, rng);
         let mut foreign = part(2, rng);
@@ -632,6 +674,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut
             let tag = tag(role, len, j, n, n != len || (gone && j == 0));
             m.net.quality(extra(tag, last), &state, &mut weights[..values]);
             last = draw(&weights[..values], rng);
+            seen.qualities[last] += 1;
             seq.push(letter);
             qual.push(m.alphabet[last] + 33);
         }

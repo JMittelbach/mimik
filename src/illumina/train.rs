@@ -1,7 +1,7 @@
-use super::{entries, extend, low_suffix, quality_group, rows, share, span, tail_group, Illumina, BIN, GROUPS, LEVELS, NONE, RATIOS, RUN, SPANS, TAILS};
+use super::{clean, entries, extend, extra, rows, share, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, scan, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use crate::net::{Data, Mark, Net, Tick};
+use crate::net::{Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
 use crate::Result;
 use noodles::sam::alignment::record::cigar::op::Kind;
@@ -9,8 +9,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const MIN_DEPTH: u16 = 10;
-/// Reads kept to estimate variation between reads.
-const SAMPLED: usize = 40_000;
 /// Cycles used to train the network and passes over them.
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
@@ -118,21 +116,14 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         at(p) || (p > 0 && at(p - 1)) || at((p + 1).min(depth[c].len() - 2))
     };
 
-    let bins = cycles.div_ceil(BIN);
     let keep = SAMPLE / (total as f64 * cycles as f64);
     let mut rng = Rng::new(1, 0);
     let mut data = Data::default();
-    let mut template = Vec::new();
+    let (mut template, mut path) = (Vec::new(), Vec::new());
+    let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
-    let mut wrong = vec![0f64; 2 * LEVELS * k * 16 * bins];
-    let mut seen = vec![0f64; 2 * LEVELS * k * 16 * bins];
-    // Cells and errors of each read, kept compactly to fit variation between reads afterwards.
-    let mut sampled: Vec<(Vec<u32>, u32)> = Vec::new();
-    let mut called = vec![0f32; GROUPS * 64];
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
-    let (mut tail, mut tail_seen, mut tail_ratio) = (vec![0f64; TAILS], vec![0f64; TAILS], vec![0f32; RATIOS]);
-    let mut tail_errors = [[0f64; 2]; GROUPS];
     let mut insert = vec![0f32; MAX_INSERT + 1];
     let mut gc = vec![0f64; 101];
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
@@ -164,17 +155,40 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             n_n[index[q as usize]] += (b == b'N') as u64;
         }
         if rng.unit() < keep {
-            origin(r, &reference[r.contig].seq, &mut template);
+            let seq = &reference[r.contig].seq;
+            origin(r, seq, &mut template);
             extend(&mut template, r.mate, len);
+            let wrong_end = collapsed(r, seq);
+            follow(r, &mut path);
             data.starts.push(data.ticks.len() as u32);
-            let mut last = [k; 2];
-            for t in 0..len {
-                let q = index[r.qual[if r.reverse { len - 1 - t } else { t }] as usize];
+            let (mut last, mut before) = ([k; 2], Call::Right);
+            let (begin, mut errors, mut checked) = (data.ticks.len(), 0, 0);
+            let at0 = first_base(r);
+            for (t, s) in path.iter().enumerate() {
+                let i = if r.reverse { len - 1 - t } else { t };
+                let q = index[r.qual[i] as usize];
+                let b = code(if r.reverse { complement(r.seq[i]) } else { r.seq[i] });
+                let due = code(*template.get(s.at).unwrap_or(&b'A'));
+                let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
+                // Clipped ends count only where they still resemble the reference.
+                let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || (wrong_end && t > len / 2))
+                    && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
+                let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
+                errors += (known && call == Call::Wrong) as usize;
+                checked += known as usize;
                 data.ticks.push(Tick {
-                    rows: rows(&template, t, r.mate, c, last, cycles, k), outcome: [0; 3], known: false, at: data.marks.len() as u32,
+                    rows: rows(&template, s.at, t, r.mate, c, CLEAN, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
+                    at: data.marks.len() as u32,
                 });
-                data.marks.push(Mark { extra: NONE, value: q as u8 });
+                data.marks.push(Mark { extra: extra(call, b % 4), value: q as u8 });
                 last = [q, last[0]];
+                before = call;
+            }
+            if checked * 10 >= len * 9 {
+                let class = clean(errors);
+                classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
+                // The class is the last row and was written as unknown.
+                data.ticks[begin..].iter_mut().for_each(|t| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
             }
         }
         if !reliable(r) {
@@ -191,22 +205,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 gc[g] += 1.0;
             }
         }
-        let suffix = if r.reverse { low_suffix(r.qual.iter().rev().copied()) } else { low_suffix(r.qual.iter().copied()) };
-        tail_seen[tail_group(suffix)] += 1.0;
-        if let Some(groups) = collapsed(r, seq) {
-            tail[tail_group(suffix)] += 1.0;
-            if suffix > 0 {
-                let n: f64 = groups.iter().map(|g| g[1]).sum();
-                tail_ratio[((n * 10.0 / suffix as f64) as usize).min(RATIOS - 1)] += 1.0;
-            }
-            for (a, b) in tail_errors.iter_mut().zip(groups) {
-                a[0] += b[0];
-                a[1] += b[1];
-            }
-        }
         let (mut p, mut i, mut good, mut bad) = (r.start, 0, 0u64, 0u64);
-        let mut cells = Vec::new();
-        let mut errors = 0;
         for &(kind, n) in &r.ops {
             match kind {
                 Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch => for j in 0..n {
@@ -214,31 +213,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                     if at == 0 || at + 1 >= seq.len() || b == b'N' || excluded(r.contig, at) {
                         continue;
                     }
-                    let (prev, cur, b) = if r.reverse {
-                        (complement(seq[at + 1]), complement(seq[at]), complement(b))
-                    } else {
-                        (seq[at - 1], seq[at], b)
-                    };
-                    let (prev, cur, b) = (code(prev), code(cur), code(b));
-                    if prev > 3 || cur > 3 || b > 3 {
-                        continue;
-                    }
-                    let q = r.qual[i + j];
-                    let t = if r.reverse { len - 1 - (i + j) } else { i + j };
-                    let at_cell = (((r.mate * LEVELS + c) * k + index[q as usize]) * 16 + prev * 4 + cur) * bins + t / BIN;
-                    if sampled.len() < SAMPLED {
-                        cells.push(at_cell as u32);
-                    }
-                    seen[at_cell] += 1.0;
+                    if code(seq[at]) > 3 { continue }
                     chance[(run[r.contig][at] as usize).min(RUN - 1)] += 1.0;
-                    if b != cur {
-                        wrong[at_cell] += 1.0;
-                        called[((quality_group(q) * 4 + prev) * 4 + cur) * 4 + b] += 1.0;
-                        errors += 1;
-                        bad += 1;
-                    } else {
-                        good += 1;
-                    }
+                    if b == seq[at] { good += 1 } else { bad += 1 }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
                     if !excluded(r.contig, p) && !excluded(r.contig, p - 1) {
@@ -258,15 +235,12 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             if kind.consumes_reference() { p += n }
             if kind.consumes_read() { i += n }
         }
-        if !cells.is_empty() {
-            sampled.push((cells, errors));
-        }
         if good + bad > 0 {
             identity += good as f64 / (good + bad) as f64;
             informative += 1;
         }
     })?;
-    if seen.iter().sum::<f64>() < 1e6 {
+    if chance.iter().sum::<f64>() < 1e6 {
         return Err(format!(
             "Too little sequence is covered at {MIN_DEPTH}x or more to separate errors from variants. Use a deeper BAM or region."
         ).into());
@@ -276,30 +250,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     }
 
     data.close();
-    let net = Net::train(&data, entries(cycles, k), 1, k, ROUNDS, |round, loss| {
-        if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} qualities {:.5}", loss[1]) }
+    let net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |round, loss| {
+        if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
-    let (sub, cycle) = fit_substitutions(&wrong, &seen, &alphabet, bins);
-    let spread = fit_spread(&sampled, |i| {
-        sub[i / bins] as f64 * cycle[quality_group(alphabet[i / bins / 16 % k]) * bins + i % bins] as f64
-    });
-    // One pseudo-count for each alternative keeps rare calls possible without inventing a preference.
-    for x in 0..GROUPS * 16 {
-        for b in (0..4).filter(|&b| b != x % 4) {
-            called[x * 4 + b] += 1.0;
-        }
-        normalise(&mut called[x * 4..x * 4 + 4]);
-    }
+    classes.chunks_mut(CLEAN).for_each(normalise);
     let gc = recovery(&gc, &insert, reference, &depth);
-    // The extra count sits on the full suffix, the most common outcome.
-    tail_ratio[10] += 1.0;
-    normalise(&mut tail_ratio);
-    // Longer suffixes are rarer. Two pseudo-counts carry over the risk of the previous length.
-    let mut risk = 0.0;
-    let tail: Vec<f32> = tail.iter().zip(&tail_seen).map(|(&x, &n)| {
-        risk = (x + 2.0 * risk) / (n + 2.0);
-        risk as f32
-    }).collect();
     ins_size[0] += 1.0;
     del_size[0] += 1.0;
     let mut insert = insert;
@@ -319,16 +274,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         insert,
         gc,
         level: pair,
+        clean: classes,
         no_call: n_base.iter().zip(&n_n).map(|(&n, &x)| x as f32 / n.max(1) as f32).collect(),
         alphabet,
         net,
-        sub,
-        cycle,
-        spread,
-        called,
-        tail,
-        tail_ratio,
-        tail_sub: tail_errors.iter().map(|[x, n]| (x / n.max(1.0)) as f32).collect(),
         ins: by_run(&ins, &chance),
         del: by_run(&del, &chance),
         ins_size,
@@ -336,98 +285,58 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     })
 }
 
-/// Errors and bases by quality group in a clipped read end that still resembles the reference.
-/// High quality or near-random clips are adapters or structural variation instead.
-fn collapsed(r: &Read, reference: &[u8]) -> Option<[[f64; 2]; GROUPS]> {
+/// Whether a clipped read end is of low quality but still resembles the reference. Other clips are adapters or
+/// structural variation.
+fn collapsed(r: &Read, reference: &[u8]) -> bool {
     let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
     let (kind, n) = if r.reverse { r.ops[0] } else { r.ops[r.ops.len() - 1] };
-    if kind != Kind::SoftClip {
-        return None;
-    }
-    let (i, p) = if r.reverse { (0, r.start.checked_sub(n)?) } else { (r.seq.len() - n, r.start + aligned) };
-    let source = reference.get(p..p + n)?;
-    if mean(&r.qual[i..i + n]) >= 20.0 {
-        return None;
-    }
-    let mut groups = [[0.0; 2]; GROUPS];
-    for (j, &want) in source.iter().enumerate() {
-        let g = &mut groups[quality_group(r.qual[i + j])];
-        g[0] += (r.seq[i + j] != want && r.seq[i + j] != b'N') as u8 as f64;
-        g[1] += 1.0;
-    }
-    let wrong: f64 = groups.iter().map(|g| g[0]).sum();
-    (n < 10 || wrong <= 0.65 * n as f64).then_some(groups)
+    if kind != Kind::SoftClip { return false }
+    let (i, p) = if r.reverse { (0, r.start.checked_sub(n)) } else { (r.seq.len() - n, Some(r.start + aligned)) };
+    let Some(source) = p.and_then(|p| reference.get(p..p + n)) else { return false };
+    // Masked bases say nothing.
+    let known = source.iter().zip(&r.seq[i..]).filter(|(&a, _)| code(a) < 4);
+    let (all, wrong) = known.fold((0, 0), |x, (a, b)| (x.0 + 1, x.1 + (a != b) as usize));
+    mean(&r.qual[i..i + n]) < 20.0 && (n < 10 || wrong as f64 <= 0.65 * all as f64)
 }
 
-/// What the molecule offers from the first cycle on, ignoring gaps as the simulator does when it draws qualities.
-fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
+/// One cycle: the template base that was due, counted from the first cycle, and what the alignment did there.
+#[derive(Debug, PartialEq)]
+struct Cycle { at: usize, kind: Call, clipped: bool }
+
+fn follow(r: &Read, out: &mut Vec<Cycle>) {
     out.clear();
+    let (mut at, mut kind) = (0, Call::Right);
+    let mut visit = |&(op, n): &(Kind, usize)| match op {
+        Kind::Deletion | Kind::Skip => { at += n; kind = Call::AfterGap }
+        Kind::Insertion => out.extend((0..n).map(|_| Cycle { at, kind: Call::Extra, clipped: false })),
+        _ if op.consumes_read() => for _ in 0..n {
+            out.push(Cycle { at, kind, clipped: op == Kind::SoftClip });
+            kind = Call::Right;
+            at += 1;
+        },
+        _ => {}
+    };
+    if r.reverse { r.ops.iter().rev().for_each(&mut visit) } else { r.ops.iter().for_each(&mut visit) }
+}
+
+/// Reference position under the first cycle. A clipped start is extended without gaps.
+fn first_base(r: &Read) -> isize {
     let clip = |op: Option<&(Kind, usize)>| op.map_or(0, |&(k, n)| if k == Kind::SoftClip { n } else { 0 });
-    let size = r.template.unsigned_abs() as usize;
-    let n = if r.inward { size.min(r.seq.len() + 3) } else { r.seq.len() + 3 };
     if r.reverse {
         let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
-        let end = r.start + aligned + clip(r.ops.last());
-        out.extend((0..n).map(|j| end.checked_sub(j + 1).and_then(|p| reference.get(p)).map_or(b'A', |&b| complement(b))));
+        (r.start + aligned + clip(r.ops.last())) as isize - 1
     } else {
-        let start = r.start as isize - clip(r.ops.first()) as isize;
-        out.extend((0..n as isize).map(|j| usize::try_from(start + j).ok().and_then(|p| reference.get(p)).copied().unwrap_or(b'A')));
+        r.start as isize - clip(r.ops.first()) as isize
     }
 }
 
-/// Rate by quality, times effects of mate, read level, sequence context and cycle inside each quality group.
-/// The product is fitted so that every margin reproduces its observed error count.
-fn fit_substitutions(wrong: &[f64], seen: &[f64], alphabet: &[u8], bins: usize) -> (Vec<f32>, Vec<f32>) {
-    let k = alphabet.len();
-    let quality = |i: usize| i / bins / 16 % k;
-    let group = |i: usize| quality_group(alphabet[quality(i)]);
-    // Each key names the parameter a cell uses for one effect.
-    let keys: [Box<dyn Fn(usize) -> usize>; 5] = [
-        Box::new(quality),
-        Box::new(|i| group(i) * 2 + i / bins / 16 / k / LEVELS),
-        Box::new(|i| group(i) * LEVELS + i / bins / 16 / k % LEVELS),
-        Box::new(|i| group(i) * 16 + i / bins % 16),
-        Box::new(|i| group(i) * bins + i % bins),
-    ];
-    let width = [k, GROUPS * 2, GROUPS * LEVELS, GROUPS * 16, GROUPS * bins];
-    let overall = wrong.iter().sum::<f64>() / seen.iter().sum::<f64>();
-    let mut p = vec![overall; wrong.len()];
-    let mut cycle = vec![1f64; GROUPS * bins];
-    for _ in 0..30 {
-        for (key, &width) in keys.iter().zip(&width) {
-            let mut obs = vec![0f64; width];
-            let mut fit = vec![0f64; width];
-            for i in 0..p.len() {
-                obs[key(i)] += wrong[i];
-                fit[key(i)] += seen[i] * p[i];
-            }
-            let step: Vec<f64> = obs.iter().zip(&fit).map(|(o, f)| (o + 0.5) / (f + 0.5)).collect();
-            for i in 0..p.len() {
-                p[i] *= step[key(i)];
-            }
-            if width == cycle.len() {
-                cycle.iter_mut().zip(&step).for_each(|(c, s)| *c *= s);
-            }
-        }
-    }
-    let sub = p.iter().step_by(bins).enumerate().map(|(j, x)| (x / cycle[group(j * bins) * bins]) as f32).collect();
-    (sub, cycle.into_iter().map(|x| x as f32).collect())
-}
-
-/// Moment estimate from Var(errors) = E + E^2 / shape. Independent errors give a very large shape.
-fn fit_spread(reads: &[(Vec<u32>, u32)], p: impl Fn(usize) -> f64) -> f32 {
-    let (mut excess, mut square) = (0.0, 0.0);
-    for (cells, errors) in reads {
-        let (mut e, mut v) = (0.0, 0.0);
-        for &i in cells {
-            let x = p(i as usize).min(0.75);
-            e += x;
-            v += x * (1.0 - x);
-        }
-        excess += (*errors as f64 - e).powi(2) - v;
-        square += e * e;
-    }
-    (square / excess.max(square * 1e-3)).clamp(0.05, 1000.0) as f32
+/// What the molecule offers from the first cycle on. It ends with the fragment.
+fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
+    let first = first_base(r);
+    let n = (r.seq.len() + ROOM).min(if r.inward { r.template.unsigned_abs() as usize } else { usize::MAX });
+    let base = |p: isize| usize::try_from(p).ok().and_then(|p| reference.get(p)).copied().unwrap_or(b'N');
+    out.clear();
+    out.extend((0..n as isize).map(|j| if r.reverse { complement(base(first - j)) } else { base(first + j) }));
 }
 
 /// Longer homopolymers borrow from shorter ones until they have about 20 events of their own.
@@ -489,20 +398,47 @@ mod tests {
 
     #[test]
     fn origin_follows_the_read_on_both_strands() {
+        let genome = b"ACGTTGCAAC";
         let mut out = Vec::new();
         let mut r = Read { start: 2, seq: b"CGTA".to_vec(), ops: vec![(Kind::SoftClip, 1), (Kind::Match, 3)], ..Default::default() };
-        origin(&r, b"ACGTTGCAAC", &mut out);
-        assert_eq!(out, b"CGTTGCA");
+        origin(&r, genome, &mut out);
+        assert_eq!(out[..10], *b"CGTTGCAACN");
         r.reverse = true;
         r.start = 4;
         r.ops.reverse();
         // Bases 4 to 6 align and one more is clipped on the right, where a reverse read begins.
-        origin(&r, b"ACGTTGCAAC", &mut out);
-        assert_eq!(out, b"TGCAACG");
+        origin(&r, genome, &mut out);
+        assert_eq!((first_base(&r), &out[..8]), (7, &b"TGCAACGT"[..]));
         // Mates that face each other end with the fragment.
         (r.inward, r.template) = (true, -2);
-        origin(&r, b"ACGTTGCAAC", &mut out);
+        origin(&r, genome, &mut out);
         assert_eq!(out, b"TG");
+    }
+
+    #[test]
+    fn cycles_follow_gaps_in_reading_direction() {
+        let ops = vec![(Kind::SoftClip, 1), (Kind::Match, 2), (Kind::Insertion, 1), (Kind::Match, 1), (Kind::Deletion, 2), (Kind::Match, 1)];
+        let mut r = Read { ops, ..Default::default() };
+        let mut out = Vec::new();
+        let short = |x: &[Cycle]| x.iter().map(|c| (c.at, c.kind, c.clipped)).collect::<Vec<_>>();
+        follow(&r, &mut out);
+        assert_eq!(short(&out), [(0, Call::Right, true), (1, Call::Right, false), (2, Call::Right, false), (3, Call::Extra, false),
+            (3, Call::Right, false), (6, Call::AfterGap, false)]);
+        r.reverse = true;
+        follow(&r, &mut out);
+        assert_eq!(short(&out), [(0, Call::Right, false), (3, Call::AfterGap, false), (4, Call::Extra, false), (4, Call::Right, false),
+            (5, Call::Right, false), (6, Call::Right, true)]);
+    }
+
+    #[test]
+    fn collapsed_ends_resemble_the_reference() {
+        let genome = b"ACGTACGTACGTNNNNNNACGTAC";
+        let mut r = Read { start: 0, seq: b"ACGTTTCTACTTGGGGGGACGTAC".to_vec(), qual: vec![10; 24], ops: vec![(Kind::Match, 4), (Kind::SoftClip, 20)], ..Default::default() };
+        assert!(collapsed(&r, genome)); // 4 of 14 known bases are wrong
+        r.qual = vec![30; 24];
+        assert!(!collapsed(&r, genome));
+        (r.qual, r.seq) = (vec![10; 24], b"ACGTGTACGTACCCCCCCGTACGT".to_vec());
+        assert!(!collapsed(&r, genome));
     }
 
     #[test]
@@ -511,37 +447,6 @@ mod tests {
         assert!(!variant([10, 10], [9, 0])); // an error that recurs on one strand
         assert!(!variant([10, 0], [5, 0]));
         assert!(!variant([4, 4], [1, 1]));
-    }
-
-    #[test]
-    fn substitution_fit_recovers_product_effects() {
-        let (alphabet, bins) = ([12u8, 15, 38, 40], 3);
-        let truth: Vec<f64> = (0..2 * LEVELS * 4 * 16 * bins).map(|i| {
-            let (t, j) = (i % bins, i / bins);
-            let (m, c, q, x) = (j / 16 / 4 / LEVELS, j / 16 / 4 % LEVELS, j / 16 % 4, j % 16);
-            [0.05, 0.03, 0.0004, 0.0001][q] * (1.0 + 0.2 * m as f64) * (1.0 + 0.1 * c as f64)
-                * if x == 10 { 2.0 } else { 1.0 } * (1.0 + 0.3 * t as f64)
-        }).collect();
-        let seen = vec![1e7; truth.len()];
-        let wrong: Vec<f64> = truth.iter().map(|p| p * 1e7).collect();
-        let (sub, cycle) = fit_substitutions(&wrong, &seen, &alphabet, bins);
-        for (i, b) in truth.iter().enumerate() {
-            let a = sub[i / bins] as f64 * cycle[quality_group(alphabet[i / bins / 16 % 4]) * bins + i % bins] as f64;
-            assert!((a / b - 1.0).abs() < 0.02, "{a} {b}");
-        }
-    }
-
-    #[test]
-    fn spread_separates_uneven_reads() {
-        let mut rng = Rng::new(3, 0);
-        for shape in [0.5, 1e9] {
-            let reads: Vec<_> = (0..20_000).map(|_| {
-                let f = if shape < 1e3 { rng.gamma(shape) } else { 1.0 };
-                (vec![0u32; 200], (0..200).filter(|_| rng.unit() < 0.02 * f).count() as u32)
-            }).collect();
-            let got = fit_spread(&reads, |_| 0.02);
-            assert!(if shape < 1e3 { (got - 0.5).abs() < 0.05 } else { got > 20.0 }, "{got}");
-        }
     }
 
     #[test]

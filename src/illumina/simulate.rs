@@ -1,7 +1,7 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{extend, low_suffix, quality_group, rows, span, tail_group, Illumina, ADAPTER, BIN, LEVELS, NONE, RATIOS, RUN};
+use super::{extend, extra, rows, span, Call, Illumina, CLEAN, LEVELS, ROOM, RUN};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
-use crate::net::{draw, State};
+use crate::net::{draw, State, PARTS};
 use crate::rng::{Alias, Rng};
 use crate::Result;
 use std::io::Write;
@@ -17,11 +17,9 @@ struct Tables {
     /// Level of read one by fragment length group, then of read two given both.
     one: Alias,
     two: Alias,
-    called: Alias,
+    clean: Alias,
     ins_size: Alias,
     del_size: Alias,
-    tail_ratio: Alias,
-    tail_sub: Vec<u32>,
     no_call: Vec<u32>,
     ins: Vec<u32>,
     del: Vec<u32>,
@@ -64,11 +62,9 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
         gc: m.gc.iter().map(|x| x / top).collect(),
         one: Alias::new(&m.level.chunks(LEVELS).map(|x| x.iter().sum()).collect::<Vec<f32>>(), LEVELS),
         two: Alias::new(&m.level, LEVELS),
-        called: Alias::new(&m.called, 4),
+        clean: Alias::new(&m.clean, CLEAN),
         ins_size: Alias::new(&m.ins_size, m.ins_size.len()),
         del_size: Alias::new(&m.del_size, m.del_size.len()),
-        tail_ratio: Alias::new(&m.tail_ratio, RATIOS),
-        tail_sub: threshold(&m.tail_sub),
         no_call: threshold(&m.no_call),
         ins: threshold(&m.ins),
         del: threshold(&m.del),
@@ -149,82 +145,62 @@ fn fragment<'a>(job: &Job, t: &Tables, places: &'a Genome<'a>, rng: &mut Rng) ->
 #[allow(clippy::too_many_arguments)]
 fn sequence(m: &Illumina, t: &Tables, mate: usize, level: usize, length: usize, template: &[u8], run: &mut Vec<u8>, ahead: &mut Vec<u8>,
             seq: &mut Vec<u8>, qual: &mut Vec<u8>, rng: &mut Rng) -> (usize, usize, usize, usize) {
-    let (k, bins) = (m.alphabet.len(), m.bins());
-    runs(&template[..template.len().min(length + 100)], run);
+    let k = m.alphabet.len();
+    let class = t.clean.sample(mate * LEVELS + level, rng);
+    ahead.clear();
+    ahead.extend_from_slice(&template[..template.len().min(length + ROOM)]);
+    let real = ahead.len();
+    extend(ahead, mate, length);
+    runs(ahead, run);
     seq.clear();
     qual.clear();
-    let (mut at, mut last, mut prev) = (0, [k; 2], 0);
-    let (mut right, mut aligned, mut genomic, mut extra) = (0, 0, 0, 0);
-    let group = mate * LEVELS + level;
-    ahead.clear();
-    ahead.extend_from_slice(&template[..template.len().min(length + 3)]);
-    extend(ahead, mate, length);
-    // Qualities come first, because a poor end decides whether the read collapses there.
-    let (mut state, mut weights) = (State::default(), [0f32; 94]);
+    let (mut at, mut last, mut call, mut inserted) = (0, [k; 2], Call::Right, 0);
+    let (mut right, mut aligned, mut genomic) = (0, 0, 0);
+    let (mut state, mut odds, mut weights) = (State::default(), [0f32; 14], [0f32; 94]);
     for cycle in 0..length {
-        let rows = rows(ahead, cycle, mate, level, last, m.lengths[0], k);
-        m.net.tick(&rows, &mut state);
-        m.net.quality(NONE, &state, &mut weights[..k]);
-        last = [draw(&weights[..k], rng), last[0]];
-        qual.push(last[0] as u8);
-    }
-    let suffix = low_suffix(qual.iter().map(|&q| m.alphabet[q as usize]));
-    let factor = rng.gamma(m.spread as f64);
-    let mut intact = length;
-    if rng.unit() < m.tail[tail_group(suffix)] as f64 {
-        let ratio = (t.tail_ratio.sample(0, rng) as f64 + rng.unit()) / 10.0;
-        intact = length.saturating_sub((ratio * suffix as f64).ceil() as usize);
-    }
-    for cycle in 0..length {
-        let q = qual[cycle] as usize;
-        let phred = m.alphabet[q];
-        qual[cycle] = phred + 33;
-        let u = rng.next();
-        let (chance, event) = (u as u32, (u >> 32) as u32);
-        if at < run.len() && extra == 0 {
-            let r = (run[at] as usize).min(RUN - 1);
-            if cycle > 0 && event < t.ins[r] {
-                extra = t.ins_size.sample(0, rng) + 1;
-            } else if cycle > 0 && event > u32::MAX - t.del[r] {
-                let gap = (t.del_size.sample(0, rng) + 1).min(run.len() - at);
-                at += gap;
-                aligned += gap;
+        let mut gap = false;
+        if cycle > 0 && inserted == 0 && at < real {
+            let (r, event) = ((run[at] as usize).min(RUN - 1), (rng.next() >> 32) as u32);
+            if event < t.ins[r] {
+                inserted = t.ins_size.sample(0, rng) + 1;
+            } else if event > u32::MAX - t.del[r] {
+                let n = (t.del_size.sample(0, rng) + 1).min(real - at);
+                at += n;
+                aligned += n;
+                gap = true;
             }
         }
-        let base = if extra > 0 {
-            extra -= 1;
+        let rows = rows(ahead, at, cycle, mate, level, class, last, call, m.lengths[0], k);
+        m.net.tick(&rows, &mut state);
+        // Bases past the prepared template are dark cycles.
+        let truth = *ahead.get(at).unwrap_or(&b'A');
+        let base = if inserted > 0 {
+            inserted -= 1;
             aligned += 1;
             genomic += 1;
+            call = Call::Extra;
             // Inside a homopolymer the extra base repeats it.
-            if run[at.min(run.len() - 1)] >= 4 { template[at.min(run.len() - 1)] } else { BASES[rng.below(4)] }
-        } else if at < run.len() {
-            let truth = template[at];
-            let cur = code(truth);
-            let before = if at > 0 { code(template[at - 1]) } else { prev };
-            prev = cur;
-            at += 1;
-            aligned += 1;
-            genomic += 1;
-            let rate = m.sub[(group * k + q) * 16 + before * 4 + cur] as f64
-                * m.cycle[quality_group(phred) * bins + cycle / BIN] as f64 * factor;
-            let mut limit = (rate.min(0.75) * u32::MAX as f64) as u32;
-            if cycle >= intact {
-                limit = limit.max(t.tail_sub[quality_group(phred)]);
-            }
-            if chance < limit {
-                BASES[t.called.sample((quality_group(phred) * 4 + before) * 4 + cur, rng)]
-            } else {
-                right += 1;
-                truth
-            }
+            if run[at.min(run.len() - 1)] >= 4 { truth } else { BASES[rng.below(4)] }
         } else {
-            // Read-through into the adapter, then the dark cycles after it.
-            *ADAPTER[mate].get(cycle.saturating_sub(genomic)).unwrap_or(&b'A')
+            m.net.errors(&rows, &state, &mut odds);
+            let base = BASES[draw(&odds[PARTS[1]..PARTS[2]], rng)];
+            call = if base != truth { Call::Wrong } else if gap { Call::AfterGap } else { Call::Right };
+            if at < real {
+                aligned += 1;
+                genomic += 1;
+                right += (base == truth) as usize;
+            }
+            at += 1;
+            base
         };
+        m.net.quality(extra(call, code(base)), &state, &mut weights[..k]);
+        last = [draw(&weights[..k], rng), last[0]];
+        let q = last[0];
+        qual.push(m.alphabet[q] + 33);
         let missing = t.no_call[q] > 0 && (rng.next() as u32) < t.no_call[q];
         seq.push(if missing { b'N' } else { base });
     }
-    (at, right, aligned.max(1), genomic)
+    (at.min(real), right, aligned.max(1), genomic)
 }
 
 #[cfg(test)]
