@@ -305,6 +305,17 @@ fn extra(tag: usize, last: usize) -> [u16; EXTRA] {
     [tag as u16, (TAGS + last) as u16]
 }
 
+/// Rare moves borrow from all moves of their own read group, which keeps poor reads poor along their whole length.
+fn smooth(drift: &mut [f32]) {
+    for group in drift.chunks_mut((LEVELS + 1) * LEVELS) {
+        let mut all = vec![0.01 / LEVELS as f32; LEVELS];
+        group.iter().enumerate().for_each(|(i, x)| all[i % LEVELS] += x);
+        normalise(&mut all);
+        group.iter_mut().enumerate().for_each(|(i, x)| *x += 2.0 * all[i % LEVELS]);
+        group.chunks_mut(LEVELS).for_each(normalise);
+    }
+}
+
 fn usable(r: &Read) -> bool {
     r.mapq >= 20 && !r.hard && r.seq.len() >= 100
 }
@@ -494,12 +505,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         normalise(row);
     }
 
-    // Rare moves borrow from all read groups.
-    let mut pooled = vec![0.1 / LEVELS as f32; (LEVELS + 1) * LEVELS];
-    drift.iter().enumerate().for_each(|(i, x)| pooled[i % ((LEVELS + 1) * LEVELS)] += x);
-    pooled.chunks_mut(LEVELS).for_each(normalise);
-    drift.iter_mut().enumerate().for_each(|(i, x)| *x += 3.0 * pooled[i % ((LEVELS + 1) * LEVELS)]);
-    drift.chunks_mut(LEVELS).for_each(normalise);
+    smooth(&mut drift);
     for clip in &clips {
         let mut prev = k;
         for &q in clip {
@@ -767,6 +773,17 @@ mod tests {
         assert_eq!(seen, HashSet::from([b'C', b'G']));
         for _ in 0..200 { seen.insert(stranger(b'N', b'N', &mut rng)); }
         assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn poor_groups_stay_poor() {
+        let mut drift = vec![0f32; READS * (LEVELS + 1) * LEVELS];
+        // The first group was seen on level 0 only, all others on the top level.
+        for g in 0..READS { drift[g * (LEVELS + 1) * LEVELS + LEVELS * LEVELS + if g == 0 { 0 } else { LEVELS - 1 }] = 5.0 }
+        smooth(&mut drift);
+        let row = |g: usize, before: usize| &drift[(g * (LEVELS + 1) + before) * LEVELS..][..LEVELS];
+        assert!(row(0, 3)[0] > 0.99 && row(1, 3)[LEVELS - 1] > 0.99);
+        assert!((row(0, 0).iter().sum::<f32>() - 1.0).abs() < 1e-5);
     }
 
     #[test]
