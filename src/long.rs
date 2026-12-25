@@ -452,7 +452,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
     let mut clips: Vec<Vec<u8>> = Vec::new();
     let mut folds = Vec::new();
-    let mut trials: Vec<(Vec<u8>, usize)> = Vec::new();
+    let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
     let (mut identity, mut reads) = (0.0, 0u64);
     scan(bam, reference, false, |r| {
         if !usable(r) { return }
@@ -494,9 +494,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         let wanted = piece(source.len(), TRIALS as f64 / aligned, &mut rng);
         if !wanted.is_empty() {
             // Unknown bases become random ones.
+            let from = if r.reverse { source.len() - wanted.end } else { wanted.start };
             let mut t: Vec<u8> = source[wanted].iter().map(|&b| if code(b) > 3 { b"ACGT"[rng.below(4)] } else { b }).collect();
             if r.reverse { t = t.iter().rev().map(|&b| complement(b)).collect() }
-            trials.push((t, source.len()));
+            trials.push((t, from, source.len()));
         }
         if let Some(f) = r.fold { folds.push((f.ratio, f.skip as u16, part(&groups, f.quality) as u8)) }
         // An alignment that stops at the edge of the reference clips good bases.
@@ -566,11 +567,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     real.wrong = data.ticks.iter().filter(|t| t.known && t.outcome[1] as usize != (t.rows[5] as usize - OWN) / (RUN + 1)).count() as u64;
     for _ in 0..CORRECTIONS {
         let t = Tables::new(&model);
-        let written = trials.par_iter().enumerate().map(|(i, (template, length))| {
+        let written = trials.par_iter().enumerate().map(|(i, (template, from, length))| {
             let mut seen = Seen::new(k);
             let mut r = Read::default();
             let mut path = Vec::new();
-            sequence(&model, &t, template, Order { length: *length, group: None, ends: [true; 2] }, &mut r.seq, &mut r.qual, Some(&mut path), &mut seen, &mut Rng::new(2, i as u64));
+            sequence(&model, &t, template, Order { from: *from, length: *length, group: None, ends: [true; 2] }, &mut r.seq, &mut r.qual, Some(&mut path), &mut seen, &mut Rng::new(2, i as u64));
             recount(template, r, &path, &mut seen);
             seen
         }).reduce(|| Seen::new(k), Seen::merge);
@@ -668,12 +669,12 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         write!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1, start + n, sign(forward)).unwrap();
         // A read that folds back repeats the end of its molecule along the other strand.
         let back = fold.map(|f| (turn(n, total - n, f.1 as usize), f.2 as usize)).filter(|b| !b.0.is_empty());
-        let (mut right, mut aligned) = sequence(m, t, &template, Order { length: total, group: None, ends: [true, back.is_none()] }, &mut seq, &mut qual, None, &mut seen, rng);
+        let (mut right, mut aligned) = sequence(m, t, &template, Order { from: 0, length: n, group: None, ends: [true, back.is_none()] }, &mut seq, &mut qual, None, &mut seen, rng);
         if let Some((part, group)) = back {
             let (a, b) = if forward { (start + part.start, start + part.end) } else { (start + n - part.end, start + n - part.start) };
             write!(text, " then={}:{}-{} strand={}", place.contig.name, a + 1, b, sign(!forward)).unwrap();
             template = template[part].iter().rev().map(|&b| complement(b)).collect();
-            let more = sequence(m, t, &template, Order { length: total, group: Some(group), ends: [false, true] }, &mut seq, &mut qual, None, &mut seen, rng);
+            let more = sequence(m, t, &template, Order { from: 0, length: template.len(), group: Some(group), ends: [false, true] }, &mut seq, &mut qual, None, &mut seen, rng);
             right += more.0;
             aligned += more.1;
         }
@@ -721,7 +722,8 @@ fn stranger(before: u8, after: u8, rng: &mut Rng) -> u8 {
 
 /// How to write a template that is all or part of a read.
 struct Order {
-    /// Length of the whole read.
+    /// Where the template starts in the whole read and the length of that. Quality differs between start and middle.
+    from: usize,
     length: usize,
     /// Read group, drawn by length when not given.
     group: Option<usize>,
@@ -737,7 +739,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], order: Order, seq: &mut Vec<u
     let values = m.alphabet.len();
     let span = m.spans.partition_point(|&x| x <= order.length);
     let (group, mut level) = (order.group.unwrap_or_else(|| t.groups.sample(span, rng)), LEVELS);
-    let levels: Vec<usize> = (0..stretches(template.len())).map(|_| {
+    let levels: Vec<usize> = (0..stretches(order.length)).map(|_| {
         level = t.drift.sample(group * (LEVELS + 1) + level, rng);
         level
     }).collect();
@@ -761,7 +763,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], order: Order, seq: &mut Vec<u
         let base = template[p];
         let begin = seq.len();
         let len = template[p..].iter().take_while(|&&b| b == base).count();
-        let rows = rows(context(template, p, len, false, &m.cap), before, levels[stretch(p, template.len())], last);
+        let rows = rows(context(template, p, len, false, &m.cap), before, levels[stretch(order.from + p, order.length)], last);
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);
         for b in (0..4).filter(|&b| b != code(base)) { odds[PARTS[1] + b] *= m.doubt }
