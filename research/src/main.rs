@@ -54,7 +54,7 @@ fn main() -> mimik::Result<()> {
         for x in 0..m {
             let (q, s, role) = bases[if r.reverse { m - 1 - x } else { x }];
             if s != last_step { k = 0; last_step = s }
-            let role = match role { Role::Run => 0u8, Role::Sub => 1, Role::Foreign => 2 };
+            let role = match role { Role::Run => 0u8, Role::Slip | Role::Sub => 1, Role::Foreign => 2 };
             bases_out.extend([r.qual[q], role, fasta::code(flip(r.seq[q])) as u8, k.min(255) as u8]);
             k += 1;
         }

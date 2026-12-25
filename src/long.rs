@@ -31,7 +31,7 @@ const SIZES: usize = 10;
 /// Length changes and foreign stretches from here on share one outcome and draw their size from a table.
 const LARGE: usize = 3;
 /// See `tag`.
-const TAGS: usize = 42;
+const TAGS: usize = 43;
 /// Outcomes of the previous run, the last one for the start of a read.
 const PAST: usize = 29;
 /// Longest stretch of unrelated bases at a read end. Longer clips are structural variation or chimeras.
@@ -55,7 +55,7 @@ const CORRECTIONS: usize = 8;
 /// Lengths of runs whose errors are corrected separately, the last one for all longer runs.
 const LONG: usize = 10;
 /// Runs, wrong bases and foreign bases, whose qualities are corrected separately.
-const ROLES: usize = 3;
+const ROLES: usize = 4;
 
 /// First row of each feature in the tick table. Five triplets of bases come first.
 const OWN: usize = 5 * 64;
@@ -221,7 +221,13 @@ impl Step {
 
 /// Role of one read base.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Role { Run, Sub, Foreign }
+pub enum Role { Run, Slip, Sub, Foreign }
+
+/// Whether a wrong base repeats the base next to it, as when two neighbouring runs change length at once. Such errors
+/// often have high qualities, all other wrong bases rarely do. `at` is its place in a run of `n` bases.
+fn slips(base: u8, before: Option<&u8>, after: Option<&u8>, at: usize, n: usize) -> bool {
+    at == 0 && before == Some(&base) || at + 1 == n && after == Some(&base)
+}
 
 /// Splits an alignment into reference runs. `bases` gives (query index, step, role) for every aligned read base.
 pub fn walk(r: &Read, seq: &[u8], steps: &mut Vec<Step>, bases: &mut Vec<(usize, usize, Role)>) {
@@ -252,7 +258,9 @@ pub fn walk(r: &Read, seq: &[u8], steps: &mut Vec<Step>, bases: &mut Vec<(usize,
                 if !same && steps[s].sub.is_none() {
                     steps[s].sub = Some((p + j, b));
                 }
-                bases.push((i + j, s, if same { Role::Run } else { Role::Sub }));
+                let Step { start, len, .. } = steps[s];
+                let slip = !same && slips(b, start.checked_sub(1).and_then(|x| seq.get(x)), seq.get(start + len), p + j - start, len);
+                bases.push((i + j, s, if same { Role::Run } else if slip { Role::Slip } else { Role::Sub }));
             },
             Kind::Insertion => {
                 forward(p, &mut s, steps);
@@ -280,8 +288,9 @@ pub fn walk(r: &Read, seq: &[u8], steps: &mut Vec<Step>, bases: &mut Vec<(usize,
 /// is kept by length. Later bases follow their position. `n` counts the bases read for a run of `len`.
 fn tag(role: Role, len: usize, at: usize, n: usize, wrong: bool) -> usize {
     match role {
-        Role::Sub => 40,
-        Role::Foreign => 41,
+        Role::Slip => 40,
+        Role::Sub => 41,
+        Role::Foreign => 42,
         Role::Run if at == 0 => 2 * (match len { 0..=8 => len.max(1) - 1, 9..=10 => 8, 11..=13 => 9, _ => 10 }) + wrong as usize,
         Role::Run => {
             let position = if at + 1 >= n { 2 } else { (at > 2) as usize };
@@ -290,7 +299,7 @@ fn tag(role: Role, len: usize, at: usize, n: usize, wrong: bool) -> usize {
     }
 }
 
-/// Runs, wrong bases and foreign bases by their tag.
+/// Runs, slips, other wrong bases and foreign bases by their tag.
 fn tag_role(tag: usize) -> usize {
     tag.saturating_sub(39)
 }
@@ -925,20 +934,26 @@ impl Pen {
         if size == LARGE { size += t.size.sample((change < 0) as usize * RUNS + run_group(len), rng) }
         if foreign == 2 { foreign += t.foreign.sample(0, rng) }
         let n = if change < 0 { len.saturating_sub(size) } else { len + size };
-        let wrong = if n > 0 && call != code(base) { rng.below(n) } else { usize::MAX };
+        let next = *template.get(p + len).unwrap_or(&b'N');
+        // A base like a neighbour stands next to it.
+        let wrong = if n == 0 || call == code(base) { usize::MAX } else if call == code(next) { n - 1 } else if p > 0 && call == code(template[p - 1]) { 0 } else { rng.below(n) };
         self.aligned += len.max(n) + foreign;
         self.right += len.min(n) - (wrong < len.min(n)) as usize;
         if let Some(path) = &mut self.path { path.extend((0..len).map(|i| self.seq.len() + i.min(n))) }
-        Plan { len, n, foreign, wrong, call, next: *template.get(p + len).unwrap_or(&b'N') }
+        Plan { len, n, foreign, wrong, call, next }
     }
 
     /// Writes base `j` of the current run and returns its row for the quality.
     fn call(&mut self, plan: &Plan, j: usize) -> [u16; EXTRA] {
-        let base = self.parts[self.parts.len() - 1].template[self.at];
+        let template = &self.parts[self.parts.len() - 1].template;
+        let base = template[self.at];
         let Plan { len, n, foreign, wrong, call, next } = *plan;
         let (role, letter) = if j >= n {
             (Role::Foreign, stranger(if j == n { base } else { b'N' }, if j + 1 == n + foreign { next } else { b'N' }, &mut self.rng))
-        } else if j == wrong { (Role::Sub, b"ACGT"[call]) } else { (Role::Run, base) };
+        } else if j == wrong {
+            let slip = slips(b"ACGT"[call], self.at.checked_sub(1).map(|x| &template[x]), Some(&next), j, n);
+            (if slip { Role::Slip } else { Role::Sub }, b"ACGT"[call])
+        } else { (Role::Run, base) };
         self.seq.push(letter);
         extra(tag(role, len, j, n, n != len || (self.gone && j == 0)), self.last)
     }
@@ -1033,6 +1048,17 @@ mod tests {
     }
 
     #[test]
+    fn slips_repeat_the_neighbour_on_their_side() {
+        let role = |seq: &[u8]| {
+            let (mut steps, mut bases) = (Vec::new(), Vec::new());
+            walk(&read(0, seq, vec![(Kind::Match, 7)]), b"CGAAATC", &mut steps, &mut bases);
+            bases.into_iter().map(|x| x.2).find(|&x| x != Role::Run).unwrap()
+        };
+        assert!(role(b"CGGAATC") == Role::Slip && role(b"CGAATTC") == Role::Slip);
+        assert!(role(b"CGAGATC") == Role::Sub && role(b"CGTAATC") == Role::Sub && role(b"CGAACTC") == Role::Sub);
+    }
+
+    #[test]
     fn variants_need_both_strands() {
         let deep = |n| [n; 2];
         assert!(!variant(1, deep(15), deep(8), &[(1000, [1, 1], [0, 1])]));
@@ -1087,7 +1113,7 @@ mod tests {
         let mut counts = Counts::new(1);
         counts.read(b"ACATCACA", Read { seq: b"ACAGCACA".to_vec(), qual: vec![40; 8], ..Default::default() }, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0; 94], 0, 0);
         assert_eq!((counts.errors[LARGE], &counts.errors[PARTS[1]..PARTS[1] + 2], counts.errors[PARTS[2]]), (8, &[7, 1][..], 8));
-        assert_eq!(counts.qualities, [7, 1, 0]);
+        assert_eq!(counts.qualities, [7, 0, 1, 0]);
     }
 
     #[test]
@@ -1095,7 +1121,7 @@ mod tests {
         let k = 4;
         let (mut real, mut odds, mut tilt) = (Counts::new(k), vec![1f32; LONG * PARTS[3]], vec![1f32; ROLES * k]);
         real.errors.iter_mut().enumerate().for_each(|(i, x)| *x = 1000 + (i * i * 37 % 5000) as u64);
-        real.qualities = vec![100, 200, 300, 400, 4000, 3000, 2000, 1000, 0, 0, 0, 0];
+        real.qualities = vec![100, 200, 300, 400, 4000, 3000, 2000, 1000, 1000, 1000, 1000, 1000, 0, 0, 0, 0];
         // A writer that prefers low outcomes, times the factors.
         let write = |f: &[f32], cuts: &[usize]| -> Vec<u64> {
             f.chunks(cuts[cuts.len() - 1]).flat_map(|f| cuts.windows(2).flat_map(|c| {
@@ -1111,7 +1137,7 @@ mod tests {
         let q = write(&tilt, &[0, k]);
         assert!((0..8).all(|i| (q[i] as f64 / 1e6 - real.qualities[i] as f64 / [1e3, 1e4][i / 4]).abs() < 0.002), "{q:?}");
         // Nothing was seen of the last role, so it stays as it was.
-        assert_eq!(tilt[8..], [1.0; 4]);
+        assert_eq!(tilt[12..], [1.0; 4]);
         let e = write(&odds, &PARTS);
         let sum = real.errors[14..21].iter().sum::<u64>() as f64;
         assert!((e[16] as f64 / 1e6 - real.errors[16] as f64 / sum).abs() < 0.002);
