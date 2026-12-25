@@ -158,7 +158,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 let due = code(*template.get(s.at).unwrap_or(&b'A'));
                 let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
                 // Clipped ends count only where they still resemble the reference.
-                let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || (wrong_end && t > len / 2))
+                    let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || (wrong_end && t > len / 2))
                     && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
                 let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
                 errors += (known && call == Call::Wrong) as usize;
@@ -205,7 +205,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                     if b == seq[at] { good += 1 } else { bad += 1 }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
-                    if !excluded(r.contig, p) && !excluded(r.contig, p - 1) {
+                    // An indel that touches a masked base may be the variant itself.
+                    let last = if kind == Kind::Deletion { p + n } else { p };
+                    let masked = seq[p - 1..=last.min(seq.len() - 1)].iter().any(|&b| code(b) > 3);
+                    if !masked && !excluded(r.contig, p) && !excluded(r.contig, p - 1) {
                         let h = (run[r.contig][p] as usize).min(RUN - 1);
                         if kind == Kind::Insertion {
                             ins[h] += 1.0;
