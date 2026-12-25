@@ -3,7 +3,7 @@
 use crate::fasta::Contig;
 use crate::Result;
 use noodles::bam;
-use noodles::sam::alignment::record::cigar::op::Kind;
+use noodles::sam::alignment::record::{cigar::op::Kind, data::field::Value};
 use std::path::Path;
 
 pub const MAX_INSERT: usize = 3000;
@@ -24,6 +24,62 @@ pub struct Read {
     pub seq: Vec<u8>,
     pub qual: Vec<u8>,
     pub ops: Vec<(Kind, usize)>,
+    pub fold: Option<Fold>,
+}
+
+/// A read that went on along the opposite strand after the end of its molecule. Common in nanopore data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    /// Length of the second part relative to the first.
+    pub ratio: f32,
+    /// Reference bases missed at the turn.
+    pub skip: usize,
+    /// Mean quality of the second part.
+    pub quality: f64,
+}
+
+impl Read {
+    /// Qualities of the bases between clipped ends.
+    pub fn aligned(&self) -> &[u8] {
+        let (a, b) = soft(&self.ops);
+        &self.qual[a..self.qual.len() - b]
+    }
+
+    /// Reads a fold off the only other alignment, given as name, position, strand, CIGAR, ... in the SA tag.
+    fn fold(&self, contig: &str, other: &str) -> Option<Fold> {
+        let x: Vec<&str> = other.strip_suffix(';').unwrap_or(other).split(',').collect();
+        if self.hard || x.len() != 6 || x[0] != contig || (x[2] == "-") == self.reverse { return None }
+        let (mut size, mut ops) = (0, Vec::new());
+        for c in x[3].chars() {
+            match c.to_digit(10) {
+                Some(d) => size = size * 10 + d as usize,
+                None => ops.push((std::mem::take(&mut size), c)),
+            }
+        }
+        let clip = |o: Option<&(usize, char)>| o.filter(|o| "SH".contains(o.1)).map_or(0, |o| o.0);
+        let total = self.seq.len();
+        // Read and reference intervals of both parts, the read in reading direction.
+        let part = |reverse: bool, (a, b): (usize, usize), start: usize, size: usize| {
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            (a, total.saturating_sub(b), start, start + size, reverse)
+        };
+        let start = x[1].parse::<usize>().ok()?.checked_sub(1)?;
+        let size = ops.iter().filter(|o| "MDN=X".contains(o.1)).map(|o| o.0).sum();
+        let own = self.ops.iter().filter(|o| o.0.consumes_reference()).map(|o| o.1).sum();
+        let mut parts = [part(self.reverse, soft(&self.ops), self.start, own), part(!self.reverse, (clip(ops.first()), clip(ops.last())), start, size)];
+        parts.sort_by_key(|p| p.0);
+        let [one, two] = parts;
+        if one.3.min(two.3) + 200 < one.2.max(two.2) || two.0 >= two.1 || one.1 <= one.0 { return None }
+        let skip = if one.4 { two.2.saturating_sub(one.2) } else { one.3.saturating_sub(two.3) };
+        let quality = if self.reverse { &self.qual[total - two.1..total - two.0] } else { &self.qual[two.0..two.1] };
+        Some(Fold { ratio: ((two.1 - two.0) as f32 / (one.1 - one.0) as f32).min(1.0), skip: skip.min(1000), quality: mean(quality) })
+    }
+}
+
+/// Soft-clipped bases at both ends of an alignment.
+fn soft(ops: &[(Kind, usize)]) -> (usize, usize) {
+    let clip = |o: Option<&(Kind, usize)>| o.filter(|o| o.0 == Kind::SoftClip).map_or(0, |o| o.1);
+    (clip(ops.first()), if ops.len() > 1 { clip(ops.last()) } else { 0 })
 }
 
 pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnMut(&Read)) -> Result<()> {
@@ -88,6 +144,10 @@ pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnM
         if r.qual.len() != r.seq.len() || r.seq.is_empty() {
             return Err("The BAM has reads without base qualities, which this model needs.".into());
         }
+        r.fold = match record.data().get(b"SA") {
+            Some(Ok(Value::String(other))) if !paired => r.fold(&reference[r.contig].name, &other.to_string()),
+            _ => None,
+        };
         visit(&r);
     }
     Ok(())
@@ -142,6 +202,24 @@ pub fn platform(path: &Path) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folds_are_read_off_the_other_alignment() {
+        // 100 bases forward up to position 200, then the last 40 of them but 10 again in reverse.
+        let qual = [vec![40; 100], vec![20; 40]].concat();
+        let r = Read { start: 100, seq: vec![b'A'; 140], qual, ops: vec![(Kind::Match, 100), (Kind::SoftClip, 40)], ..Default::default() };
+        let fold = Some(Fold { ratio: 0.4, skip: 10, quality: 20.0 });
+        assert_eq!(r.fold("c", "c,151,-,40M100S,60,0;"), fold);
+        assert_eq!(r.aligned(), &[40; 100]);
+        // The same molecule from the other strand.
+        let qual = [vec![20; 40], vec![40; 100]].concat();
+        let r = Read { start: 100, reverse: true, seq: vec![b'A'; 140], qual, ops: vec![(Kind::SoftClip, 40), (Kind::Match, 100)], ..Default::default() };
+        assert_eq!(r.fold("c", "c,111,+,100S40M,60,0;"), fold);
+        // Another strand, place or number of parts is no fold.
+        for other in ["c,111,-,100S40M,60,0;", "d,111,+,100S40M,60,0;", "c,900,+,100S40M,60,0;", "c,111,+,100S40M,60,0;c,1,+,100S40M,60,0;"] {
+            assert_eq!(r.fold("c", other), None);
+        }
+    }
 
     #[test]
     fn splits_are_finer_at_the_bottom() {

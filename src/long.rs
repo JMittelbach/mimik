@@ -35,6 +35,8 @@ const TAGS: usize = 42;
 const PAST: usize = 29;
 /// Longest stretch of unrelated bases at a read end. Longer clips are structural variation or chimeras.
 const RAGGED: usize = 100;
+/// Most folded reads kept.
+const FOLDS: usize = 5000;
 const LENGTHS: usize = 200;
 /// Numbers the network remembers.
 const MEMORY: usize = 64;
@@ -74,6 +76,9 @@ pub struct Long {
     pub ragged: Vec<f32>,
     pub ragged_size: Vec<f32>,
     pub ragged_quality: Vec<f32>,
+    /// Share of reads that fold back, and seen folds as relative length, bases missed at the turn and read group.
+    pub fold: f32,
+    pub folds: Vec<(f32, u16, u8)>,
     /// Edges of the length groups and the weight of each read group within them, [length group][read group].
     pub spans: Vec<usize>,
     pub groups: Vec<f32>,
@@ -101,12 +106,21 @@ impl Long {
         if !self.doubt.is_finite() || self.doubt <= 0.0 || self.cap.iter().any(|&c| c == 0 || c > RUN) || all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
             return Err("tables contain invalid values");
         }
+        if !(0.0..=1.0).contains(&self.fold) || (self.fold > 0.0 && self.folds.is_empty())
+            || self.folds.iter().any(|f| !(0.0..=1.0).contains(&f.0) || f.2 as usize >= READS) {
+            return Err("folded reads are invalid");
+        }
         Ok(())
     }
 
     fn length(&self, u: f64) -> f64 {
         self.shortest as f64 * (self.longest as f64 / self.shortest as f64).powf(u)
     }
+}
+
+/// Sizes of ragged ends: exact up to 50 bases, then in steps of 10% up to about 5,000.
+fn ragged_edge(i: usize) -> usize {
+    if i < RAGGED / 2 { i + 1 } else { ((RAGGED / 2 + 1) as f64 * 1.1f64.powi((i - RAGGED / 2) as i32)) as usize }
 }
 
 /// The stretch that holds a base, by its distance from the start of a molecule of `len` bases.
@@ -311,6 +325,12 @@ fn extra(tag: usize, last: usize) -> [u16; EXTRA] {
     [tag as u16, (TAGS + last) as u16]
 }
 
+/// Evenly spaced entries when there are too many.
+fn thin(folds: Vec<(f32, u16, u8)>) -> Vec<(f32, u16, u8)> {
+    let step = folds.len().div_ceil(FOLDS).max(1);
+    folds.into_iter().step_by(step).collect()
+}
+
 /// Rare moves borrow from all moves of their own read group, which keeps poor reads poor along their whole length.
 fn smooth(drift: &mut [f32]) {
     for group in drift.chunks_mut((LEVELS + 1) * LEVELS) {
@@ -361,7 +381,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         lengths.push(r.seq.len() as u32);
         if usable(r) {
             aligned += r.seq.len() as f64;
-            means[(mean(&r.qual) * 64.0) as usize] += 1;
+            means[(mean(r.aligned()) * 64.0) as usize] += 1;
             r.qual.iter().for_each(|&q| used[(q as usize).min(93)] = true);
         }
     })?;
@@ -377,7 +397,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
     let mut below = 0;
     let bar = means.iter().position(|&n| { below += n; below as f64 > 0.4 * total as f64 }).unwrap_or(0);
-    let better = |r: &Read| (mean(&r.qual) * 64.0) as usize > bar;
+    let better = |r: &Read| (mean(r.aligned()) * 64.0) as usize > bar;
 
     // Pass two collects every difference to find variants.
     let mut local = vec![0u64; 94 * 64];
@@ -431,6 +451,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
     let mut clips: Vec<Vec<u8>> = Vec::new();
+    let mut folds = Vec::new();
     let mut trials: Vec<(Vec<u8>, usize)> = Vec::new();
     let (mut identity, mut reads) = (0.0, 0u64);
     scan(bam, reference, false, |r| {
@@ -461,7 +482,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         }
         if good + bad > 0.0 { identity += good / (good + bad) }
         let levels: Vec<usize> = means_of(r, &steps, &bases).iter().map(|&x| part(&cuts, x)).collect();
-        let (group, mut before) = (part(&groups, mean(&r.qual)), LEVELS);
+        let (group, mut before) = (part(&groups, mean(r.aligned())), LEVELS);
         quality[spans.partition_point(|&x| x <= r.seq.len()) * READS + group] += 1.0;
         for &level in &levels {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
@@ -477,16 +498,19 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
             if r.reverse { t = t.iter().rev().map(|&b| complement(b)).collect() }
             trials.push((t, source.len()));
         }
+        if let Some(f) = r.fold { folds.push((f.ratio, f.skip as u16, part(&groups, f.quality) as u8)) }
         // An alignment that stops at the edge of the reference clips good bases.
-        if r.start >= 200 && steps[ends].start + 200 < seq.len() {
+        if r.fold.is_none() && r.start >= 200 && steps[ends].start + 200 < seq.len() {
             ragged_seen += 1.0;
-            let n = r.ops.len();
+            let (n, usual) = (r.ops.len(), mean(r.aligned()));
             for (at, (kind, size)) in [(0, r.ops[0]), (1, r.ops[n - 1])] {
-                if kind == Kind::SoftClip && size <= RAGGED {
+                if kind != Kind::SoftClip || size >= ragged_edge(RAGGED) { continue }
+                let clip = if at == 0 { &r.qual[..size] } else { &r.qual[r.qual.len() - size..] };
+                // Long clips of good bases come from a sample that differs from the reference.
+                if size <= 100 || mean(clip) < usual / 2.0 {
                     let end = at ^ r.reverse as usize;
                     ragged[end] += 1.0;
-                    ragged_size[end * RAGGED + size - 1] += 1.0;
-                    let clip = if at == 0 { &r.qual[..size] } else { &r.qual[r.qual.len() - size..] };
+                    ragged_size[end * RAGGED + (1..RAGGED).find(|&i| size < ragged_edge(i)).unwrap_or(RAGGED) - 1] += 1.0;
                     let turn = |q: &u8| index[(*q as usize).min(93)] as u8;
                     clips.push(if r.reverse { clip.iter().rev().map(turn).collect() } else { clip.iter().map(turn).collect() });
                 }
@@ -535,6 +559,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut model = Long {
         reads, mean_identity: identity / reads.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, alphabet, net, doubt: 1.0,
+        fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds),
         spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
     let mut real = data.seen(k);
@@ -545,7 +570,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
             let mut seen = Seen::new(k);
             let mut r = Read::default();
             let mut path = Vec::new();
-            sequence(&model, &t, template, *length, &mut r.seq, &mut r.qual, Some(&mut path), &mut seen, &mut Rng::new(2, i as u64));
+            sequence(&model, &t, template, Order { length: *length, group: None, ends: [true; 2] }, &mut r.seq, &mut r.qual, Some(&mut path), &mut seen, &mut Rng::new(2, i as u64));
             recount(template, r, &path, &mut seen);
             seen
         }).reduce(|| Seen::new(k), Seen::merge);
@@ -624,7 +649,9 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     let (mut template, mut seq, mut qual) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = Seen::new(m.alphabet.len());
     for (i, &(place, n)) in plan.iter().enumerate() {
-        let (place, n) = (&places.places[place as usize], n as usize);
+        let (place, total) = (&places.places[place as usize], n as usize);
+        let fold = (rng.unit() < m.fold as f64).then(|| m.folds[rng.below(m.folds.len())]);
+        let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
         let whole = &place.contig.seq;
         let start = (0..10_000).map(|_| rng.below(whole.len() - n + 1)).find(|&s| !whole[s..s + n].contains(&b'N'))
             .ok_or_else(|| format!("Could not place a {n} base read on {}. It may contain too many unknown bases.", place.contig.name))?;
@@ -635,19 +662,38 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         } else {
             template.extend(whole[start..start + n].iter().rev().map(|&b| complement(b)));
         }
-        let (right, aligned) = sequence(m, t, &template, template.len(), &mut seq, &mut qual, None, &mut seen, rng);
-        writeln!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1,
-            start + n, if forward { '+' } else { '-' }).unwrap();
+        seq.clear();
+        qual.clear();
+        let sign = |forward: bool| if forward { '+' } else { '-' };
+        write!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1, start + n, sign(forward)).unwrap();
+        // A read that folds back repeats the end of its molecule along the other strand.
+        let back = fold.map(|f| (turn(n, total - n, f.1 as usize), f.2 as usize)).filter(|b| !b.0.is_empty());
+        let (mut right, mut aligned) = sequence(m, t, &template, Order { length: total, group: None, ends: [true, back.is_none()] }, &mut seq, &mut qual, None, &mut seen, rng);
+        if let Some((part, group)) = back {
+            let (a, b) = if forward { (start + part.start, start + part.end) } else { (start + n - part.end, start + n - part.start) };
+            write!(text, " then={}:{}-{} strand={}", place.contig.name, a + 1, b, sign(!forward)).unwrap();
+            template = template[part].iter().rev().map(|&b| complement(b)).collect();
+            let more = sequence(m, t, &template, Order { length: total, group: Some(group), ends: [false, true] }, &mut seq, &mut qual, None, &mut seen, rng);
+            right += more.0;
+            aligned += more.1;
+        }
+        text.push(b'\n');
         text.extend_from_slice(&seq);
         text.extend_from_slice(b"\n+\n");
         text.extend_from_slice(&qual);
         text.push(b'\n');
         totals.reads += 1;
-        totals.genomic += n as u64;
+        totals.genomic += total as u64;
         totals.identity += right as f64 / aligned.max(1) as f64;
         totals.scored += 1;
     }
     Ok((vec![compress(text)], totals))
+}
+
+/// The part of a molecule of `n` bases that a fold reads again, `size` bases long and `skip` before the end.
+fn turn(n: usize, size: usize, skip: usize) -> Range<usize> {
+    let end = n.saturating_sub(skip);
+    end.saturating_sub(size)..end
 }
 
 /// Replaces the errors written by those that an aligner reports.
@@ -673,16 +719,24 @@ fn stranger(before: u8, after: u8, rng: &mut Rng) -> u8 {
     }
 }
 
-/// Writes a template, all or part of a molecule of `length` bases. Returns matching bases and aligned columns.
+/// How to write a template that is all or part of a read.
+struct Order {
+    /// Length of the whole read.
+    length: usize,
+    /// Read group, drawn by length when not given.
+    group: Option<usize>,
+    /// Whether the start and end may be ragged.
+    ends: [bool; 2],
+}
+
+/// Appends a template to a read. Returns matching bases and aligned columns.
 /// `path` receives the read position of every template base and the end.
 #[allow(clippy::too_many_arguments)]
-fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>,
+fn sequence(m: &Long, t: &Tables, template: &[u8], order: Order, seq: &mut Vec<u8>, qual: &mut Vec<u8>,
             mut path: Option<&mut Vec<usize>>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
-    seq.clear();
-    qual.clear();
     let values = m.alphabet.len();
-    let span = m.spans.partition_point(|&x| x <= length);
-    let (group, mut level) = (t.groups.sample(span, rng), LEVELS);
+    let span = m.spans.partition_point(|&x| x <= order.length);
+    let (group, mut level) = (order.group.unwrap_or_else(|| t.groups.sample(span, rng)), LEVELS);
     let levels: Vec<usize> = (0..stretches(template.len())).map(|_| {
         level = t.drift.sample(group * (LEVELS + 1) + level, rng);
         level
@@ -691,9 +745,10 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
     let (mut right, mut aligned, mut last, mut before, mut gone) = (0, 0, values, PAST - 1, false);
     let (mut odds, mut weights) = ([0f32; 14], [0f32; 94]);
     let ragged = |end: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>, rng: &mut Rng| {
-        if rng.unit() < m.ragged[end] as f64 {
+        if order.ends[end] && rng.unit() < m.ragged[end] as f64 {
             let mut prev = values;
-            for _ in 0..=t.ragged_size.sample(end, rng) {
+            let i = t.ragged_size.sample(end, rng);
+            for _ in 0..ragged_edge(i) + rng.below(ragged_edge(i + 1) - ragged_edge(i)) {
                 prev = t.ragged_quality.sample(prev, rng);
                 seq.push(b"ACGT"[rng.below(4)]);
                 qual.push(m.alphabet[prev] + 33);
@@ -821,6 +876,14 @@ mod tests {
         let mut seen = Seen::new(1);
         recount(b"ACATCACA", Read { seq: b"ACAGCACA".to_vec(), ..Default::default() }, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &mut seen);
         assert_eq!((seen.wrong, seen.errors[LARGE], seen.errors[PARTS[2]]), (1, 8, 8));
+    }
+
+    #[test]
+    fn folds_repeat_the_end_and_ragged_sizes_do_not_overlap() {
+        assert_eq!((turn(100, 30, 10), turn(100, 100, 10), turn(5, 3, 9).len()), (60..90, 0..90, 0));
+        assert!((0..RAGGED).all(|i| ragged_edge(i) < ragged_edge(i + 1)));
+        assert_eq!((ragged_edge(0), ragged_edge(RAGGED / 2)), (1, RAGGED / 2 + 1));
+        assert_eq!(thin(vec![(0.5, 1, 2); 2 * FOLDS + 1]).len(), (2 * FOLDS + 1).div_ceil(3));
     }
 
     #[test]
