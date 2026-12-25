@@ -1,8 +1,8 @@
-use super::simulate::agreement;
+use super::simulate::{agreement, slot, SLOTS};
 use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
-use crate::net::{Data, Mark, Net, Tick, ROWS};
+use crate::net::{steer, Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
 use crate::site::{self, Agreement, SPREADS};
 use crate::Result;
@@ -14,6 +14,8 @@ const MIN_DEPTH: u16 = 10;
 /// Cycles used to train the network and passes over them.
 const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
+/// Rounds that compare written reads with real ones.
+const CORRECTIONS: usize = 8;
 /// Shortest clip that counts as a collapse.
 const SHORT: usize = 10;
 /// Longest adapter learned.
@@ -107,7 +109,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let excluded = |c: usize, p: usize| {
         let at = |p: usize| {
             let (d, a) = (depth[c][p], alt[c][p]);
-            d[0] + d[1] < MIN_DEPTH || (!masked && variant(d, a))
+            !masked && (d[0] + d[1] < MIN_DEPTH || variant(d, a))
         };
         at(p) || (p > 0 && at(p - 1)) || at((p + 1).min(depth[c].len() - 2))
     };
@@ -117,6 +119,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let mut data = Data::default();
     let (mut template, mut trio, mut path) = (Vec::new(), Vec::new(), Vec::new());
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
+    let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
@@ -178,6 +181,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
                 errors += (known && t < fallen && call == Call::Wrong) as usize;
                 checked += (known && t < fallen) as usize;
+                if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
                 data.ticks.push(Tick {
                     rows: rows(&trio, s.at, t, r.mate, c, if t < fallen { CLEAN } else { FALLEN }, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
                     at: data.marks.len() as u32,
@@ -291,6 +295,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         gc,
         uneven,
         site: [0.0; SPREADS],
+        lift: [1.0; 2],
+        tilt: vec![1.0; SLOTS * k],
         level: pair,
         clean: classes,
         fall,
@@ -302,8 +308,27 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         ins_size,
         del_size,
     };
-    Agreement::real(&data).correct(&agreement(&model, reference), 1.0, &mut model.site);
+    let real = Agreement::real(&data);
+    for round in 0..CORRECTIONS {
+        let (written, counts) = agreement(&model, reference);
+        // More steps would chase a target that bases of low quality, which are often wrong anyway, cannot reach.
+        if round == 0 { real.correct(&written, 1.0, &mut model.site) }
+        adjust(&mut model.lift, &mut model.tilt, &seen, &counts);
+    }
     Ok(model)
+}
+
+/// Moves the factors towards as many wrong bases, and qualities of right and wrong ones, as real reads have.
+fn adjust(lift: &mut [f32; 2], tilt: &mut [f32], real: &[u64], written: &[u64]) {
+    let k = tilt.len() / SLOTS;
+    for (s, tilt) in tilt.chunks_mut(k).enumerate() { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
+    for (part, lift) in lift.iter_mut().enumerate() {
+        let sums = |x: &[u64]| [slot(part == 1, false), slot(part == 1, true)].map(|s| x[s * k..][..k].iter().sum::<u64>());
+        let mut odds = [1.0, *lift];
+        steer(&mut odds, &sums(real), &sums(written));
+        *lift = odds[1] / odds[0];
+        if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("part {part} right and wrong bases real {:?} written {:?} lift {lift:.3}", sums(real), sums(written)) }
+    }
 }
 
 /// Counts the bases a read shows after the end of its fragment.
@@ -492,6 +517,25 @@ mod tests {
         follow(&r, &mut out);
         assert_eq!(short(&out), [(0, Call::Right, false), (3, Call::AfterGap, false), (4, Call::Extra, false), (4, Call::Right, false),
             (5, Call::Right, false), (6, Call::Right, true)]);
+    }
+
+    #[test]
+    fn adjusted_reads_hold_real_errors_at_each_quality() {
+        // Two qualities of right and wrong bases, before and after a collapse. Nothing has collapsed in the real reads.
+        let real = [900, 9000, 80, 20, 0, 0, 0, 0];
+        let (mut lift, mut tilt) = ([1.0; 2], vec![1.0; 8]);
+        let write = |lift: &[f32; 2], tilt: &[f32]| -> Vec<u64> {
+            (0..2).flat_map(|part| {
+                let wrong = 0.004 * lift[part] / (0.996 + 0.004 * lift[part]);
+                [(1.0 - wrong, 0), (wrong, 1)].into_iter().flat_map(move |(share, w)| {
+                    let t = &tilt[4 * part + 2 * w..][..2];
+                    [t[0], t[1]].map(|x| (1e7 * share * x / (t[0] + t[1])) as u64)
+                })
+            }).collect()
+        };
+        for _ in 0..12 { let written = write(&lift, &tilt); adjust(&mut lift, &mut tilt, &real, &written) }
+        for (a, b) in real.iter().zip(write(&lift, &tilt)).take(4) { assert!((*a as f64 * 1000.0 / b as f64 - 1.0).abs() < 0.01, "{a} {b}") }
+        assert_eq!((lift[1], &tilt[4..]), (1.0, &[1.0; 4][..]));
     }
 
     #[test]

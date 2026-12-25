@@ -42,6 +42,10 @@ pub struct Illumina {
     /// Spread of coverage and of errors from place to place, see `uneven` and `site`.
     pub uneven: [f32; 3],
     pub site: [f32; SPREADS],
+    /// Factors for the odds of a wrong base, [collapsed], and for the qualities, [collapsed][wrong][quality]. With them written
+    /// reads hold as many errors at each quality as real ones, whatever the network missed.
+    pub lift: [f32; 2],
+    pub tilt: Vec<f32>,
     /// Joint weight of both mates' quality level, [fragment length group][level 1][level 2].
     pub level: Vec<f32>,
     /// Class of a read by its number of errors, [mate][level][class].
@@ -146,6 +150,9 @@ impl Illumina {
         }
         if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) {
             return Err("unevenness is invalid");
+        }
+        if self.tilt.len() != simulate::SLOTS * self.alphabet.len() || self.lift.iter().chain(&self.tilt).any(|x| !x.is_finite() || *x <= 0.0) {
+            return Err("calibration is invalid");
         }
         if [&self.insert, &self.gc, &self.level, &self.ins_size, &self.del_size].iter().any(|t| t.iter().sum::<f32>() <= 0.0) {
             return Err("a required distribution is empty");

@@ -178,8 +178,8 @@ struct Mate {
     right: usize,
     aligned: usize,
     genomic: usize,
-    /// Errors by place in the template, where wanted.
-    drawn: Option<Vec<(u32, u8)>>,
+    /// Errors by place in the template and cycle, where wanted.
+    drawn: Option<Vec<(u32, u32, u8)>>,
 }
 
 impl Default for Mate {
@@ -238,7 +238,7 @@ impl Mate {
         }
         let base = BASES[draw(odds, &mut self.rng)];
         if let Some(x) = &mut self.drawn {
-            if self.at < self.real { x.push((self.at as u32, site::errors([3, code(base) as u8, 0], code(truth)))) }
+            if self.at < self.real { x.push((self.at as u32, self.seq.len() as u32, site::errors([3, code(base) as u8, 0], code(truth)))) }
         }
         self.call = if base != truth { Call::Wrong } else if gap { Call::AfterGap } else { Call::Right };
         if self.at < self.real {
@@ -269,12 +269,19 @@ fn sequence(m: &Illumina, t: &Tables, mates: &mut [Mate]) {
             if x.inserted == 0 && x.at < x.real {
                 t.site.apply(site::key(&x.template, x.at, 1, false), code(x.template[x.at]), &mut odds[i]);
             }
-            let base = x.base(gap, &odds[i][PARTS[1]..PARTS[2]]);
+            let odds = &mut odds[i][PARTS[1]..PARTS[2]];
+            let (truth, lift) = (code(*x.template.get(x.at).unwrap_or(&b'A')), m.lift[(cycle >= x.fall) as usize]);
+            for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= lift } }
+            let base = x.base(gap, odds);
             x.seq.push(base);
             next.push((i, extra(x.call, code(base))));
         }
         m.net.quality(&next, &state, &mut weights);
-        for (x, weights) in mates.iter_mut().zip(weights.chunks_exact(wide(k))) {
+        for (x, weights) in mates.iter_mut().zip(weights.chunks_exact_mut(wide(k))) {
+            if x.call != Call::Extra {
+                let row = slot(cycle >= x.fall, x.call == Call::Wrong) * k;
+                weights.iter_mut().zip(&m.tilt[row..row + k]).for_each(|(w, f)| *w *= f);
+            }
             let q = draw(&weights[..k], &mut x.rng);
             x.last = [q, x.last[0]];
             x.qual.push(m.alphabet[q] + 33);
@@ -283,15 +290,20 @@ fn sequence(m: &Illumina, t: &Tables, mates: &mut [Mate]) {
     }
 }
 
+/// Rows of `Illumina::tilt`.
+pub const SLOTS: usize = 4;
+pub fn slot(fallen: bool, wrong: bool) -> usize { 2 * fallen as usize + wrong as usize }
+
 /// Places read `WIDTH` times each to see how often reads agree.
 const AGREE: usize = 16_000;
 
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
-/// as errors gather at late cycles.
-pub fn agreement(m: &Illumina, reference: &[Contig]) -> Agreement {
+/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`.
+pub fn agreement(m: &Illumina, reference: &[Contig]) -> (Agreement, Vec<u64>) {
     let (t, length) = (Tables::new(m), m.lengths[0]);
     let total: usize = reference.iter().map(|c| c.seq.len()).sum();
-    Agreement::of((0..AGREE).into_par_iter().flat_map_iter(|i| {
+    let k = m.alphabet.len();
+    let drawn: Vec<(u32, u32, u8)> = (0..AGREE).into_par_iter().flat_map_iter(|i| {
         let (mut rng, mut mates, mut starts) = (Rng::new(3, i as u64), Vec::new(), Vec::new());
         let mut x = rng.below(total);
         let seq = &reference.iter().find(|c| { let n = c.seq.len(); if x < n { true } else { x -= n; false } }).unwrap().seq;
@@ -313,9 +325,16 @@ pub fn agreement(m: &Illumina, reference: &[Contig]) -> Agreement {
         let reach = length + ROOM;
         let from = i as u32 * 4 * reach as u32;
         mates.into_iter().zip(starts).flat_map(move |(read, first)| {
-            read.drawn.unwrap().into_iter().map(move |(at, errors)| (from + if plus { reach + first + at as usize } else { reach + first - at as usize } as u32, errors))
+            read.drawn.unwrap().into_iter().map(move |(at, cycle, errors)| {
+                let q = m.alphabet.iter().position(|q| q + 33 == read.qual[cycle as usize]).unwrap();
+                let place = if plus { reach + first + at as usize } else { reach + first - at as usize };
+                (from + place as u32, (slot(cycle as usize >= read.fall, errors > 0) * k + q) as u32, errors)
+            })
         })
-    }).collect())
+    }).collect();
+    let mut seen = vec![0; SLOTS * k];
+    drawn.iter().for_each(|x| seen[x.1 as usize] += 1);
+    (Agreement::of(drawn.into_iter().map(|x| (x.0, x.2)).collect()), seen)
 }
 
 #[cfg(test)]

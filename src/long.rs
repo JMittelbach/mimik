@@ -6,7 +6,7 @@ use crate::align::align;
 use crate::bam::{mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
-use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, PAD, PARTS, ROWS, SKIP, WIDTH};
+use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, PAD, PARTS, ROWS, SKIP, WIDTH, steer};
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors, SPREADS};
 use crate::{uneven, Result};
@@ -804,22 +804,14 @@ impl Counts {
 
 /// Moves the factors half way towards the real frequencies.
 fn correct(odds: &mut [f32], tilt: &mut [f32], real: &Counts, written: &Counts) {
-    let step = |factors: &mut [f32], a: &[u64], b: &[u64]| {
-        let (x, y) = (a.iter().sum::<u64>() as f64, b.iter().sum::<u64>() as f64);
-        if x == 0.0 || y == 0.0 { return }
-        for ((f, &a), &b) in factors.iter_mut().zip(a).zip(b) {
-            // Two pseudo-counts keep rare outcomes in place.
-            *f *= (((a as f64 + 2.0 * x / (x + y)) / (b as f64 + 2.0 * y / (x + y))) * y / x).sqrt() as f32;
-        }
-    };
     for (i, odds) in odds.chunks_mut(PARTS[3]).enumerate() {
         for part in 0..3 {
             let r = i * PARTS[3] + PARTS[part]..i * PARTS[3] + PARTS[part + 1];
-            step(&mut odds[PARTS[part]..PARTS[part + 1]], &real.errors[r.clone()], &written.errors[r]);
+            steer(&mut odds[PARTS[part]..PARTS[part + 1]], &real.errors[r.clone()], &written.errors[r]);
         }
     }
     let k = tilt.len() / ROLES;
-    for (i, tilt) in tilt.chunks_mut(k).enumerate() { step(tilt, &real.qualities[i * k..][..k], &written.qualities[i * k..][..k]) }
+    for (i, tilt) in tilt.chunks_mut(k).enumerate() { steer(tilt, &real.qualities[i * k..][..k], &written.qualities[i * k..][..k]) }
 }
 
 /// A base that belongs to neither neighbour. One that did would only lengthen a run.

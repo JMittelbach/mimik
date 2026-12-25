@@ -128,11 +128,15 @@ Real reads of HG003 from two regions of 5 Mb each, far from all training windows
 | Illumina reads can collapse at one cycle | HiSeq ends clipped in mapping: 1.00% of bases, real 1.02%, before 0.54%. NovaSeq 0.21%, real 0.50%, before 0.13%. Classifier unchanged (HiSeq 0.784, NovaSeq 0.594) | yes |
 | HiFi wrong bases that repeat a neighbour have their own qualities | Real ones are often confident (19% above Q40), other wrong bases rarely (6%). Classifier on windows 0.591, before 0.636, about the size of the noise | yes |
 | Four times the training data for HiFi | Correlation of qualities two bases apart: 0.11 to 0.16 standard deviations below real, before 0.28 | yes |
+| Illumina is calibrated after training, as long reads already were | The new network wrote 88 wrong bases per Mb at Q37 where real reads have about 122, and no step noticed. On held-out runs the calibration gap falls from 0.33 to 0.12 (NovaSeq) and from 0.28 to 0.14 (HiSeq). Measures within real variation: NovaSeq 9 of 26, before 6; HiSeq 19, before 17. Errors cluster slightly less than before (22% against 25%, real 28%). Classifiers move within noise: NovaSeq 0.617 after 0.594, HiSeq 0.767 after 0.784. Costs 3% speed | yes |
+| The same with repeated steps for places where errors recur | The spread runs into its limit, errors cluster less, no gain | no |
 | Second-last quality as an extra input | No gain on ONT (+0.004) or HiFi (-0.004) | no |
 | Four times the training data for Illumina | No gain: HiSeq 0.784, before 0.779 | no |
 | Power law for places where errors recur | Shared errors at the right frequency on NovaSeq, but seven times too many one-strand false calls in Clair3, and no gain on ONT | no |
 
 HiFi qualities still follow their neighbours slightly too loosely. Lone confident wrong bases remain about five times too common in HiFi, because real ones come close to other errors. HiSeq stays the easiest Illumina platform to recognise. Two attempts in a row brought no gain beyond noise there, so I stopped.
+
+The held-out NovaSeq scorecard first fell from 10 to 6 measures with the new design. The calibration step above was the answer. NovaSeq has only two real runs to compare, so its limits are narrow and single measures change sides easily.
 
 ## Results, 25 December 2026
 

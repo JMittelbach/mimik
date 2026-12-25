@@ -152,6 +152,8 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
     mean, sd = map(str, insert)
     if tool == "art":
         profiles = sorted(p.name for p in (folder.parent / "training").glob("art*R[12].txt"))
+        with pysam.FastxFile(str(folder.parent / "training/fq/train_1.fq")) as f:
+            cycles = min(cycles, len(next(f).sequence))  # ART cannot write longer reads than it learned from
         # ART counts reads per sequence, so unequal chromosomes need a depth instead.
         amount = ["-c", str(pairs // len(contigs))] if len(set(contigs)) == 1 else ["-f", f"{2 * pairs * cycles / sum(contigs):.4f}"]
         measure(folder, ["art_illumina", "-1", f"../training/{profiles[0]}", "-2", f"../training/{profiles[1]}", "-i",

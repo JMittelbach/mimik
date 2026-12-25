@@ -607,6 +607,16 @@ fn score(x: &mut [f32], seen: usize) -> f32 {
     loss
 }
 
+/// Moves the factors of some outcomes half way towards the real frequencies.
+pub fn steer(factors: &mut [f32], real: &[u64], written: &[u64]) {
+    let (x, y) = (real.iter().sum::<u64>() as f64, written.iter().sum::<u64>() as f64);
+    if x == 0.0 || y == 0.0 { return }
+    for ((f, &a), &b) in factors.iter_mut().zip(real).zip(written) {
+        // Two pseudo-counts keep rare outcomes in place.
+        *f *= (((a as f64 + 2.0 * x / (x + y)) / (b as f64 + 2.0 * y / (x + y))) * y / x).sqrt() as f32;
+    }
+}
+
 /// Draws an outcome in proportion to its weight. Sums of eight are independent of each other, which is quicker.
 #[inline]
 pub fn draw(weights: &[f32], rng: &mut Rng) -> usize {
