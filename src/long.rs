@@ -2,6 +2,7 @@
 //! cannot be placed inside one and its risk depends on the length of the whole run. The network takes one tick per
 //! run. It sees six bases on either side, what happened before and how good the read is overall.
 
+use crate::align::align;
 use crate::bam::{mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
@@ -164,6 +165,12 @@ impl Step {
     fn change(&self) -> i32 {
         self.gained as i32 - self.lost as i32
     }
+
+    /// The three outcomes of the network, with bases turned to the read by `turn`.
+    fn outcome(&self, turn: impl Fn(u8) -> u8) -> [u8; 3] {
+        let most = LARGE as i32;
+        [(self.change().clamp(-most, most) + most) as u8, turn(self.sub.map_or(self.base, |(_, b)| b)), self.foreign.min(2) as u8]
+    }
 }
 
 /// Role of one read base.
@@ -278,11 +285,10 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
         let begin = at;
         while at < bases.len() && base(at).1 == j { at += 1 }
         let context = context(seq, s.start, s.len, r.reverse, cap);
-        let sub = s.sub.map(|(_, b)| turn(b));
         let inside = i >= wanted.start;
         if inside { out.ticks.push(Tick {
             rows: rows(context, before, levels[place(steps, j, r.reverse)], last),
-            outcome: [(s.change().clamp(-(LARGE as i32), LARGE as i32) + LARGE as i32) as u8, sub.unwrap_or(turn(s.base)), s.foreign.min(2) as u8],
+            outcome: s.outcome(turn),
             known: known(j),
             at: out.marks.len() as u32,
         }) }
@@ -297,7 +303,7 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
             k += (role != Role::Foreign) as usize;
         }
         gone = begin == at;
-        before = past(s.change(), sub.is_some(), s.foreign > 0);
+        before = past(s.change(), s.sub.is_some(), s.foreign > 0);
     }
 }
 
@@ -537,7 +543,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         let t = Tables::new(&model);
         let written = trials.par_iter().enumerate().map(|(i, (template, length))| {
             let mut seen = Seen::new(k);
-            sequence(&model, &t, template, *length, &mut Vec::new(), &mut Vec::new(), &mut seen, &mut Rng::new(2, i as u64));
+            let mut r = Read::default();
+            let mut path = Vec::new();
+            sequence(&model, &t, template, *length, &mut r.seq, &mut r.qual, Some(&mut path), &mut seen, &mut Rng::new(2, i as u64));
+            recount(template, r, &path, &mut seen);
             seen
         }).reduce(|| Seen::new(k), Seen::merge);
         if std::env::var_os("MIMIK_LOSS").is_some() {
@@ -626,7 +635,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         } else {
             template.extend(whole[start..start + n].iter().rev().map(|&b| complement(b)));
         }
-        let (right, aligned) = sequence(m, t, &template, template.len(), &mut seq, &mut qual, &mut seen, rng);
+        let (right, aligned) = sequence(m, t, &template, template.len(), &mut seq, &mut qual, None, &mut seen, rng);
         writeln!(text, "@read_{} hap={} ref={}:{}-{} strand={}", first + i + 1, place.hap, place.contig.name, start + 1,
             start + n, if forward { '+' } else { '-' }).unwrap();
         text.extend_from_slice(&seq);
@@ -641,6 +650,21 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     Ok((vec![compress(text)], totals))
 }
 
+/// Replaces the errors written by those that an aligner reports.
+fn recount(template: &[u8], mut r: Read, path: &[usize], seen: &mut Seen) {
+    let (first, end) = (path[0], path[template.len()]);
+    r.seq = r.seq[first..end].to_vec();
+    r.ops = align(template, &r.seq, &path.iter().map(|x| x - first).collect::<Vec<_>>());
+    let (mut steps, mut bases) = (Vec::new(), Vec::new());
+    walk(&r, template, &mut steps, &mut bases);
+    seen.errors = Default::default();
+    seen.wrong = 0;
+    for s in &steps {
+        s.outcome(|b| code(b) as u8).iter().enumerate().for_each(|(i, &x)| seen.errors[PARTS[i] + x as usize] += 1);
+        seen.wrong += s.sub.is_some() as u64;
+    }
+}
+
 /// A base that belongs to neither neighbour. One that did would only lengthen a run.
 fn stranger(before: u8, after: u8, rng: &mut Rng) -> u8 {
     loop {
@@ -650,8 +674,10 @@ fn stranger(before: u8, after: u8, rng: &mut Rng) -> u8 {
 }
 
 /// Writes a template, all or part of a molecule of `length` bases. Returns matching bases and aligned columns.
+/// `path` receives the read position of every template base and the end.
 #[allow(clippy::too_many_arguments)]
-fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
+fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<u8>, qual: &mut Vec<u8>,
+            mut path: Option<&mut Vec<usize>>, seen: &mut Seen, rng: &mut Rng) -> (usize, usize) {
     seq.clear();
     qual.clear();
     let values = m.alphabet.len();
@@ -678,6 +704,7 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
     let mut p = 0;
     while p < template.len() {
         let base = template[p];
+        let begin = seq.len();
         let len = template[p..].iter().take_while(|&&b| b == base).count();
         let rows = rows(context(template, p, len, false, &m.cap), before, levels[stretch(p, template.len())], last);
         m.net.tick(&rows, &mut state);
@@ -710,10 +737,12 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], length: usize, seq: &mut Vec<
             seq.push(letter);
             qual.push(m.alphabet[last] + 33);
         }
+        if let Some(path) = &mut path { path.extend((0..len).map(|i| begin + i.min(n))) }
         gone = n + foreign == 0;
         before = past(n as i32 - len as i32, wrong != usize::MAX, foreign > 0);
         p += len;
     }
+    if let Some(path) = path { path.push(seq.len()) }
     ragged(1, seq, qual, rng);
     (right, aligned)
 }
@@ -784,6 +813,14 @@ mod tests {
         let row = |g: usize, before: usize| &drift[(g * (LEVELS + 1) + before) * LEVELS..][..LEVELS];
         assert!(row(0, 3)[0] > 0.99 && row(1, 3)[LEVELS - 1] > 0.99);
         assert!((row(0, 0).iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn errors_are_counted_as_an_aligner_sees_them() {
+        // A lost T and a foreign G in the same place are one wrong base.
+        let mut seen = Seen::new(1);
+        recount(b"ACATCACA", Read { seq: b"ACAGCACA".to_vec(), ..Default::default() }, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &mut seen);
+        assert_eq!((seen.wrong, seen.errors[LARGE], seen.errors[PARTS[2]]), (1, 8, 8));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+pub mod align;
 pub mod bam;
 pub mod engine;
 pub mod fasta;
