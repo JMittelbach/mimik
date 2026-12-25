@@ -103,7 +103,12 @@ def learn(folder, profile, env, cycles):
     for product, label, cmd in jobs:
         if not (folder / product).exists():
             out = product if product.endswith(".model") else label + ".out"
-            measure(folder, cmd, out, label)
+            try:
+                measure(folder, cmd, out, label)
+            except CalledProcessError:
+                # Its simulations then fail and are reported as such. InSilicoSeq cannot learn binned qualities.
+                print(label, "could not learn from these reads", flush=True)
+                continue
         if not (folder / product).stat().st_size:
             raise ValueError(f"{label} produced no model")
     return inserts(folder / "train.bam") if inserts else None
