@@ -1,0 +1,81 @@
+{
+  "references": {
+    "ecoli": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=U00096.3&rettype=fasta",
+      "organism": "Escherichia coli K-12 MG1655"
+    },
+    "yeast": {
+      "url": "https://ftp.ensembl.org/pub/release-110/fasta/saccharomyces_cerevisiae/dna/Saccharomyces_cerevisiae.R64-1-1.dna.toplevel.fa.gz",
+      "organism": "Saccharomyces cerevisiae S288C"
+    }
+  },
+  "profiles": {
+    "novaseq-x": {
+      "reference": "ecoli",
+      "train": [
+        "SRR39865434",
+        "SRR33540975"
+      ],
+      "test": [
+        "SRR32314267",
+        "SRR33285751"
+      ]
+    },
+    "nextseq-2000": {
+      "reference": "yeast",
+      "train": [
+        "SRR29767343",
+        "SRR37349630"
+      ],
+      "test": [
+        "SRR31620076",
+        "SRR35971150"
+      ]
+    },
+    "miseq": {
+      "reference": "ecoli",
+      "train": [
+        "DRR452205",
+        "DRR398230"
+      ],
+      "test": [
+        "DRR171213",
+        "SRR30616035"
+      ]
+    },
+    "novaseq-6000": {
+      "reference": "ecoli",
+      "train": [],
+      "test": [
+        "SRR30815953",
+        "SRR28362223"
+      ]
+    }
+  },
+  "spots": {
+    "SRR39865434": 980360,
+    "SRR33540975": 5701440,
+    "SRR32314267": 5547304,
+    "SRR33285751": 1959302,
+    "SRR29767343": 2550670,
+    "SRR37349630": 5562722,
+    "SRR31620076": 2055446,
+    "SRR35971150": 20110747,
+    "DRR452205": 640558,
+    "DRR398230": 777002,
+    "DRR171213": 760683,
+    "SRR30616035": 3081467,
+    "SRR30815953": 11216674,
+    "SRR28362223": 4124868
+  },
+  "sha256": {
+    "SRR39865434_1.fastq": "9aeb37c4b8ea2d35106a0d9f8f2ca525d0b6d3dfa0b42989aa11d8716b4409af",
+    "SRR39865434_2.fastq": "45641cb1596879c83dceb88afb66391b780f9c09701603f7a1688b600d7e9ffc",
+    "SRR33540975_1.fastq": "65fe2d00baa21406862bbc3d6baf03a64501c03bc2962d646f1c89ab4936efe3",
+    "SRR33540975_2.fastq": "5b4961fc74ac4e8fa2ffa02c9bc647a1bad50c959290c47d51ef6a781cf5fe68",
+    "SRR32314267_1.fastq": "ecc6a9d29c2e0f668346f1cf8041f1f3ba9de5c928423858f43d8ff4430e6db1",
+    "SRR32314267_2.fastq": "0dce0580a8ff192d4a56297d02c232a478c96aea355ba4b655bef802893237df",
+    "SRR33285751_1.fastq": "a6a38ebbf621dd0eb3cf27f15fd3fcedf638ef7cf59f9cab2031f69b09bccfa4",
+    "SRR33285751_2.fastq": "372cc1f139056bbe376ebc78fb087726ca448cb313dfee587ba740c0fe3ff4db"
+  }
+}

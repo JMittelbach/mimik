@@ -1,4 +1,4 @@
-"""Score Mimik with two seeds beside competitors. Every use of HG002 is logged in hg002.tsv.
+"""Score Mimik with two seeds beside competitors. Every use of HG002 is logged in hg002.tsv, of runs from other labs in lab.tsv.
 
 Panels that end in -train hold HG005 or HG003 runs and serve model development.
 
@@ -15,7 +15,6 @@ import pysam
 
 from score import PANELS, candidate, show, table
 
-LOG = Path(__file__).with_name("hg002.tsv")
 SEEDS = ("11", "23")
 MORE = ("31", "41")  # few very poor reads hold many errors, so development uses more seeds
 
@@ -46,8 +45,10 @@ def main(panel, model, note=""):
         return
     score = {n: f"{sum(bool(r['tools'][n]['close']) for r in rows)}/{sum(r['tools'][n]['close'] is not None for r in rows)}" for n in groups}
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
-    fresh = not LOG.exists()
-    with LOG.open("a") as out:
+    # Panels that end in -lab hold runs from other labs and other species.
+    log = Path(__file__).with_name("lab.tsv" if panel.endswith("-lab") else "hg002.tsv")
+    fresh = not log.exists()
+    with log.open("a") as out:
         if fresh:
             print("time\tcommit\tpanel\tseeds\tendpoints within real variation\tnote", file=out)
         print(time.strftime("%Y-%m-%d %H:%M"), commit, panel, ",".join(SEEDS), " ".join(f"{k} {v}" for k, v in score.items()), note, sep="\t", file=out)

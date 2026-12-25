@@ -15,7 +15,7 @@ import pysam
 
 from acquire import DATA, REGISTRY, digest
 from development import evaluate
-from regions import PRESETS, ROOT as TRAINED, truth
+from regions import preset_of, ROOT as TRAINED, truth
 from run import measure
 from score import PANELS, publish
 
@@ -73,7 +73,7 @@ def learn(folder, profile, env, cycles):
     for name in ("ref.fa", "train_1.fq", "train_2.fq"):
         if (source / name).exists() and not (folder / name).exists():
             (folder / name).symlink_to((source / name).resolve())
-    if PRESETS.get(profile.split("-")[0]) == "sr":
+    if preset_of(profile) == "sr":
         from illumina import ISS, inserts
         full_pairs(source, folder / "fq", cycles)
         if not (folder / "train.bam.bai").exists():
@@ -89,7 +89,7 @@ def learn(folder, profile, env, cycles):
     else:
         inserts = None
         if not (folder / "train.sam").exists():
-            preset = PRESETS.get(profile.split("-")[0], "map-hifi")
+            preset = preset_of(profile)
             measure(folder, ["minimap2", "-t", "2", "-ax", preset, "ref.fa", "train_1.fq"], "train.sam", "align")
         kind = "nanopore" if profile.startswith("ont") else "hifi"
         jobs = [("model", "cycsim", [str(env / "competitors/bin/cycsim"), "train", "-r", kind, "-k", "7", "-t", "1",
@@ -140,8 +140,10 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
     mean, sd = map(str, insert)
     if tool == "art":
         profiles = sorted(p.name for p in (folder.parent / "training").glob("art*R[12].txt"))
+        # ART counts reads per sequence, so unequal chromosomes need a depth instead.
+        amount = ["-c", str(pairs // len(contigs))] if len(set(contigs)) == 1 else ["-f", f"{2 * pairs * cycles / sum(contigs):.4f}"]
         measure(folder, ["art_illumina", "-1", f"../training/{profiles[0]}", "-2", f"../training/{profiles[1]}", "-i",
-                         "../ref.fa", "-p", "-l", str(cycles), "-c", str(pairs // contigs), "-m", mean, "-s", sd, "-rs", seed,
+                         "../ref.fa", "-p", "-l", str(cycles), *amount, "-m", mean, "-s", sd, "-rs", seed,
                          "-na", "-o", "r"], "sim.txt", "generate")
         return ["r1.fq", "r2.fq"]
     measure(folder, [str(env / "competitors/bin/iss"), "generate", "--model", "../training/iss.npz", "--genomes",
@@ -160,7 +162,7 @@ def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
             folder.mkdir(exist_ok=True)
             try:
                 if not (folder / "metrics.json").exists():
-                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, len(ref)), preset, ref, (), mask)
+                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, [len(s) for s in ref.values()]), preset, ref, (), mask)
                 names.append(name)
             except CalledProcessError as error:
                 print(name, "failed", error.returncode, flush=True)
@@ -190,8 +192,8 @@ def build(profile):
     windows = [dict(i, dna=json.loads((DATA / i["file"]).read_text())["dna"]) for i in registry if i["file"].startswith("test-chr")]
     items = [i for i in registry if i.get("profile") == profile]
     env = Path(os.environ["CONDA_PREFIX"]).parent
-    illumina = PRESETS.get(profile.split("-")[0]) == "sr"
-    preset = PRESETS.get(profile.split("-")[0], "map-hifi")
+    illumina = preset_of(profile) == "sr"
+    preset = preset_of(profile)
     root = PANELS / f"{profile}-38"
     root.mkdir(parents=True, exist_ok=True)
     (root / "ref.fa").write_text("".join(f">{w['chrom']}\n{w['dna']}\n" for w in windows))

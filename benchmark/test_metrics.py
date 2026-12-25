@@ -477,3 +477,37 @@ class LimitTest(unittest.TestCase):
     def test_reads_memory_pressure(self):
         from limit import stalled
         self.assertEqual(stalled("some avg10=77.50 avg60=1.00 avg300=0.10 total=9\nfull avg10=60.00 avg60=0 avg300=0 total=1\n"), 77.5)
+
+
+class HaploidTest(unittest.TestCase):
+    def test_platform_presets(self):
+        from regions import preset_of
+        for profile, preset in {"novaseq-6000": "sr", "novaseq-x": "sr", "nextseq-2000": "sr", "miseq": "sr", "hiseq-2500": "sr",
+                                "ont-r10-hac": "map-ont", "revio-hifi": "map-hifi"}.items():
+            self.assertEqual(preset_of(profile), preset)
+
+    def test_strain_differences_need_both_strands(self):
+        """A variant shows on both strands. An error that recurs on one strand stays in the data."""
+        import pysam
+        from haploid import FLANK, agrees, tally
+        seq = "ACGTTGCAAC" * 10
+
+        def read(start, bases, reverse, cigar=None):
+            r = pysam.AlignedSegment()
+            r.query_sequence, r.reference_start, r.mapping_quality = bases, start, 60
+            r.flag, r.cigartuples = 16 * reverse, cigar or [(0, len(bases))]
+            return r
+
+        change = lambda p: seq[:p] + ("A" if seq[p] != "A" else "C") + seq[p + 1:]
+        plain = [read(0, seq, k % 2) for k in range(12)]
+        one = [read(0, change(30), 0) for _ in range(6)]
+        two = [read(0, change(60), k % 2) for k in range(6)]
+        gone = [read(0, seq[:80] + seq[81:], k % 2, [(0, 80), (2, 1), (0, 19)]) for k in range(6)]
+        more = [read(0, seq[:10] + "A" + seq[10:], k % 2, [(0, 10), (1, 1), (0, 90)]) for k in range(12)]
+        bad = lambda reads: {i for i, x in enumerate(agrees(tally(reads, len(seq)), seq)) if not x}
+        around = lambda p: set(range(p - FLANK, p + FLANK + 1))
+        self.assertEqual(bad(plain + one), set())
+        self.assertEqual(bad(plain[:6] + two), around(60))
+        self.assertEqual(bad(plain[:6] + gone), around(80))
+        self.assertEqual(bad(plain[:6] + more), around(9))
+        self.assertEqual(len(bad(plain[:8])), len(seq))

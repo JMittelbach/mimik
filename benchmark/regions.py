@@ -13,8 +13,14 @@ from run import measure
 from score import PANELS, publish
 
 ROOT = PANELS.parent / "train"
-PRESETS = {"hiseq": "sr", "nova": "sr", "next": "sr", "miseq": "sr", "ont": "map-ont"}
 FLANK = 50000
+
+
+def preset_of(profile):
+    """minimap2 preset of a platform. Everything that is neither Illumina nor nanopore is PacBio."""
+    if profile.startswith(("hiseq", "novaseq", "nextseq", "miseq")):
+        return "sr"
+    return "map-ont" if profile.startswith("ont") else "map-hifi"
 
 
 def truth(sample, windows):
@@ -43,7 +49,7 @@ def run_of(read, profile, item):
 def molecules(path, item, profile):
     """Complete reads by run and window, whole pairs only for Illumina."""
     out, open_mates = defaultdict(list), {}
-    paired = PRESETS.get(profile.split("-")[0]) == "sr"
+    paired = preset_of(profile) == "sr"
     with pysam.AlignmentFile(str(path)) as bam:
         for r in bam:
             if r.is_secondary or r.is_supplementary or r.query_qualities is None or r.is_duplicate:
@@ -89,7 +95,7 @@ def build(profile, limit=6000):
             split = "valid" if run in item["validation"] else "train"
             chosen[split] += reads
             table.setdefault(split, {}).setdefault(run, {})[chrom] = len(reads)
-    preset = PRESETS.get(profile.split("-")[0], "map-hifi")
+    preset = preset_of(profile)
     platform = {"sr": "ILLUMINA", "map-ont": "ONT"}.get(preset, "PACBIO")
     for split, reads in chosen.items():
         random.Random(43).shuffle(reads)
@@ -110,7 +116,7 @@ def panel(profile, pairs=20000, bases=20_000_000):
     from development import evaluate
     source, root = ROOT / profile, PANELS / f"{profile}-train"
     root.mkdir(parents=True, exist_ok=True)
-    preset = PRESETS.get(profile.split("-")[0], "map-hifi")
+    preset = preset_of(profile)
     (root / "ref.fa").write_bytes((source / "ref.fa").read_bytes())
     (root / "mask.bin").write_bytes((source / "truth.bin").read_bytes())
     with pysam.FastxFile(str(root / "ref.fa")) as f:
