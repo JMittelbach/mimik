@@ -1,0 +1,51 @@
+"""Score Mimik on HG002 with two seeds beside competitors. Every use is logged in hg002.tsv.
+
+python benchmark/hg002.py PANEL MODEL [NOTE]
+"""
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pysam
+
+from score import PANELS, candidate, show, table
+
+LOG = Path(__file__).with_name("hg002.tsv")
+SEEDS = ("11", "23")
+
+
+def main(panel, model, note=""):
+    root = PANELS / panel
+    info = dict(json.loads((root / "panel.json").read_text()), profile=panel)
+    load = lambda name: json.loads((root / name / "metrics.json").read_text())
+    with pysam.FastxFile(str(root / "ref.fa")) as f:
+        size = sum(len(r.sequence) for r in f)
+    illumina = info["preset"] == "sr"
+    bases = 2 * info["pairs"] * info["cycles"] if illumina else info.get("target", {}).get("bases") or load(info["real"][0])["bases"]
+    exe, files = Path("target/release/mimik").resolve(), ["m_R1.fastq.gz", "m_R2.fastq.gz"] if illumina else ["m.fastq.gz"]
+    for seed in SEEDS:
+        candidate(root, info, f"mimik-{seed}", files, [
+            str(exe), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{bases / size:.6f}",
+            "--seed", seed, "--threads", "2", "--output", "m"])
+    groups = {}
+    for name in info["baselines"]:
+        groups.setdefault(name.rsplit("-", 1)[0], []).append(load(name))
+    groups["mimik"] = [load(f"candidate-mimik-{s}") for s in SEEDS]
+    rows = table([load(n) for n in info["real"]], groups)
+    text = show(rows, info)
+    (root / "mimik.md").write_text(text + "\n")
+    print(text)
+    score = {n: f"{sum(bool(r['tools'][n]['close']) for r in rows)}/{sum(r['tools'][n]['close'] is not None for r in rows)}" for n in groups}
+    commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
+    fresh = not LOG.exists()
+    with LOG.open("a") as out:
+        if fresh:
+            print("time\tcommit\tpanel\tseeds\tendpoints within real variation\tnote", file=out)
+        print(time.strftime("%Y-%m-%d %H:%M"), commit, panel, ",".join(SEEDS), " ".join(f"{k} {v}" for k, v in score.items()), note, sep="\t", file=out)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
