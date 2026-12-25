@@ -4,7 +4,7 @@
 
 use crate::bam::{mean, normalise, scan, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
-use crate::fasta::{code, complement, Contig};
+use crate::fasta::{code, complement, masks_variants, Contig};
 use crate::net::{draw, Data, Mark, Net, Seen, State, Tick, EXTRA, PARTS, ROWS, SKIP};
 use crate::rng::{Alias, Rng};
 use crate::Result;
@@ -20,6 +20,8 @@ const STRETCH: usize = 500;
 /// Stretches fall into equally large levels of mean quality, whole reads into equally large groups.
 const LEVELS: usize = 32;
 const READS: usize = 8;
+/// Equally large groups of read lengths. Longer HiFi molecules get fewer passes, short nanopore reads are worse.
+const SPANS: usize = 8;
 /// Longest run with a table row of its own.
 const RUN: usize = 24;
 const SIZES: usize = 10;
@@ -70,6 +72,9 @@ pub struct Long {
     pub ragged: Vec<f32>,
     pub ragged_size: Vec<f32>,
     pub ragged_quality: Vec<f32>,
+    /// Edges of the length groups and the weight of each read group within them, [length group][read group].
+    pub spans: Vec<usize>,
+    pub groups: Vec<f32>,
     /// Quality level of the next stretch, [read group][level before, last for the first stretch][level].
     pub drift: Vec<f32>,
     pub alphabet: Vec<u8>,
@@ -82,12 +87,13 @@ impl Long {
         let sizes = [
             (self.lengths.len(), LENGTHS), (self.size.len(), 2 * RUNS * SIZES), (self.foreign.len(), SIZES), (self.ragged.len(), 2),
             (self.ragged_size.len(), 2 * RAGGED), (self.ragged_quality.len(), (k + 1) * k), (self.drift.len(), READS * (LEVELS + 1) * LEVELS),
+            (self.spans.len(), SPANS - 1), (self.groups.len(), SPANS * READS),
             (self.net.entries, QUALITY + k + 1), (self.net.extras, TAGS + k + 1), (self.net.values, k),
         ];
         if k == 0 || sizes.iter().any(|(a, b)| a != b) || self.shortest == 0 || self.longest < self.shortest || !self.net.check() {
             return Err("tables are incomplete");
         }
-        let all = [&self.lengths, &self.size, &self.foreign, &self.ragged, &self.ragged_size, &self.ragged_quality, &self.drift];
+        let all = [&self.lengths, &self.size, &self.foreign, &self.ragged, &self.ragged_size, &self.ragged_quality, &self.drift, &self.groups];
         if self.cap.iter().any(|&c| c == 0 || c > RUN) || all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
             return Err("tables contain invalid values");
         }
@@ -393,7 +399,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         for i in 1..d.len() { d[i] += d[i - 1] }
     }
     let at = |c: usize, p: usize, i: usize| [depth[c][i][p] as u32, depth[c][i + 1][p] as u32];
-    let variants: HashSet<(usize, usize)> = found.iter()
+    let masked = masks_variants(reference);
+    let variants: HashSet<(usize, usize)> = found.iter().filter(|_| !masked)
         .filter(|(&(c, p), (len, list))| variant(*len, at(c, p, 0), at(c, p, 2), list)).map(|(&k, _)| k).collect();
     drop(found);
 
@@ -401,6 +408,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let k = alphabet.len();
     let (groups, cuts) = (quantiles(&means, READS), quantiles(&local, LEVELS));
     let mut drift = vec![0f32; READS * (LEVELS + 1) * LEVELS];
+    lengths.sort_unstable();
+    let spans: Vec<usize> = (1..SPANS).map(|i| lengths[i * lengths.len() / SPANS] as usize).collect();
+    let mut quality = vec![1f32; SPANS * READS];
     let keep = SAMPLE * 1.35 / aligned;
     let mut rng = Rng::new(1, 0);
     let mut data = Data::default();
@@ -439,6 +449,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         if good + bad > 0.0 { identity += good / (good + bad) }
         let levels: Vec<usize> = means_of(r, &steps, &bases).iter().map(|&x| part(&cuts, x)).collect();
         let (group, mut before) = (part(&groups, mean(&r.qual)), LEVELS);
+        quality[spans.partition_point(|&x| x <= r.seq.len()) * READS + group] += 1.0;
         for &level in &levels {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
             before = level;
@@ -504,7 +515,6 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     ragged_quality.chunks_mut(k).for_each(normalise);
     for row in ragged_size.chunks_mut(RAGGED) { row[0] += 1.0; normalise(row) }
     // The outermost 0.1% are dropped. They would stretch the range for a handful of reads.
-    lengths.sort_unstable();
     let edge = lengths.len() / 1000;
     let kept = &lengths[edge..lengths.len() - edge];
     let (shortest, longest) = (kept[0].max(1) as usize, kept[kept.len() - 1] as usize + 1);
@@ -517,6 +527,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut model = Long {
         reads, mean_identity: identity / reads.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, alphabet, net,
+        spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
     let real = data.seen(k);
     for _ in 0..CORRECTIONS {
@@ -552,6 +563,7 @@ struct Tables {
     ragged_size: Alias,
     ragged_quality: Alias,
     drift: Alias,
+    groups: Alias,
 }
 
 impl Tables {
@@ -562,6 +574,7 @@ impl Tables {
             ragged_size: Alias::new(&m.ragged_size, RAGGED),
             ragged_quality: Alias::new(&m.ragged_quality, m.alphabet.len()),
             drift: Alias::new(&m.drift, LEVELS),
+            groups: Alias::new(&m.groups, READS),
         }
     }
 }
@@ -627,7 +640,8 @@ fn sequence(m: &Long, t: &Tables, template: &[u8], seq: &mut Vec<u8>, qual: &mut
     seq.clear();
     qual.clear();
     let values = m.alphabet.len();
-    let (group, mut level) = (rng.below(READS), LEVELS);
+    let span = m.spans.partition_point(|&x| x <= template.len());
+    let (group, mut level) = (t.groups.sample(span, rng), LEVELS);
     let levels: Vec<usize> = (0..stretches(template.len())).map(|_| {
         level = t.drift.sample(group * (LEVELS + 1) + level, rng);
         level

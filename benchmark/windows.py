@@ -65,9 +65,12 @@ def learn(folder, profile, env):
                 (folder / f"fq/train_{i}.fq").symlink_to((source / f"train_{i}.fq").resolve())
         if not (folder / "train.bam.bai").exists():
             measure(folder, "minimap2 -t 2 --MD -ax sr ref.fa train_1.fq train_2.fq".split(), "train.sam", "align")
-            measure(folder, "samtools sort -m 512M -o train.bam train.sam".split(), "sort.txt", "sort")
+            # Hard-clipped supplementary records would shorten every InSilicoSeq read.
+            measure(folder, "samtools view -b -F 2304 -o primary.bam train.sam".split(), "view.txt", "primary")
+            measure(folder, "samtools sort -m 512M -o train.bam primary.bam".split(), "sort.txt", "sort")
             measure(folder, "samtools index train.bam".split(), "index.txt", "index")
             (folder / "train.sam").unlink()
+            (folder / "primary.bam").unlink()
         jobs = [("artR2.txt", "art", "art_profiler_illumina art fq fq 1".split()),
                 ("iss.npz", "iss", [str(env / "competitors/bin/python"), "-c", ISS])]
     else:

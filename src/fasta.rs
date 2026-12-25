@@ -58,6 +58,22 @@ pub fn complement(b: u8) -> u8 {
     match b { b'A' => b'T', b'C' => b'G', b'G' => b'C', b'T' => b'A', _ => b'N' }
 }
 
+/// Whether known variants are masked, as short stretches of N at least every 50,000 bases. Whatever else differs from
+/// such a reference is an error, even when it recurs in many reads.
+pub fn masks_variants(reference: &[Contig]) -> bool {
+    let (mut short, mut known) = (0, 0);
+    for c in reference {
+        let mut n = 0;
+        for &b in &c.seq {
+            if b == b'N' { n += 1; continue }
+            short += (1..=50).contains(&n) as usize;
+            n = 0;
+            known += 1;
+        }
+    }
+    short >= 100 && short * 50_000 >= known
+}
+
 /// Length of the homopolymer containing each base.
 pub fn runs(seq: &[u8], out: &mut Vec<u8>) {
     out.clear();
@@ -76,4 +92,21 @@ pub fn gc_percent(seq: &[u8]) -> Option<usize> {
         n += (b != b'N') as usize;
     }
     (n * 2 > seq.len()).then(|| (gc * 100 + n / 2) / n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_variants_are_recognised() {
+        let genome = |gap: usize, every: usize| {
+            let seq = (0..200).flat_map(|_| [vec![b'A'; every], vec![b'N'; gap]].concat()).collect();
+            vec![Contig { name: "x".into(), seq }]
+        };
+        assert!(masks_variants(&genome(11, 1000)));
+        assert!(!masks_variants(&genome(1000, 1000))); // gaps in the assembly
+        assert!(!masks_variants(&genome(11, 60_000)));
+        assert!(!masks_variants(&genome(0, 1000)));
+    }
 }

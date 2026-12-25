@@ -1,6 +1,6 @@
 use super::{clean, entries, extend, extra, rows, share, span, Call, Illumina, CLEAN, EXTRAS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{mean, normalise, scan, Read, MAX_INSERT};
-use crate::fasta::{code, complement, gc_percent, runs, Contig};
+use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::net::{Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
 use crate::Result;
@@ -108,10 +108,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         cuts[r.mate].iter().filter(|&&c| v > c).count()
     };
 
+    let masked = masks_variants(reference);
     let excluded = |c: usize, p: usize| {
         let at = |p: usize| {
             let (d, a) = (depth[c][p], alt[c][p]);
-            d[0] + d[1] < MIN_DEPTH || variant(d, a)
+            d[0] + d[1] < MIN_DEPTH || (!masked && variant(d, a))
         };
         at(p) || (p > 0 && at(p - 1)) || at((p + 1).min(depth[c].len() - 2))
     };
