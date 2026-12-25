@@ -10,7 +10,7 @@ import pysam
 from acquire import DATA, REGISTRY, digest
 from metrics import mask_region
 from run import measure
-from score import PANELS
+from score import PANELS, publish
 
 ROOT = PANELS.parent / "train"
 PRESETS = {"hiseq": "sr", "nova": "sr", "next": "sr", "miseq": "sr", "ont": "map-ont"}
@@ -105,6 +105,51 @@ def build(profile, limit=6000):
     print(profile, {k: {r: sum(v.values()) for r, v in t.items()} for k, t in table.items()}, flush=True)
 
 
+def panel(profile, pairs=20000, bases=20_000_000):
+    """The scorecard on training windows, with every run as one real dataset. No HG002 involved."""
+    from development import evaluate
+    source, root = ROOT / profile, PANELS / f"{profile}-train"
+    root.mkdir(parents=True, exist_ok=True)
+    preset = PRESETS.get(profile.split("-")[0], "map-hifi")
+    (root / "ref.fa").write_bytes((source / "ref.fa").read_bytes())
+    (root / "mask.bin").write_bytes((source / "truth.bin").read_bytes())
+    with pysam.FastxFile(str(root / "ref.fa")) as f:
+        ref = {r.name: r.sequence for r in f}
+    if preset == "sr":
+        measure(root, ["bwa", "index", "ref.fa"], "bwa.txt", "index")
+    data, mask = (root / "mask.bin").read_bytes(), {}
+    for name, seq in ref.items():
+        mask[name], data = data[:len(seq)], data[len(seq):]
+    names, cycles = [], 0
+    for split in ("valid", "train"):
+        files = sorted(p for p in source.glob(f"{split}_[12].fq"))
+        runs = defaultdict(list)
+        for records in zip(*(pysam.FastxFile(str(f)) for f in files)):
+            runs[label(records[0].name, profile, split)].append([f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in records])
+        for run, reads in sorted(runs.items()):
+            total = keep = 0
+            while keep < len(reads) and (keep < pairs if preset == "sr" else total < bases):
+                total += len(reads[keep][0].split("\n")[1])
+                keep += 1
+            folder = root / f"{split}-{run}"
+            folder.mkdir(exist_ok=True)
+            cycles = max(cycles, max(len(r[0].split("\n")[1]) for r in reads[:200])) if preset == "sr" else 0
+            local = [f"r{i + 1}.fq" for i in range(len(files))]
+            for name, records in zip(local, zip(*reads[:keep])):
+                (folder / name).write_text("".join(records))
+            if not (folder / "metrics.json").exists():
+                evaluate(folder, local, preset, ref, (), mask)
+            names.append(folder.name)
+    publish(root, preset, names, [], failed=[], masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles)
+
+
+def label(name, profile, split):
+    """Run of one read. ONT names do not tell, but each split holds one flow cell."""
+    if profile.startswith("ont"):
+        return split
+    return name.split("/")[0] if "hifi" in profile else name.split(":")[2] if profile.startswith("hiseq") else split
+
+
 if __name__ == "__main__":
     for name in sys.argv[1:]:
-        build(name)
+        panel(name.removeprefix("panel=")) if name.startswith("panel=") else build(name)

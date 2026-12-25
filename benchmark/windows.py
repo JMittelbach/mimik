@@ -108,7 +108,7 @@ def moments(profile):
     return stats(lengths), stats(identity), max(identity)
 
 
-def simulate(folder, profile, tool, seed, bases, cycles, insert, env):
+def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, contigs):
     if tool == "cycsim":
         measure(folder, [str(env / "competitors/bin/cycsim"), "sim", "-t", "1", "-s", seed, "-D", str(bases), "-o",
                          "truth.bam", "../training/model", "../ref.fa"], "sim.txt", "generate")
@@ -125,13 +125,48 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env):
     if tool == "art":
         profiles = sorted(p.name for p in (folder.parent / "training").glob("art*R[12].txt"))
         measure(folder, ["art_illumina", "-1", f"../training/{profiles[0]}", "-2", f"../training/{profiles[1]}", "-i",
-                         "../ref.fa", "-p", "-l", str(cycles), "-c", str(PAIRS // 3), "-m", mean, "-s", sd, "-rs", seed,
+                         "../ref.fa", "-p", "-l", str(cycles), "-c", str(pairs // contigs), "-m", mean, "-s", sd, "-rs", seed,
                          "-na", "-o", "r"], "sim.txt", "generate")
         return ["r1.fq", "r2.fq"]
     measure(folder, [str(env / "competitors/bin/iss"), "generate", "--model", "../training/iss.npz", "--genomes",
-                     "../ref.fa", "--seed", seed, "--cpus", "1", "--n_reads", str(2 * PAIRS), "--fragment-length", mean,
+                     "../ref.fa", "--seed", seed, "--cpus", "1", "--n_reads", str(2 * pairs), "--fragment-length", mean,
                      "--fragment-length-sd", sd, "--output", "r"], "sim.txt", "generate")
     return ["r_R1.fastq", "r_R2.fastq"]
+
+
+def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
+    insert = learn(root / "training", profile, env)
+    names, failed = [], []
+    for tool in ("art", "iss") if preset == "sr" else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):
+        for seed in ("11", "23"):
+            name = f"{tool}-{seed}"
+            folder = root / name
+            folder.mkdir(exist_ok=True)
+            try:
+                if not (folder / "metrics.json").exists():
+                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, len(ref)), preset, ref, (), mask)
+                names.append(name)
+            except CalledProcessError as error:
+                print(name, "failed", error.returncode, flush=True)
+                failed.append(name)
+    return names, failed, insert
+
+
+def again(profile):
+    """The GRCh37 panel of HG002 with competitors that learn from Mimik's present training reads."""
+    from development import hg_mask
+    old, root = PANELS / profile, PANELS / f"{profile}-38"
+    root.mkdir(parents=True, exist_ok=True)
+    info = json.loads((old / "panel.json").read_text())
+    for source in [*old.glob("ref.fa*"), *(old / run for run in info["real"])]:
+        if not (root / source.name).exists():
+            (root / source.name).symlink_to(source)
+    with pysam.FastxFile(str(root / "ref.fa")) as f:
+        ref = {r.name: r.sequence for r in f}
+    bases = 2 * info["pairs"] * info["cycles"]
+    names, failed, insert = compete(root, profile, info["preset"], ref, hg_mask(ref), bases, info["cycles"], info["pairs"],
+                                    Path(os.environ["CONDA_PREFIX"]).parent)
+    publish(root, info["preset"], info["real"], names, failed=failed, masked=True, pairs=info["pairs"], cycles=info["cycles"], insert=insert)
 
 
 def build(profile):
@@ -174,24 +209,11 @@ def build(profile):
         for name, records in zip(files, zip(*reads)):
             (folder / name).write_text("".join(records))
         evaluate(folder, files, preset, ref, (), mask)
-    insert = learn(root / "training", profile, env)
-    names, failed = [], []
-    for tool in ("art", "iss") if illumina else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):
-        for seed in ("11", "23"):
-            name = f"{tool}-{seed}"
-            folder = root / name
-            folder.mkdir(exist_ok=True)
-            try:
-                if not (folder / "metrics.json").exists():
-                    evaluate(folder, simulate(folder, profile, tool, seed, yield_, cycles, insert, env), preset, ref, (), mask)
-                names.append(name)
-            except CalledProcessError as error:
-                print(name, "failed", error.returncode, flush=True)
-                failed.append(name)
+    names, failed, insert = compete(root, profile, preset, ref, mask, yield_, cycles, PAIRS, env)
     publish(root, preset, sorted(runs), names, failed=failed, masked=True, target=dict(bases=yield_), pairs=PAIRS,
             cycles=cycles, insert=insert)
 
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:
-        build(name)
+        again(name) if name.startswith("hiseq") else build(name)

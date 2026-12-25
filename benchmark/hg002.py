@@ -1,4 +1,6 @@
-"""Score Mimik on HG002 with two seeds beside competitors. Every use is logged in hg002.tsv.
+"""Score Mimik with two seeds beside competitors. Every use of HG002 is logged in hg002.tsv.
+
+Panels that end in -train hold HG005 or HG003 runs and serve model development.
 
 python benchmark/hg002.py PANEL MODEL [NOTE]
 """
@@ -29,7 +31,7 @@ def main(panel, model, note=""):
     for seed in SEEDS:
         candidate(root, info, f"mimik-{seed}", files, [
             str(exe), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{bases / size:.6f}",
-            "--seed", seed, "--threads", "2", "--output", "m"])
+            "--seed", seed, "--threads", "2", "--output", "m", *(["--read-length", str(info["cycles"])] if illumina else [])])
     groups = {}
     for name in info["baselines"]:
         groups.setdefault(name.rsplit("-", 1)[0], []).append(load(name))
@@ -38,6 +40,8 @@ def main(panel, model, note=""):
     text = show(rows, info)
     (root / "mimik.md").write_text(text + "\n")
     print(text)
+    if panel.endswith("-train"):
+        return
     score = {n: f"{sum(bool(r['tools'][n]['close']) for r in rows)}/{sum(r['tools'][n]['close'] is not None for r in rows)}" for n in groups}
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     fresh = not LOG.exists()
