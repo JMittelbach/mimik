@@ -352,6 +352,23 @@ Rule, written before any result. At most four ideas are tried, on ONT SUP first.
 
 Rule for the released models, written before any of them was trained again. All five long-read models learn from the same reads as before. A new model replaces the old one if, on real reads of runs or cells that it did not learn from, the whole-read classifier (mean of two writing seeds) does not rise, windows do not rise by more than 0.01, and the scorecard on its development panel does not lose more than one measure. Otherwise the old model stays for that platform. HG002 and HG004 are not used.
 
+**Result: only ONT SUP takes the new model.** Every model was trained once with either method. Classifier on whole cells or runs that neither model learned from, means of two writing seeds, and measures within real variation of 25:
+
+| Platform | Whole reads, old | New | Windows, old | New | Scorecard, old | New | Decision |
+|---|---:|---:|---:|---:|---:|---:|---|
+| ONT SUP | 0.861 | **0.842** | 0.656 | 0.654 | 21 | 22 | **new** |
+| ONT HAC | 0.893 | 0.910 | 0.655 | 0.674 | 20 | 20 | old stays |
+| Revio | 0.852 | 0.874 | 0.625 | 0.649 | 23 | 22 | old stays |
+| Sequel II 11 kb | 0.866 | 0.875 | 0.617 | 0.641 | 22 | 23 | old stays |
+| Sequel II 15 to 20 kb | 0.920 | 0.896 | 0.706 | 0.687 | 23 | 20 | old stays |
+
+- **Mean over the five:** 0.878 with either method. The gain seen on ONT SUP does not carry over.
+- **Sequel II 15 to 20 kb** was harder to recognise but wrote 3,180 inserted bases per Mb where real reads have 1,731 and the old model 1,990. Substitutions and clipping left the real range too.
+- **Training on own reads:** `mimik train` uses quality courses for nanopore and the former method for PacBio. ONT HAC is trained with courses as well, because a BAM does not reliably tell SUP from HAC. Whether they help or harm there is open.
+- **Limits.** Retraining alone moves these scores by about 0.03, more than any difference in the table. ONT SUP has the best support, with three more cells trained and judged one by one.
+- **Checks.** The final code trains the same tables and writes the same reads as the experiment. All ten released models of format 20 write the same reads as before. Writing takes the same time (8.7 s CPU for 1x of *E. coli*).
+- **HG002 and HG004 were not scored.** The scores of ONT SUP on them, below, belong to the model before this one.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
@@ -492,7 +509,7 @@ Measured on the same laptop, old and new build in turns. Medians of three to six
 
 One small recurrent network serves every platform. It walks along the read, remembers what happened, and draws each error and each quality value from what it has seen.
 
-- **Long reads** (`src/long.rs`). One step per homopolymer run, memory of 64 numbers. It sees six bases on either side, the run length, the last error and the last quality. A slower layer gives every 500 bases a quality level. Reads that fold back along the opposite strand, and ragged ends, are learned as rates and sizes. HiFi and nanopore share all code. Fold-backs come out as zero for HiFi.
+- **Long reads** (`src/long.rs`). One step per homopolymer run, memory of 64 numbers. It sees six bases on either side, the run length, the last error and the last quality. A slower layer gives every 500 bases a quality level. ONT SUP models take the levels of 150-base stretches from the courses of real reads instead. Reads that fold back along the opposite strand, and ragged ends, are learned as rates and sizes. HiFi and nanopore share all code. Fold-backs come out as zero for HiFi.
 - **Illumina** (`src/illumina/`). One step per cycle, memory of 32 numbers. Both mates get a quality level that depends on fragment length, and an error class that depends on the level. Indels use tables by homopolymer length.
 - **Calibration**. After training, the model writes reads, aligns them and compares its error and quality counts with the real ones. It then shifts its odds until they agree.
 

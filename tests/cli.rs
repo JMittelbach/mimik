@@ -312,6 +312,12 @@ fn reads_that_show_nothing_change_nothing() {
     assert!((m.mean_identity - 0.9925).abs() < 0.002, "{}", m.mean_identity);
     // It keeps the quality courses of real reads. Models of format 20 had none, longer stretches, and still work.
     assert!(m.stretch < 500 && m.courses.iter().any(|x| !x.is_empty()));
+    // PacBio models do not, as it made them worse.
+    bam(&d.at("p.bam"), "coordinate", "PACBIO", &[("c", g.len())], &reads);
+    let o = mimik(&d, "train --reference g.fa --bam p.bam --output p.mimik --threads 2");
+    assert!(o.status.success(), "{}", said(&o));
+    let Profile::Pacbio(p) = Model::load(&d.at("p.mimik")).unwrap().profile else { panic!("wrong platform") };
+    assert!(p.stretch == 500 && p.courses.is_empty());
     let mut text = String::new();
     flate2::read::GzDecoder::new(fs::File::open(d.at("x.mimik")).unwrap()).read_to_string(&mut text).unwrap();
     let with = |change: &dyn Fn(&mut serde_json::Value)| {

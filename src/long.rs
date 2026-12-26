@@ -24,9 +24,11 @@ use std::ops::Range;
 use std::path::Path;
 
 /// Stretches of this many reference bases have a quality level of their own, because quality drifts along a read.
-const STRETCH: usize = 150;
+/// Short stretches follow the courses of real reads. Long ones are drawn one after another.
+const SHORT: usize = 150;
+const WIDE: usize = 500;
 /// Models of format 20 do not say how long their stretches are.
-fn first_stretch() -> usize { 500 }
+fn first_stretch() -> usize { WIDE }
 /// Most courses of real reads that a read group keeps.
 const COURSES: usize = 300;
 /// Stretches fall into levels of mean quality, whole reads into groups, see `split`.
@@ -364,17 +366,17 @@ fn tag_role(tag: usize) -> usize {
 }
 
 /// Stretch of a step in reading direction.
-fn place(steps: &[Step], j: usize, reverse: bool) -> usize {
+fn place(steps: &[Step], j: usize, reverse: bool, size: usize) -> usize {
     let (a, b) = (steps[0].start, steps[steps.len() - 1].start + steps[steps.len() - 1].len);
-    stretch(if reverse { b - steps[j].start - steps[j].len } else { steps[j].start - a }, b - a, STRETCH)
+    stretch(if reverse { b - steps[j].start - steps[j].len } else { steps[j].start - a }, b - a, size)
 }
 
 /// Mean quality of every stretch in reading direction. An empty stretch repeats the one before.
-fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)]) -> Vec<f64> {
+fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)], size: usize) -> Vec<f64> {
     let last = &steps[steps.len() - 1];
-    let mut sum = vec![(0.0, 0.0); stretches(last.start + last.len - steps[0].start, STRETCH)];
+    let mut sum = vec![(0.0, 0.0); stretches(last.start + last.len - steps[0].start, size)];
     for &(q, j, _) in bases {
-        let x = &mut sum[place(steps, j, r.reverse)];
+        let x = &mut sum[place(steps, j, r.reverse, size)];
         *x = (x.0 + r.qual[q] as f64, x.1 + 1.0);
     }
     let mut before = 0.0;
@@ -389,10 +391,11 @@ fn piece(n: usize, share: f64, rng: &mut Rng) -> Range<usize> {
     start..start + size
 }
 
-/// Adds the steps `wanted` of a walked alignment to the training data, all in reading direction.
+/// Adds the steps `wanted` of a walked alignment to the training data, all in reading direction. The levels come with
+/// the length of their stretches.
 #[allow(clippy::too_many_arguments)]
 fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)], known: &[bool],
-           index: &[usize; 94], values: usize, levels: &[usize], cap: &[usize; 4], wanted: Range<usize>, out: &mut Data) {
+           index: &[usize; 94], values: usize, levels: (&[usize], usize), cap: &[usize; 4], wanted: Range<usize>, out: &mut Data) {
     out.starts.push(out.ticks.len() as u32);
     let turn = |b: u8| code(if r.reverse { complement(b) } else { b }).min(3) as u8;
     let base = |j: usize| bases[if r.reverse { bases.len() - 1 - j } else { j }];
@@ -405,7 +408,7 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
         let context = context(seq, s.start, s.len, r.reverse, cap);
         let inside = i >= wanted.start;
         if inside { out.ticks.push(Tick {
-            rows: rows(context, before, levels[place(steps, j, r.reverse)], last),
+            rows: rows(context, before, levels.0[place(steps, j, r.reverse, levels.1)], last),
             outcome: s.outcome(turn),
             known: known[j],
             at: out.marks.len() as u32,
@@ -487,7 +490,10 @@ fn allele(s: &Step) -> Option<i64> {
     }
 }
 
-pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
+/// If `guided`, quality follows the courses of real reads over short stretches. That made ONT SUP reads harder to
+/// recognise, but PacBio reads worse, see STATUS.md.
+pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> Result<Long> {
+    let stretch = if guided { SHORT } else { WIDE };
     // Pass one finds read lengths, qualities and the read quality that marks the better 60%.
     let mut means = vec![0u64; 94 * 64];
     let mut lengths: Vec<u32> = Vec::new();
@@ -542,7 +548,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
         let seq = &reference[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
         let Some(last) = steps.last() else { return Ok(()) };
-        means_of(r, &steps, &bases).iter().for_each(|x| local[(x * 64.0) as usize] += 1);
+        means_of(r, &steps, &bases, stretch).iter().for_each(|x| local[(x * 64.0) as usize] += 1);
         tiles.arrive(reference, r.contig, r.start, &mut judge)?;
         for (place, change) in [(r.start, 1), (last.start + last.len, -1)] {
             let d = &mut tiles.at(r.contig, place).depth[place % TILE];
@@ -619,16 +625,16 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
             identity += good / (good + bad);
             informative += 1;
         }
-        let levels: Vec<usize> = means_of(r, &steps, &bases).iter().map(|&x| part(&cuts, x)).collect();
+        let levels: Vec<usize> = means_of(r, &steps, &bases, stretch).iter().map(|&x| part(&cuts, x)).collect();
         let (group, mut before) = (part(&groups, mean(r.aligned())), LEVELS);
         quality[spans.partition_point(|&x| x <= r.seq.len()) * READS + group] += 1.0;
         for &level in &levels {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
             before = level;
         }
-        courses[group].push(levels.iter().map(|&x| x as u8).collect());
+        if guided { courses[group].push(levels.iter().map(|&x| x as u8).collect()) }
         let wanted = piece(steps.len(), keep, &mut rng);
-        if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, k, &levels, &[RUN; 4], wanted, &mut data) }
+        if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, k, (&levels, stretch), &[RUN; 4], wanted, &mut data) }
         let source = &seq[steps[0].start..steps[ends].start + steps[ends].len];
         let size = source.len().min(TRIAL);
         let start = rng.below(source.len() - size + 1);
@@ -699,7 +705,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
     normalise(&mut histogram);
     let mut model = Long {
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
-        stretch: STRETCH, courses: courses.into_iter().map(|x| thin(x, COURSES)).collect(),
+        stretch, courses: if guided { courses.into_iter().map(|x| thin(x, COURSES)).collect() } else { Vec::new() },
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
@@ -1284,15 +1290,15 @@ mod tests {
         assert_eq!((stretches(10, 500), stretches(740, 500), stretches(760, 500), stretch(999, 740, 500), stretch(600, 1300, 500)), (1, 1, 2, 0, 1));
         let genome: Vec<u8> = (0..1000).map(|i| b"ACGT"[i % 4]).collect();
         let mut r = read(0, &genome, vec![(Kind::Match, 1000)]);
-        r.qual = (0..1000).map(|i| if i < 3 * STRETCH { 10 } else { 30 }).collect();
+        r.qual = (0..1000).map(|i| if i < 3 * SHORT { 10 } else { 30 }).collect();
         let (mut steps, mut bases) = (Vec::new(), Vec::new());
         walk(&r, &genome, &mut steps, &mut bases);
         let mut means = [30.0; 7];
         means[..3].fill(10.0);
-        assert_eq!(means_of(&r, &steps, &bases), means);
+        assert_eq!(means_of(&r, &steps, &bases, SHORT), means);
         // The last stretch takes the 100 bases that are left over. Read backwards, they come first and shift the edge.
         r.reverse = true;
-        let back = means_of(&r, &steps, &bases);
+        let back = means_of(&r, &steps, &bases, SHORT);
         assert!(back[..3].iter().all(|&x| x == 30.0) && back[3] > 10.0 && back[3] < 30.0 && back[4..].iter().all(|&x| x == 10.0));
     }
 
@@ -1335,7 +1341,7 @@ mod tests {
             }
             walk(&r, &genome, &mut steps, &mut bases);
             let mut d = Data::default();
-            collect(&r, &genome, &steps, &bases, &vec![true; steps.len()], &index, 4, &[7], &[RUN; 4], 0..steps.len(), &mut d);
+            collect(&r, &genome, &steps, &bases, &vec![true; steps.len()], &index, 4, (&[7], WIDE), &[RUN; 4], 0..steps.len(), &mut d);
             seen.push((d.ticks.iter().map(|t| (t.rows, t.outcome, t.at)).collect::<Vec<_>>(), d.marks.iter().map(|m| (m.extra, m.value)).collect::<Vec<_>>()));
         }
         assert_eq!(seen[0], seen[1]);
@@ -1343,7 +1349,7 @@ mod tests {
         let r = read(0, b"GATTGACGGACCATG", vec![(Kind::Match, 2), (Kind::Deletion, 1), (Kind::Match, 4), (Kind::Insertion, 1), (Kind::Match, 8)]);
         walk(&r, reference, &mut steps, &mut bases);
         let mut d = Data::default();
-        collect(&r, reference, &steps, &bases, &vec![true; steps.len()], &index, 4, &[7], &[RUN; 4], 2..5, &mut d);
+        collect(&r, reference, &steps, &bases, &vec![true; steps.len()], &index, 4, (&[7], WIDE), &[RUN; 4], 2..5, &mut d);
         assert_eq!(d.ticks.iter().map(|t| (t.rows, t.outcome)).collect::<Vec<_>>(), seen[0].0[2..5].iter().map(|t| (t.0, t.1)).collect::<Vec<_>>());
         assert_eq!(d.marks.len() as u32, seen[0].0[5].2 - seen[0].0[2].2);
         assert_eq!(seen[0].0[2].1, [2, 3, 0]); // T run one shorter

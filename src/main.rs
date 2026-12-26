@@ -231,7 +231,7 @@ fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf
         let (n, x) = (m.reads, m.mean_identity);
         (Profile::Illumina(m), n, x)
     } else {
-        let m = long::train(bam, &genome, &mut report)?;
+        let m = long::train(bam, &genome, name == "nanopore", &mut report)?;
         let (n, x) = (m.reads, m.mean_identity);
         (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, n, x)
     };
