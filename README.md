@@ -18,6 +18,8 @@ target/release/mimik train --reference ref.fa --bam reads.bam --output my.mimik
 target/release/mimik dna --reference genome.fa --model my.mimik --coverage 30x --output sample
 ```
 
+To imitate one run of your own, train on its reads. On nanopore data this came closer to the run than the model of several flow cells, with about 40 Mb of reads. It needs a region covered 8x or more.
+
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
 
 ## Licence

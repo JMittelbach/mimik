@@ -9,7 +9,7 @@ In short:
 - **Better:** speed (2.0 to 2.3 times), variants missed with HiFi reads (now as with real ones), MiSeq, NovaSeq X, NextSeq 2000, Sequel II 11 kb, and ONT on held-out flow cells and on HG004.
 - **Not better:** ONT on HG002, Sequel II 15 to 20 kb on HG002, false indel calls with HiFi reads (now twice too many), and variant calling with NovaSeq reads, where Mimik and ART are both easier than real reads.
 - **More runs** helped clearly on three of five platforms and never hurt on a held-out run. They cost nothing in training time. More reads of the same run and a larger network help little.
-- **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched. Fitting the small tables of the model to about 2,000 reads of that cell helps, as a test on three unseen cells shows. The tool cannot do this yet.
+- **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched. Whoever has reads of that cell should train on them with `mimik train`. This came closer than the released model on all three unseen cells, with only 2,100 to 2,800 reads (36 to 41 Mb).
 
 This round worked on ONT accuracy, speed, variant calling and realism. Development used HG003, HG005, HG006, HG007 and the normal tissue of HG008, and bacteria and yeasts for NovaSeq X, NextSeq 2000 and MiSeq.
 
@@ -286,7 +286,7 @@ Rules, fixed before the first result:
 - **Variety.** The spread of five simulations of the average model and of the five single cells, against the spread of the eight real cells.
 - **Decision.** An arm is better only if it wins on both measures, on SUP and on HAC, by more than the difference between seeds. *Fitted* decides whether users should be able to fit a model to their own reads. *Closest* and the variety decide whether a model should hold several cells. If neither wins, the design stays as it is.
 
-**Result: one shared model that users can fit to their own reads**
+**Result: one shared model, and `mimik train` for users who have their own reads**
 
 Means over the three unseen cells. The classifier scores 0.5 when it cannot tell simulated from real windows. A gap of 1 is the usual distance between two real cells. Lower is better for both.
 
@@ -295,8 +295,9 @@ Means over the three unseen cells. The classifier scores 0.5 when it cannot tell
 | average of five cells (today) | 0.684 | 1.18 | 0.666 | 1.30 | stays the default |
 | one random cell | 0.704 | 1.27 | 0.674 | 1.41 | worse everywhere |
 | the closest of five cells | 0.675 | 1.04 | 0.673 | 1.16 | fails on HAC |
-| the cell itself, 2,100 to 2,800 reads | **0.665** | **0.87** | **0.662** | **1.05** | wins on all four |
+| the cell itself, 2,100 to 2,800 reads | 0.665 | 0.87 | 0.662 | 1.05 | wins on all four |
 | the cell itself, 300 reads | 0.671 | 1.37 | 0.669 | 1.17 | fails |
+| *nothing shared: `mimik train` on the same reads (added later)* | **0.661** | **0.85** | **0.640** | **0.97** | wins on all four, at least as good as fitting |
 | real reads of the cell | 0.504 | 0.60 | 0.498 | 0.46 | |
 
 - **Fitting to a cell works.** It closes about half of the avoidable gap on SUP and a third on HAC, mostly in qualities, error-free reads and error rates. Without the two length measures it still falls from 1.21 to 0.93 and from 1.34 to 1.12. It wins on 19 of 25 and 17 of 24 measures.
@@ -308,7 +309,22 @@ Means over the three unseen cells. The classifier scores 0.5 when it cannot tell
 
 **Is that better than training on the same reads?** The tool can already do this, and the test left it out. Rule, fixed before the result: each unseen cell also gets a model trained from nothing on the same half of its reads. Fitting is worth building only if it beats this model as defined above, on both measures, on SUP and on HAC, by more than the difference between seeds. If training from nothing is as good or better, users only need `mimik train`, and fitting could at most serve those with too few reads for it.
 
-The machine lost power after 30 of 76 sets. The tools were rebuilt, and two sets written again were identical, so all sets are comparable.
+**No. Fitting will not be built.** Training from nothing beats today's average on all four numbers, and fitting never beats that training:
+
+| Fitting against training on the same reads | Trained | Fitted | Between seeds | |
+|---|---:|---:|---:|---|
+| SUP windows | 0.661 | 0.665 | 0.001 | fitting loses |
+| SUP gap | 0.85 | 0.87 | 0.11 | tie |
+| HAC windows | 0.640 | 0.662 | 0.001 | fitting loses |
+| HAC gap | 0.97 | 1.05 | 0.06 | fitting loses |
+
+- Whole reads are also harder to recognise after training: 0.864 for 0.874 on SUP and 0.862 for 0.902 on HAC.
+- A network of one cell follows its reads better than a network shared by five. The gain is in long homopolymers, quality along the read and clustered errors.
+- **Cost.** The six trainings took 25 minutes together on four to eight threads, about 26 minutes of processor time each.
+- **What training cannot do:** it needs 8x or more on 300,000 usable positions and refuses the sets of 300 reads. Fitting failed on these as well, so it does not fill this gap. The released model is the choice there.
+- This holds for human ONT R10.4.1 reads of three cells. PacBio and Illumina were not tested.
+
+The machine lost power after 30 of the first 76 sets. The tools were rebuilt, and two sets written again were identical, so all sets are comparable. A second loss came before the first number of the added arm.
 
 ## Results, 26 December 2026
 
