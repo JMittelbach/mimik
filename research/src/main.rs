@@ -15,7 +15,7 @@ fn main() -> mimik::Result<()> {
     let mut reads_out = Vec::new();
     let (mut steps, mut bases) = (Vec::new(), Vec::new());
     let mut id = 0u32;
-    bam::scan(a[1].as_ref(), &genome, false, |r| {
+    bam::scan(a[1].as_ref(), &genome, false, |_| (), |r| {
         let seq = &genome[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
         if steps.len() < 20 || r.hard { return Ok(()) }
