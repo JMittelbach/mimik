@@ -670,6 +670,8 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
     let agreement = Agreement::real(&data);
+    // The comparison needs room of its own.
+    drop(data);
     let trials_at: Vec<u32> = trials.iter().scan(0, |at, x| { *at += x.0.len() as u32; Some(*at - x.0.len() as u32) }).collect();
     for round in 0..CORRECTIONS {
         report("Comparing with real reads", round as f64 / CORRECTIONS as f64);

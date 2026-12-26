@@ -329,6 +329,8 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
         del_size,
     };
     let real = Agreement::real(&data);
+    // The comparison needs room of its own.
+    drop(data);
     for round in 0..CORRECTIONS {
         report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
         let (written, counts) = agreement(&model, reference);

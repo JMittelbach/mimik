@@ -326,6 +326,10 @@ Means over the three unseen cells. The classifier scores 0.5 when it cannot tell
 
 The machine lost power after 30 of the first 76 sets. The tools were rebuilt, and two sets written again were identical, so all sets are comparable. A second loss came before the first number of the added arm.
 
+### What gives long reads away within a read?
+
+Rule, written before any result. At most four ideas are tried, on ONT SUP first. Each one is trained on the first half of the reads of an unseen flow cell (PAW88001, PAY12990, PBA20413) and judged on the second half, so differences between flow cells play no part. Screening uses PAY12990 alone. An idea that lowers the whole-read classifier by more than 0.03, which is what retraining alone can do, goes on to all three cells with two seeds for writing. It is adopted if the mean over the cells falls by more than 0.03 for whole reads, does not rise for windows, writing slows by less than 10%, and a final model trained as before does not lose more than one measure on the held-out panel. Otherwise nothing changes.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
