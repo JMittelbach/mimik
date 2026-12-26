@@ -1,5 +1,5 @@
 """Average of all flow cells, or tables set to one cell? onecell.py split | fit | write | tell | show. Rules in STATUS.md.
-ONECELL is a build of the tool that takes the network of BASE and learns only the tables, EXPORT the read exporter."""
+ONECELL is a build of the tool at 9ba7920 with onecell.patch, which takes the network of BASE and learns only the tables, EXPORT the read exporter."""
 import json, os, random, shutil, subprocess, sys, time; sys.path[:0] = ['benchmark', 'research']
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
