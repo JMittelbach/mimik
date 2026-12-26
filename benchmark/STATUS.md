@@ -487,6 +487,26 @@ Measured on the same laptop, old and new build in turns. Medians of three to six
 - **Training memory.** HiSeq training now peaks at 0.74 GiB instead of 1.05, with the same model. The learning data is released before the comparison step.
 - **Not done.** The number of reads that training learns from does not shrink with `--memory`. Training stops with a message instead, as a smaller sample would give another model.
 
+### Faster training, same results
+
+Every change here leaves all output byte for byte the same. The compressed reads of all ten models were compared with 1 and 5 threads, and two models were trained at full size with the old and the new program.
+
+| | Before | Now | Gain |
+|---|---:|---:|---:|
+| Train ONT HAC, 4 slow cores | 766 s | **469 s** | 1.63x |
+| Train HiSeq 2500, 4 threads on 2 fast cores | 103 s | **77 s** | 1.33x |
+| Memory for training HiSeq 2500 | 625 MiB | **513 MiB** | |
+| Write ONT SUP, processor time, one fast core, 4.6 Mb at 1x | 2.97 s | 2.70 s | 1.10x |
+| Write NovaSeq 6000 | 1.58 s | 1.43 s | 1.11x |
+| Write HiSeq 2500 | 1.82 s | 1.66 s | 1.10x |
+| Write Revio | 2.41 s | 2.32 s | 1.04x |
+
+- **Training.** Updates of the large tables are collected and made 64 at a time. The aligner that compares written with real long reads fills eight cells at once. Illumina's comparison sorts its readings only in the one round that needs them.
+- **Writing.** The memory of four reads is worked on together, and quality skips numbers that are zero.
+- **Many threads.** With eight threads, repeated runs differed by up to 60% as the laptop warmed up. The gain in writing cannot be shown there.
+- **No gain, not kept.** 32 reads side by side instead of 16, heavier compiler optimisation, fetching table rows early, adding table rows in larger blocks, larger memory pages.
+- **What is left.** The multiplications run at about 90% of what the processor can do. Much faster writing would need smaller networks or coarser numbers. Both change the reads and need a new validation.
+
 ### Every use of HG002
 
 [hg002.tsv](hg002.tsv) lists 22 scorings since the network was built, seven of them the final scores of this round and one the repeat of HiSeq 2500. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.

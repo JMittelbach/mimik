@@ -305,12 +305,14 @@ pub fn slot(fallen: bool, wrong: bool) -> usize { 2 * fallen as usize + wrong as
 pub const AGREE: usize = 16_000;
 
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
-/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`.
-pub fn agreement(m: &Illumina, reference: &[Contig]) -> (Agreement, Vec<u64>) {
+/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`. The agreement is left out unless `wanted`, as
+/// sorting all readings takes time and memory.
+pub fn agreement(m: &Illumina, reference: &[Contig], wanted: bool) -> (Option<Agreement>, Vec<u64>) {
     let (t, length) = (Tables::new(m), m.lengths[0]);
     let total: usize = reference.iter().map(|c| c.seq.len()).sum();
     let k = m.alphabet.len();
-    let drawn: Vec<(u32, u32, u8)> = (0..AGREE).into_par_iter().flat_map_iter(|i| {
+    let values: [usize; 256] = std::array::from_fn(|x| m.alphabet.iter().position(|q| *q as usize + 33 == x).unwrap_or(0));
+    let parts = (0..AGREE).into_par_iter().map(|i| {
         let (mut rng, mut mates, mut starts) = (Rng::new(3, i as u64), Vec::new(), Vec::new());
         let mut x = rng.below(total);
         let seq = &reference.iter().find(|c| { let n = c.seq.len(); if x < n { true } else { x -= n; false } }).unwrap().seq;
@@ -331,17 +333,22 @@ pub fn agreement(m: &Illumina, reference: &[Contig]) -> (Agreement, Vec<u64>) {
         // Reverse reads run towards lower places.
         let reach = length + ROOM;
         let from = i as u32 * 4 * reach as u32;
-        mates.into_iter().zip(starts).flat_map(move |(read, first)| {
-            read.drawn.unwrap().into_iter().map(move |(at, cycle, errors)| {
-                let q = m.alphabet.iter().position(|q| q + 33 == read.qual[cycle as usize]).unwrap();
+        let (mut readings, mut seen) = (Vec::new(), vec![0u64; SLOTS * k]);
+        for (read, first) in mates.iter().zip(starts) {
+            for &(at, cycle, errors) in read.drawn.as_ref().unwrap() {
+                seen[slot(cycle as usize >= read.fall, errors > 0) * k + values[read.qual[cycle as usize] as usize]] += 1;
                 let place = if plus { reach + first + at as usize } else { reach + first - at as usize };
-                (from + place as u32, (slot(cycle as usize >= read.fall, errors > 0) * k + q) as u32, errors)
-            })
-        })
-    }).collect();
-    let mut seen = vec![0; SLOTS * k];
-    drawn.iter().for_each(|x| seen[x.1 as usize] += 1);
-    (Agreement::of(drawn.into_iter().map(|x| (x.0, x.2)).collect()), seen)
+                if wanted { readings.push((from + place as u32, errors)) }
+            }
+        }
+        (readings, seen)
+    });
+    let (readings, seen) = parts.reduce(|| (Vec::new(), vec![0; SLOTS * k]), |mut a, b| {
+        a.0.extend(b.0);
+        a.1.iter_mut().zip(b.1).for_each(|(a, b)| *a += b);
+        a
+    });
+    (wanted.then(|| Agreement::of(readings)), seen)
 }
 
 #[cfg(test)]

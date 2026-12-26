@@ -2,6 +2,7 @@
 //! factor for each kind of error. Only the spread of the factors is learned. The factors follow from the bases around
 //! the place, so that both haplotypes, repeats and repeated simulations agree.
 
+use std::sync::LazyLock;
 use crate::fasta::complement;
 use crate::net::{Data, PAD, PARTS};
 use rayon::prelude::*;
@@ -39,8 +40,10 @@ pub struct Factors(Vec<[f32; LEVELS]>);
 
 impl Factors {
     pub fn new(spreads: &[f32; SPREADS]) -> Self {
+        // The same for every model, and slow to find.
+        static NORMAL: LazyLock<[f64; LEVELS]> = LazyLock::new(|| std::array::from_fn(|i| quantile((i as f64 + 0.5) / LEVELS as f64)));
         Factors(spreads.iter().map(|&s| {
-            let mut x: [f64; LEVELS] = std::array::from_fn(|i| (s as f64 * quantile((i as f64 + 0.5) / LEVELS as f64)).exp());
+            let mut x: [f64; LEVELS] = std::array::from_fn(|i| (s as f64 * NORMAL[i]).exp());
             let mean = x.iter().sum::<f64>() / LEVELS as f64;
             x.iter_mut().for_each(|x| *x /= mean);
             x.map(|x| x as f32)

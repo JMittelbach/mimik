@@ -334,9 +334,9 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
     drop(data);
     for round in 0..CORRECTIONS {
         report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
-        let (written, counts) = agreement(&model, reference);
         // More steps would chase a target that bases of low quality, which are often wrong anyway, cannot reach.
-        if round == 0 { real.correct(&written, 1.0, &mut model.site) }
+        let (written, counts) = agreement(&model, reference, round == 0);
+        if let Some(written) = written { real.correct(&written, 1.0, &mut model.site) }
         adjust(&mut model.lift, &mut model.tilt, &seen, &counts);
     }
     report("Comparing with real reads", 1.0);
