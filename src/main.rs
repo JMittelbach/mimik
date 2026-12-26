@@ -217,10 +217,15 @@ fn run(cli: Cli) -> Result<()> {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
             });
             let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
-            let genome = engine::genome(&haplotypes);
+            let shortest = match &profile { Profile::Illumina(_) => length, Profile::Pacbio(m) | Profile::Nanopore(m) => m.needs() };
+            let genome = &engine::Genome::new(&haplotypes, shortest)?;
             if !common.quiet {
-                eprintln!("{:.1} Mb genome, {} haplotype(s), {coverage}x, seed {seed}",
-                    genome / 1e6, haplotypes.len());
+                eprintln!("{:.1} Mb genome, {} haplotype(s), {coverage}x, seed {seed}", genome.size / 1e6, haplotypes.len());
+            }
+            let (contigs, bases) = genome.left_out;
+            if genome.missing() >= 0.01 || (contigs > 0 || bases > 0) && !common.quiet {
+                eprintln!("{}{contigs} sequence(s) and {bases} known bases are left out ({:.1}%). They lie in stretches shorter than {shortest} bases and count neither for depth nor for reads.",
+                    if genome.missing() >= 0.01 { "Warning: " } else { "" }, 100.0 * genome.missing());
             }
             let live = !common.quiet && std::io::stderr().is_terminal();
             let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp)?)) as Out)).collect::<Result<Vec<_>>>()?;
@@ -232,12 +237,11 @@ fn run(cli: Cli) -> Result<()> {
                     shown = Instant::now();
                 }
             };
-            let haplotypes = &haplotypes;
             let totals: Totals = match &profile {
                 Profile::Illumina(model) => {
-                    illumina::simulate::run(&illumina::simulate::Job { model, haplotypes, coverage, length, seed }, &mut out, progress)?
+                    illumina::simulate::run(&illumina::simulate::Job { model, genome, coverage, length, seed }, &mut out, progress)?
                 }
-                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, haplotypes, coverage, seed }, &mut out, progress)?,
+                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, genome, coverage, seed }, &mut out, progress)?,
             };
             for o in &mut out {
                 o.flush()?;
@@ -246,7 +250,7 @@ fn run(cli: Cli) -> Result<()> {
             publish(pending)?;
             if !common.quiet {
                 eprintln!("{}{} reads, {:.2}x, mean identity {:.3}%, {:.1} s", if live { "\r" } else { "" },
-                    totals.reads, totals.genomic as f64 / genome, 100.0 * totals.mean_identity(),
+                    totals.reads, totals.genomic as f64 / genome.size, 100.0 * totals.mean_identity(),
                     clock.elapsed().as_secs_f64());
             }
         }

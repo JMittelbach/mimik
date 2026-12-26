@@ -51,30 +51,41 @@ pub struct Place<'a> {
     pub longest: usize,
 }
 
-/// Contigs weighted by known bases, so gaps receive no share.
+/// What a simulation can read: stretches of known bases that hold the shortest usable read. Contigs are drawn by these
+/// bases, and depth means depth over them. Everything else is left out of both.
 pub struct Genome<'a> {
     pub places: Vec<Place<'a>>,
     ends: Vec<usize>,
+    /// Bases per haplotype that can be read.
+    pub size: f64,
+    pub shortest: usize,
+    /// Sequences that yield no read at all, and all known bases that cannot be read.
+    pub left_out: (usize, usize),
 }
 
 impl<'a> Genome<'a> {
     pub fn new(haplotypes: &'a [Vec<Contig>], shortest: usize) -> Result<Self> {
-        let (mut places, mut ends, mut known) = (Vec::new(), Vec::new(), 0);
+        let (mut places, mut ends, mut sum, mut left_out) = (Vec::new(), Vec::new(), 0, (0, 0));
         for (hap, contigs) in haplotypes.iter().enumerate() {
             for contig in contigs {
-                let stretches = contig.seq.split(|&b| b == b'N').map(<[u8]>::len);
-                let (n, longest) = stretches.fold((0, 0), |x, n| (x.0 + n, x.1.max(n)));
-                if contig.seq.len() >= shortest && n * 2 > contig.seq.len().min(2 * shortest) {
-                    known += n;
-                    places.push(Place { hap: hap + 1, key: crate::uneven::name(&contig.name), contig, longest });
-                    ends.push(known);
-                }
+                let n = contig.usable(shortest);
+                left_out = (left_out.0 + (n == 0) as usize, left_out.1 + contig.usable(1) - n);
+                if n == 0 { continue }
+                sum += n;
+                places.push(Place { hap: hap + 1, key: crate::uneven::name(&contig.name), contig, longest: contig.longest() });
+                ends.push(sum);
             }
         }
         if places.is_empty() {
-            return Err(format!("No reference sequence has {shortest} known bases, the shortest usable length.").into());
+            return Err(format!("No reference sequence has {shortest} known bases in a row, the shortest usable length.").into());
         }
-        Ok(Genome { places, ends })
+        Ok(Genome { places, ends, size: sum as f64 / haplotypes.len() as f64, shortest, left_out })
+    }
+
+    /// Share of all known bases that cannot be read.
+    pub fn missing(&self) -> f64 {
+        let out = self.left_out.1 as f64;
+        out / (out + *self.ends.last().unwrap() as f64)
     }
 
     pub fn index(&self, rng: &mut Rng) -> usize {
@@ -87,24 +98,28 @@ impl<'a> Genome<'a> {
     }
 }
 
-/// Start of `n` known bases that `keep` accepts. Where few places fit they are listed and drawn without asking `keep`.
-pub fn start(seq: &[u8], n: usize, rng: &mut Rng, keep: impl Fn(usize) -> f64) -> Option<usize> {
+/// Start of `n` known bases that `keep` accepts. Where few places fit, one of them is drawn without asking `keep`.
+pub fn start(contig: &Contig, n: usize, rng: &mut Rng, keep: impl Fn(usize) -> f64) -> Option<usize> {
     for _ in 0..40_000 {
-        let s = rng.below(seq.len() - n + 1);
-        if rng.unit() < keep(s) && !seq[s..s + n].contains(&b'N') { return Some(s) }
+        let s = rng.below(contig.seq.len() - n + 1);
+        if rng.unit() < keep(s) && contig.all_known(s..s + n) { return Some(s) }
     }
-    let mut known = 0;
-    let fits: Vec<usize> = seq.iter().enumerate().filter_map(|(i, &b)| {
-        known = if b == b'N' { 0 } else { known + 1 };
-        (known >= n).then(|| i + 1 - n)
-    }).collect();
-    (!fits.is_empty()).then(|| fits[rng.below(fits.len())])
+    any(contig, n, rng)
 }
 
-/// Mean known bases per haplotype. Unknown bases yield no reads, so they do not count towards depth.
-pub fn genome(haplotypes: &[Vec<Contig>]) -> f64 {
-    let known: usize = haplotypes.iter().flatten().map(|c| c.seq.iter().filter(|&&b| b != b'N').count()).sum();
-    known as f64 / haplotypes.len() as f64
+/// Start of `n` known bases, all places alike.
+pub fn anywhere(contig: &Contig, n: usize, rng: &mut Rng) -> Option<usize> {
+    for _ in 0..100 {
+        let s = rng.below(contig.seq.len() - n + 1);
+        if contig.all_known(s..s + n) { return Some(s) }
+    }
+    any(contig, n, rng)
+}
+
+fn any(contig: &Contig, n: usize, rng: &mut Rng) -> Option<usize> {
+    let fits = contig.places(n);
+    if fits == 0 { return None }
+    contig.place(n, rng.below(fits))
 }
 
 /// Concatenated gzip members form one valid file.
@@ -146,9 +161,27 @@ mod tests {
         let mut seq = vec![b'N'; 100_000];
         seq[50_000..50_010].copy_from_slice(b"ACGTACGTAC");
         let mut rng = Rng::new(1, 1);
-        for _ in 0..3 { assert!((50_000..=50_002).contains(&start(&seq, 8, &mut rng, |_| 0.0).unwrap())) }
-        assert_eq!(start(&seq, 11, &mut rng, |_| 1.0), None);
-        let contigs = [vec![Contig { name: "c".into(), seq: b"ACGTNACGTACNN".to_vec() }]];
-        assert_eq!(Genome::new(&contigs, 5).unwrap().places[0].longest, 6);
+        let contig = Contig::new("x".into(), seq);
+        for _ in 0..3 { assert!((50_000..=50_002).contains(&start(&contig, 8, &mut rng, |_| 0.0).unwrap())) }
+        assert_eq!(start(&contig, 11, &mut rng, |_| 1.0), None);
+    }
+
+    #[test]
+    fn depth_and_sampling_share_the_same_bases() {
+        let contig = |name: &str, seq: &[u8]| Contig::new(name.into(), seq.to_vec());
+        // Stretches of 4 and 6 bases, a contig that is too short, one of gaps only, and one whose bases are too scattered.
+        let one = || vec![contig("a", b"ACGTNACGTACNN"), contig("short", b"ACG"), contig("gap", b"NNNNNNNNN"), contig("bits", b"ACNGTNACNGTNAC")];
+        let two = vec![contig("a", b"ACGTACGTAC"), contig("b", b"ACGTACGT")];
+        let haplotypes = [one(), two];
+        let g = Genome::new(&haplotypes, 5).unwrap();
+        assert_eq!(g.places.iter().map(|p| (p.hap, &p.contig.name[..], p.longest)).collect::<Vec<_>>(), [(1, "a", 6), (2, "a", 10), (2, "b", 8)]);
+        assert_eq!((g.size, g.left_out), ((6.0 + 18.0) / 2.0, (3, 4 + 3 + 10)));
+        assert!((g.missing() - 17.0 / 41.0).abs() < 1e-12);
+        // Every contig is drawn as often as its share of the bases that count.
+        let (mut rng, mut seen) = (Rng::new(1, 2), [0; 3]);
+        for _ in 0..24_000 { seen[g.index(&mut rng)] += 1 }
+        assert!(seen.iter().zip([6_000, 10_000, 8_000]).all(|(&n, x)| (n as i32 - x).abs() < 400), "{seen:?}");
+        let scattered = [vec![contig("bits", b"ACNGT")]];
+        assert!(Genome::new(&scattered, 5).is_err());
     }
 }

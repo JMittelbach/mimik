@@ -4,7 +4,7 @@
 
 use crate::align::align;
 use crate::bam::{info, mean, normalise, part, scan, split, Read};
-use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
+use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
 use crate::memory;
 use crate::model::{alphabet, chances, drawable};
@@ -147,6 +147,9 @@ impl Long {
         let row = &self.groups[self.spans.partition_point(|&x| x <= length) * READS..][..READS];
         row.iter().position(|x| { left -= x; left < 0.0 }).unwrap_or(READS - 1)
     }
+
+    /// A stretch of the reference that is shorter than this yields no read.
+    pub fn needs(&self) -> usize { self.shortest.min(1000) }
 
     fn length(&self, u: f64) -> f64 {
         self.shortest as f64 * (self.longest as f64 / self.shortest as f64).powf(u)
@@ -684,7 +687,7 @@ const BLOCK: usize = 128;
 
 pub struct Job<'a> {
     pub model: &'a Long,
-    pub haplotypes: &'a [Vec<Contig>],
+    pub genome: &'a Genome<'a>,
     pub coverage: f64,
     pub seed: u64,
 }
@@ -716,10 +719,10 @@ impl Tables {
 pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
     let m = job.model;
     let t = Tables::new(m);
-    let places = Genome::new(job.haplotypes, m.shortest.min(1000))?;
+    let places = job.genome;
     // Choosing every molecule first fixes the exact depth independently of threads.
     let lengths = Alias::new(&m.lengths, LENGTHS);
-    let target = (job.coverage * genome(job.haplotypes)).round() as u64;
+    let target = (job.coverage * job.genome.size).round() as u64;
     let mut rng = Rng::new(job.seed, u64::MAX);
     let (mut plan, mut sum) = (Vec::new(), 0u64);
     while sum < target {
@@ -733,7 +736,7 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     }
     engine::run(plan.len().div_ceil(BLOCK) as u64, job.seed, out, progress, |b, _| {
         let first = b as usize * BLOCK;
-        block(m, &t, &places, first, &plan[first..(first + BLOCK).min(plan.len())], job.seed)
+        block(m, &t, places, first, &plan[first..(first + BLOCK).min(plan.len())], job.seed)
     })
 }
 
@@ -745,7 +748,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         let fold = (rng.unit() < m.fold as f64).then(|| m.folds[rng.below(m.folds.len())]);
         let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
         let whole = &place.contig.seq;
-        let start = engine::start(whole, n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2))
+        let start = engine::start(place.contig, n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2))
             .ok_or_else(|| format!("Could not place a {n} base read on {}. It may contain too many unknown bases.", place.contig.name))?;
         let forward = rng.next() >> 63 == 0;
         let mut template = whole[start..start + n].to_vec();

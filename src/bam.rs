@@ -4,6 +4,7 @@ use crate::fasta::Contig;
 use crate::Result;
 use noodles::bam;
 use noodles::sam::alignment::record::{cigar::op::Kind, data::field::Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const MAX_INSERT: usize = 3000;
@@ -89,10 +90,11 @@ fn soft(ops: &[(Kind, usize)]) -> (usize, usize) {
 pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnMut(&Read) -> Result<()>) -> Result<()> {
     let mut reader = bam::io::reader::Builder.build_from_path(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     let header = reader.read_header()?;
+    let known: HashMap<&str, usize> = reference.iter().enumerate().map(|(i, c)| (&c.name[..], i)).collect();
     let mut ids = Vec::new();
     for (name, info) in header.reference_sequences() {
         let name = name.to_string();
-        let id = reference.iter().position(|c| c.name == name);
+        let id = known.get(&name[..]).copied();
         if let Some(i) = id {
             let (want, got) = (usize::from(info.length()), reference[i].seq.len());
             if want != got {

@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn written_unevenness_is_learned_back() {
         let mut rng = Rng::new(4, 0);
-        let reference = [Contig { name: "x".into(), seq: (0..3_000_000).map(|_| b"ACGT"[rng.below(4)]).collect() }];
+        let reference = [Contig::new("x".into(), (0..3_000_000).map(|_| b"ACGT"[rng.below(4)]).collect())];
         for spread in [[0.0; 3], [0.3, 0.2, 0.15]] {
             let (mut middles, mut n) = (Middles::new(&reference), 0);
             while n < 400_000 {

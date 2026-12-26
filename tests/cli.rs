@@ -142,6 +142,67 @@ fn adapters_do_not_count_as_depth() {
     assert!((depth - 20.0).abs() < 0.3, "asked for 20x, genomic bases give {depth:.2}x");
 }
 
+/// Depth of every contig and haplotype, by the origins that the reads state.
+fn depths(d: &Dir, haplotypes: &[Vec<(&str, Vec<u8>)>]) -> Vec<Vec<f64>> {
+    let mut bases: Vec<Vec<usize>> = haplotypes.iter().map(|h| vec![0; h.len()]).collect();
+    for mate in ["R1", "R2"] {
+        for line in unzip(&d.at(&format!("r_{mate}.fastq.gz"))).lines().step_by(4) {
+            let f: Vec<&str> = line.split(' ').collect();
+            let hap = f[1].trim_start_matches("hap=").parse::<usize>().unwrap() - 1;
+            let (name, span) = f[2].trim_start_matches("ref=").rsplit_once(':').unwrap();
+            let (a, b) = span.split_once('-').unwrap();
+            let (a, b) = (a.parse::<usize>().unwrap() - 1, b.parse::<usize>().unwrap());
+            let i = haplotypes[hap].iter().position(|c| c.0 == name).unwrap();
+            assert!(!haplotypes[hap][i].1[a..b].contains(&b'N'), "{line}");
+            bases[hap][i] += b - a;
+        }
+    }
+    bases.iter().zip(haplotypes).map(|(b, h)| b.iter().zip(h).map(|(&b, c)| b as f64 / c.1.iter().filter(|&&x| x != b'N').count() as f64).collect()).collect()
+}
+
+fn fasta(contigs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    contigs.iter().flat_map(|(n, s)| [b">", n.as_bytes(), b"\n", s, b"\n"].concat()).collect()
+}
+
+#[test]
+fn fragmented_references_get_the_depth_asked_for() {
+    let d = Dir::new("fragments");
+    save(&d, "m.mimik", perfect(vec![50], 200..300));
+    let gap = |n: usize| vec![b'N'; n];
+    // Contigs shorter than any fragment, a gap in the middle, and dust that no read fits on.
+    let one = || {
+        let mut x = vec![("long", genome(60_000, 11)), ("gaps", [genome(30_000, 12), gap(5_000), genome(30_000, 13)].concat())];
+        x.extend(["s1", "s2", "s3", "s4"].iter().enumerate().map(|(i, n)| (*n, genome(150, 20 + i as u64))));
+        x
+    };
+    let dust: Vec<String> = (0..500).map(|i| format!("d{i}")).collect();
+    let mut dusty = one();
+    dusty.extend(dust.iter().enumerate().map(|(i, n)| (&n[..], genome(40, 100 + i as u64))));
+    let other = vec![("long", genome(40_000, 14))];
+    fs::write(d.at("a.fa"), fasta(&dusty)).unwrap();
+    fs::write(d.at("b.fa"), fasta(&other)).unwrap();
+    let o = mimik(&d, "dna --reference a.fa --model m.mimik --coverage 40x --seed 3 --output r --quiet");
+    assert!(o.status.success(), "{}", said(&o));
+    // 20,000 of 140,600 known bases, which is worth a warning even when quiet.
+    assert!(said(&o).contains("500") && said(&o).contains("14.2%"), "{}", said(&o));
+    let seen = depths(&d, &[dusty.clone()]);
+    assert!(seen[0][..2].iter().all(|x| (x - 40.0).abs() < 1.5) && seen[0][6..].iter().all(|&x| x == 0.0), "{:?}", &seen[0][..7]);
+    let small = seen[0][2..6].iter().sum::<f64>() / 4.0;
+    // Whole contigs of 150 bases, read by 50 from either end. Their share of bases gives them as many pairs as 40x takes.
+    assert!((small - 40.0).abs() < 8.0, "{small}");
+    // Two haplotypes share the depth, and each lends what it has.
+    let o = mimik(&d, "dna --reference a.fa b.fa --model m.mimik --coverage 40x --seed 3 --output r --overwrite");
+    assert!(o.status.success(), "{}", said(&o));
+    let total = |h: &[(&str, Vec<u8>)]| h.iter().filter(|c| c.1.len() >= 50).map(|c| c.1.iter().filter(|&&b| b != b'N').count()).sum::<usize>() as f64;
+    let (x, y) = (total(&dusty), total(&other));
+    let seen = depths(&d, &[dusty, other]);
+    let mean = (seen[0][0] * 60_000.0 + seen[0][1] * 60_000.0 + seen[1][0] * 40_000.0) / ((x + y) / 2.0);
+    assert!((mean - 40.0).abs() < 1.0 && (stated(&o) - 40.0).abs() < 0.6, "{mean} {}", said(&o));
+    fs::write(d.at("c.fa"), fasta(&[("d", genome(40, 1))])).unwrap();
+    let o = mimik(&d, "dna --reference c.fa --model m.mimik --coverage 1x --output x");
+    assert!(o.status.code() == Some(1) && said(&o).contains("50"), "{}", said(&o));
+}
+
 /// One raw BAM record. Lets tests write what no aligner should.
 #[derive(Clone)]
 struct Raw { id: i32, start: i32, flag: u16, ops: Vec<(u8, u32)>, size: i32, name: String, seq: Vec<u8>, qual: Vec<u8> }

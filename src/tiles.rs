@@ -113,7 +113,7 @@ mod tests {
     }
 
     fn contigs(sizes: &[usize]) -> Vec<Contig> {
-        sizes.iter().enumerate().map(|(i, &n)| Contig { name: i.to_string(), seq: vec![b'A'; n] }).collect()
+        sizes.iter().enumerate().map(|(i, &n)| Contig::new(i.to_string(), vec![b'A'; n])).collect()
     }
 
     /// Depth by contig and base through tiles, and the most memory used.

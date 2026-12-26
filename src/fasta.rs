@@ -1,12 +1,79 @@
 use crate::Result;
 use flate2::read::MultiGzDecoder;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::ops::Range;
 use std::path::Path;
 
+/// A reference sequence. Whatever a job has to know about its bases is found while the file is read, so that nobody has to
+/// look at the whole genome again.
 pub struct Contig {
     pub name: String,
     pub seq: Vec<u8>,
+    /// Stretches of known bases, in order.
+    known: Vec<Range<usize>>,
+}
+
+impl Contig {
+    pub fn new(name: String, seq: Vec<u8>) -> Self {
+        let mut known = Vec::new();
+        note(&mut known, &seq, 0);
+        Contig { name, seq, known }
+    }
+
+    /// Adds a line of the file.
+    fn add(&mut self, line: &[u8]) {
+        let at = self.seq.len();
+        self.seq.extend(line.iter().map(|b| match b & 0xDF { b @ (b'A' | b'C' | b'G' | b'T') => b, _ => b'N' }));
+        note(&mut self.known, &self.seq[at..], at);
+    }
+
+    /// Known bases in stretches of at least this length.
+    pub fn usable(&self, shortest: usize) -> usize { self.known.iter().map(|r| r.len()).filter(|&n| n >= shortest).sum() }
+
+    pub fn longest(&self) -> usize { self.known.iter().map(|r| r.len()).max().unwrap_or(0) }
+
+    /// Whether all bases of a range are known.
+    pub fn all_known(&self, r: Range<usize>) -> bool {
+        let i = self.known.partition_point(|k| k.end < r.end);
+        r.is_empty() || self.known.get(i).is_some_and(|k| k.start <= r.start)
+    }
+
+    /// Where the `i`th stretch of `n` known bases starts, counted over all places. None past the last one.
+    pub fn place(&self, n: usize, mut i: usize) -> Option<usize> {
+        self.known.iter().find_map(|k| {
+            let fits = (k.len() + 1).saturating_sub(n);
+            if i < fits { return Some(k.start + i) }
+            i -= fits;
+            None
+        })
+    }
+
+    /// Places where `n` known bases start.
+    pub fn places(&self, n: usize) -> usize { self.known.iter().map(|k| (k.len() + 1).saturating_sub(n)).sum() }
+
+    /// Gaps of up to 50 bases that end before a known base, and the known bases.
+    fn gaps(&self) -> (usize, usize) {
+        let ends = std::iter::once(0).chain(self.known.iter().map(|k| k.end));
+        (ends.zip(&self.known).filter(|(end, k)| (1..=50).contains(&(k.start - end))).count(), self.usable(1))
+    }
+}
+
+/// Notes the known bases of a piece that starts at `at`.
+fn note(known: &mut Vec<Range<usize>>, piece: &[u8], at: usize) {
+    let mut add = |r: Range<usize>| match known.last_mut() {
+        _ if r.is_empty() => {}
+        Some(last) if last.end == r.start => last.end = r.end,
+        _ => known.push(r),
+    };
+    // Nearly every line has no unknown base. Looking at all of it is faster than stopping early.
+    if !piece.iter().fold(false, |x, &b| x | (b == b'N')) { return add(at..at + piece.len()) }
+    let mut i = 0;
+    for stretch in piece.split(|&b| b == b'N') {
+        add(at + i..at + i + stretch.len());
+        i += stretch.len() + 1;
+    }
 }
 
 /// Plain or gzip FASTA, upper case, everything except ACGT stored as N.
@@ -21,6 +88,7 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
         Box::new(BufReader::with_capacity(1 << 20, file))
     };
     let mut contigs: Vec<Contig> = Vec::new();
+    let mut names = HashSet::new();
     let mut line = Vec::new();
     while { line.clear(); input.read_until(b'\n', &mut line)? > 0 } {
         while line.last().is_some_and(|b| b.is_ascii_whitespace()) {
@@ -28,17 +96,14 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
         }
         if line.first() == Some(&b'>') {
             let name = String::from_utf8_lossy(&line[1..]).split_whitespace().next().unwrap_or("").to_string();
-            if name.is_empty() || contigs.iter().any(|c| c.name == name) {
+            if name.is_empty() || !names.insert(name.clone()) {
                 return Err(format!("{}: empty or repeated sequence name '{name}'.", path.display()).into());
             }
             // Growing leaves up to as much room again unused.
             if let Some(c) = contigs.last_mut() { c.seq.shrink_to_fit() }
-            contigs.push(Contig { name, seq: Vec::new() });
+            contigs.push(Contig::new(name, Vec::new()));
         } else if let Some(c) = contigs.last_mut() {
-            c.seq.extend(line.iter().map(|b| match b.to_ascii_uppercase() {
-                b @ (b'A' | b'C' | b'G' | b'T') => b,
-                _ => b'N',
-            }));
+            c.add(&line);
         } else if !line.is_empty() {
             return Err(format!("{} is not FASTA. It must start with '>'.", path.display()).into());
         }
@@ -70,16 +135,7 @@ pub fn complement(b: u8) -> u8 {
 /// Whether known variants are masked, as short stretches of N at least every 50,000 bases. Whatever else differs from
 /// such a reference is an error, even when it recurs in many reads.
 pub fn masks_variants(reference: &[Contig]) -> bool {
-    let (mut short, mut known) = (0, 0);
-    for c in reference {
-        let mut n = 0;
-        for &b in &c.seq {
-            if b == b'N' { n += 1; continue }
-            short += (1..=50).contains(&n) as usize;
-            n = 0;
-            known += 1;
-        }
-    }
+    let (short, known) = reference.iter().map(Contig::gaps).fold((0, 0), |x, g| (x.0 + g.0, x.1 + g.1));
     short >= 100 && short * 50_000 >= known
 }
 
@@ -108,10 +164,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn known_stretches_are_found_across_lines() {
+        let mut c = Contig::new("x".into(), Vec::new());
+        for line in ["nnAC", "GT", "", "acRgt", "NN", "A"] { c.add(line.as_bytes()) }
+        assert_eq!((&c.seq[..], &c.known[..]), (&b"NNACGTACNGTNNA"[..], &[2..8, 9..11, 13..14][..]));
+        assert_eq!(c.known, Contig::new("y".into(), c.seq.clone()).known);
+        assert_eq!(([1, 2, 3, 7].map(|n| c.usable(n)), c.longest(), c.gaps()), ([9, 8, 6, 0], 6, (3, 9)));
+        for a in 0..=14 {
+            for b in a..=14 { assert_eq!(c.all_known(a..b), !c.seq[a..b].contains(&b'N'), "{a}..{b}") }
+        }
+        for n in 1..8 {
+            let fits: Vec<usize> = (0..=14 - n).filter(|&a| c.all_known(a..a + n)).collect();
+            assert_eq!((0..=fits.len()).map_while(|i| c.place(n, i)).collect::<Vec<_>>(), fits);
+            assert_eq!(c.places(n), fits.len());
+        }
+    }
+
+    #[test]
     fn masked_variants_are_recognised() {
         let genome = |gap: usize, every: usize| {
             let seq = (0..200).flat_map(|_| [vec![b'A'; every], vec![b'N'; gap]].concat()).collect();
-            vec![Contig { name: "x".into(), seq }]
+            vec![Contig::new("x".into(), seq)]
         };
         assert!(masks_variants(&genome(11, 1000)));
         assert!(!masks_variants(&genome(1000, 1000))); // gaps in the assembly

@@ -1,6 +1,6 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
 use super::{extend, extra, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
-use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
+use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors};
@@ -56,6 +56,13 @@ impl Tables {
         let x = rng.unit() * self.insert[self.insert.len() - 1];
         self.insert.partition_point(|&v| v <= x)
     }
+
+    /// Draws a length of up to `most` bases, if fragments can be that short.
+    fn shorter(&self, most: usize, rng: &mut Rng) -> Option<usize> {
+        let all = *self.insert.get(most)?;
+        let x = rng.unit() * all;
+        (all > self.insert[0]).then(|| self.insert.partition_point(|&v| v <= x).max(1))
+    }
 }
 
 fn threshold(p: &[f32]) -> Vec<u32> {
@@ -64,8 +71,7 @@ fn threshold(p: &[f32]) -> Vec<u32> {
 
 pub struct Job<'a> {
     pub model: &'a Illumina,
-    /// One entry per haplotype.
-    pub haplotypes: &'a [Vec<Contig>],
+    pub genome: &'a Genome<'a>,
     pub coverage: f64,
     pub length: usize,
     pub seed: u64,
@@ -78,23 +84,21 @@ fn yields(insert: &[f32], length: usize) -> f64 {
 }
 
 /// Pairs that give this depth, where a mate shows `bases` genomic bases on average.
-fn pairs(haplotypes: &[Vec<Contig>], coverage: f64, bases: f64) -> u64 {
-    (coverage * genome(haplotypes) / (2.0 * bases)).round().max(1.0) as u64
+fn pairs(size: f64, coverage: f64, bases: f64) -> u64 {
+    (coverage * size / (2.0 * bases)).round().max(1.0) as u64
 }
 
 pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
     let m = job.model;
     let tables = Tables::new(m);
-    // Half the bases must be known, or placing a fragment would mostly fail.
-    let places = Genome::new(job.haplotypes, job.length)?;
-    let total = pairs(job.haplotypes, job.coverage, yields(&m.insert, job.length));
+    let total = pairs(job.genome.size, job.coverage, yields(&m.insert, job.length));
     engine::run(total.div_ceil(BLOCK), job.seed, out, progress, |b, _| {
         let first = b * BLOCK;
-        block(job, &tables, &places, first, BLOCK.min(total - first))
+        block(job, &tables, first, BLOCK.min(total - first))
     })
 }
 
-fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64) -> Block {
+fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
     let mut text = [Vec::new(), Vec::new()];
     let mut totals = Totals::default();
     let mut mates: Vec<Mate> = (0..WIDTH).map(|_| Mate::default()).collect();
@@ -104,7 +108,7 @@ fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64) -> Block {
         origins.clear();
         for (&id, mates) in ids.iter().zip(mates.chunks_mut(2)) {
             let mut rng = Rng::new(job.seed, id);
-            let (place, start, size) = fragment(job, t, places, &mut rng)?;
+            let (place, start, size) = fragment(job, t, &mut rng)?;
             let source = &place.contig.seq[start..start + size];
             // Either strand can carry read one.
             let forward = rng.next() >> 63 == 0;
@@ -130,27 +134,21 @@ fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64) -> Block {
     Ok((text.map(compress).into(), totals))
 }
 
-fn fragment<'a>(job: &Job, t: &Tables, places: &'a Genome<'a>, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), String> {
+fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), String> {
     for _ in 0..100_000 {
-        let place = places.pick(rng);
-        let len = place.contig.seq.len();
-        let size = t.fragment(rng);
-        if size > len || size == 0 {
-            // A short contig cannot supply this fragment. Use it whole, as a sheared small molecule.
-            if len < 2 * job.length && !place.contig.seq.contains(&b'N') {
-                return Ok((place, 0, len));
-            }
-            continue;
-        }
-        let start = rng.below(len - size + 1);
+        let place = job.genome.pick(rng);
+        let contig = place.contig;
+        let mut size = t.fragment(rng);
+        if size == 0 { continue }
+        // A short contig supplies the fragments that fit, or itself as a whole. Otherwise its share would go to longer ones.
+        if size > place.longest { size = t.shorter(place.longest, rng).unwrap_or(place.longest) }
+        // A gap means another try on the same contig, or contigs with gaps would get less than their share.
+        let start = engine::anywhere(contig, size, rng).unwrap();
         // Cheaper than looking at the sequence, so it comes first.
         if rng.unit() >= uneven::keep(&job.model.uneven, place.key, start + size / 2) {
             continue;
         }
-        let seq = &place.contig.seq[start..start + size];
-        if seq.contains(&b'N') {
-            continue;
-        }
+        let seq = &contig.seq[start..start + size];
         if rng.unit() < t.gc[gc_percent(seq).unwrap_or(50)] as f64 {
             return Ok((place, start, size));
         }
@@ -342,16 +340,6 @@ pub fn agreement(m: &Illumina, reference: &[Contig]) -> (Agreement, Vec<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unknown_bases_do_not_add_depth() {
-        let contig = |seq: &[u8]| Contig { name: "x".into(), seq: seq.to_vec() };
-        let one = [vec![contig(&[b'A'; 1000]), contig(&[b'N'; 5000])]];
-        assert_eq!(pairs(&one, 30.0, 100.0), 150);
-        // Two haplotypes share the requested depth.
-        let two = [vec![contig(&[b'A'; 1000])], vec![contig(&[b'A'; 3000])]];
-        assert_eq!(pairs(&two, 30.0, 100.0), 300);
-    }
 
     #[test]
     fn short_fragments_yield_fewer_genomic_bases() {
