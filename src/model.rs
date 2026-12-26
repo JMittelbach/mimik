@@ -12,13 +12,15 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-pub const FORMAT: u32 = 20;
+pub const FORMAT: u32 = 21;
+/// Oldest format that is still read. Long-read models of format 20 have no quality courses.
+const OLDEST: u32 = 20;
 /// Unpacked size that no model comes near. A small file can unpack to more than fits in memory.
 const MOST: u64 = 256 << 20;
 
 #[derive(Serialize)]
 pub struct Model {
-    format: u32,
+    pub format: u32,
     /// Version of the program that wrote it.
     pub mimik: String,
     #[serde(skip_serializing_if = "About::is_empty")]
@@ -91,7 +93,7 @@ impl Model {
         let mut foreign = None;
         let mut json = serde_json::Deserializer::from_slice(&text);
         let m = Reader(&mut foreign).deserialize(&mut json).and_then(|m| json.end().map(|_| m));
-        if let Some(n) = foreign { return Err(format!("format {n} is not supported by this version, which reads format {FORMAT}")) }
+        if let Some(n) = foreign { return Err(format!("format {n} is not supported by this version, which reads formats {OLDEST} to {FORMAT}")) }
         let m = m.map_err(|e| format!("its content is not that of a model ({e})"))?;
         m.check()?;
         Ok(m)
@@ -116,11 +118,12 @@ impl<'de> Visitor<'de> for Reader<'_> {
             match &key[..] {
                 "format" => {
                     let n: serde_json::Value = map.next_value()?;
-                    if n != FORMAT {
+                    let known = n.as_u64().and_then(|x| u32::try_from(x).ok()).filter(|x| (OLDEST..=FORMAT).contains(x));
+                    if known.is_none() {
                         *self.0 = Some(n);
                         return Err(A::Error::custom("another format"));
                     }
-                    format = Some(FORMAT);
+                    format = known;
                 }
                 "mimik" => mimik = Some(map.next_value()?),
                 "about" => about = Some(map.next_value()?),

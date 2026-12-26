@@ -24,7 +24,11 @@ use std::ops::Range;
 use std::path::Path;
 
 /// Stretches of this many reference bases have a quality level of their own, because quality drifts along a read.
-const STRETCH: usize = 500;
+const STRETCH: usize = 150;
+/// Models of format 20 do not say how long their stretches are.
+fn first_stretch() -> usize { 500 }
+/// Most courses of real reads that a read group keeps.
+const COURSES: usize = 300;
 /// Stretches fall into levels of mean quality, whole reads into groups, see `split`.
 const LEVELS: usize = 32;
 const READS: usize = 16;
@@ -100,7 +104,13 @@ pub struct Long {
     /// Edges of the length groups and the weight of each read group within them, [length group][read group].
     pub spans: Vec<usize>,
     pub groups: Vec<f32>,
-    /// Quality level of the next stretch, [read group][level before, last for the first stretch][level].
+    /// Length of a stretch in reference bases, and the levels of the stretches along real reads, by read group.
+    #[serde(default = "first_stretch")]
+    pub stretch: usize,
+    #[serde(default)]
+    pub courses: Vec<Vec<Vec<u8>>>,
+    /// Quality level of the next stretch, [read group][level before, last for the first stretch][level]. It serves
+    /// groups without courses, and models of format 20, which have none.
     pub drift: Vec<f32>,
     pub alphabet: Vec<u8>,
     /// Factors that give written reads the error and quality frequencies of real ones, [run length][outcome] and
@@ -134,6 +144,10 @@ impl Long {
         let tables = [(&self.lengths, LENGTHS), (&self.size, SIZES), (&self.foreign, SIZES), (&self.ragged_size, RAGGED), (&self.ragged_quality, k), (&self.drift, LEVELS), (&self.groups, READS), (&self.tilt, k)];
         if !tables.iter().all(|(t, n)| drawable(t, *n)) || !self.odds.chunks(PARTS[3]).all(|x| PARTS.windows(2).all(|p| drawable(&x[p[0]..p[1]], PARTS[3]))) {
             return Err("a distribution is empty or invalid");
+        }
+        if self.stretch == 0 || !(self.courses.is_empty() || self.courses.len() == READS)
+            || self.courses.iter().flatten().any(|x| x.is_empty() || x.iter().any(|&l| l as usize >= LEVELS)) {
+            return Err("quality courses are invalid");
         }
         if !(0.0..=1.0).contains(&self.fold) || (self.fold > 0.0 && self.folds.is_empty())
             || self.folds.iter().any(|f| !(0.0..=1.0).contains(&f.0) || f.2 as usize >= READS) {
@@ -173,13 +187,30 @@ fn ragged_edge(i: usize) -> usize {
     if i < RAGGED / 2 { i + 1 } else { ((RAGGED / 2 + 1) as f64 * 1.1f64.powi((i - RAGGED / 2) as i32)) as usize }
 }
 
-/// The stretch that holds a base, by its distance from the start of a molecule of `len` bases.
-fn stretch(distance: usize, len: usize) -> usize {
-    (distance / STRETCH).min(stretches(len) - 1)
+/// The stretch of `size` bases that holds a base, by its distance from the start of a molecule of `len` bases.
+fn stretch(distance: usize, len: usize, size: usize) -> usize {
+    (distance / size).min(stretches(len, size) - 1)
 }
 
-fn stretches(len: usize) -> usize {
-    ((len + STRETCH / 2) / STRETCH).max(1)
+fn stretches(len: usize, size: usize) -> usize {
+    ((len + size / 2) / size).max(1)
+}
+
+/// Levels of `need` stretches from the courses of real reads: a random part of one that is long enough, or several
+/// end to end. Courses far longer than needed are avoided, as long reads may differ from short ones.
+fn follow(courses: &[Vec<u8>], need: usize, rng: &mut Rng, out: &mut Vec<usize>) {
+    while out.len() < need && !courses.is_empty() {
+        let left = need - out.len();
+        let miss = |n: usize| if n >= left { n - left } else { 2 * (left - n) };
+        let mut best = &courses[rng.below(courses.len())];
+        for _ in 0..20 {
+            if (left..=left * 2 + 4).contains(&best.len()) { break }
+            let other = &courses[rng.below(courses.len())];
+            if miss(other.len()) < miss(best.len()) { best = other }
+        }
+        let from = rng.below(best.len().saturating_sub(left) + 1);
+        out.extend(best[from..].iter().take(left).map(|&x| x as usize));
+    }
 }
 
 /// Table rows for the run `at..at + len` in reading direction. Missing neighbours count as a base that differs from the
@@ -335,13 +366,13 @@ fn tag_role(tag: usize) -> usize {
 /// Stretch of a step in reading direction.
 fn place(steps: &[Step], j: usize, reverse: bool) -> usize {
     let (a, b) = (steps[0].start, steps[steps.len() - 1].start + steps[steps.len() - 1].len);
-    stretch(if reverse { b - steps[j].start - steps[j].len } else { steps[j].start - a }, b - a)
+    stretch(if reverse { b - steps[j].start - steps[j].len } else { steps[j].start - a }, b - a, STRETCH)
 }
 
 /// Mean quality of every stretch in reading direction. An empty stretch repeats the one before.
 fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)]) -> Vec<f64> {
     let last = &steps[steps.len() - 1];
-    let mut sum = vec![(0.0, 0.0); stretches(last.start + last.len - steps[0].start)];
+    let mut sum = vec![(0.0, 0.0); stretches(last.start + last.len - steps[0].start, STRETCH)];
     for &(q, j, _) in bases {
         let x = &mut sum[place(steps, j, r.reverse)];
         *x = (x.0 + r.qual[q] as f64, x.1 + 1.0);
@@ -399,10 +430,10 @@ fn extra(tag: usize, last: usize) -> [u16; EXTRA] {
     [tag as u16, (TAGS + last) as u16]
 }
 
-/// Evenly spaced entries when there are too many.
-fn thin(folds: Vec<(f32, u16, u8)>) -> Vec<(f32, u16, u8)> {
-    let step = folds.len().div_ceil(FOLDS).max(1);
-    folds.into_iter().step_by(step).collect()
+/// Evenly spaced entries when there are more than `most`.
+fn thin<T>(all: Vec<T>, most: usize) -> Vec<T> {
+    let step = all.len().div_ceil(most).max(1);
+    all.into_iter().step_by(step).collect()
 }
 
 /// Rare moves borrow from all moves of their own read group, which keeps poor reads poor along their whole length.
@@ -550,6 +581,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
     let mut folds = Vec::new();
+    let mut courses = vec![Vec::new(); READS];
     let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
     let mut middles = Middles::new(reference);
     let (mut identity, mut informative, mut reads, mut real) = (0.0, 0u64, 0u64, Counts::new(k));
@@ -594,6 +626,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
             before = level;
         }
+        courses[group].push(levels.iter().map(|&x| x as u8).collect());
         let wanted = piece(steps.len(), keep, &mut rng);
         if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, k, &levels, &[RUN; 4], wanted, &mut data) }
         let source = &seq[steps[0].start..steps[ends].start + steps[ends].len];
@@ -666,8 +699,9 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
     normalise(&mut histogram);
     let mut model = Long {
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
+        stretch: STRETCH, courses: courses.into_iter().map(|x| thin(x, COURSES)).collect(),
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
-        fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds),
+        fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
     let agreement = Agreement::real(&data);
@@ -952,7 +986,9 @@ impl Pen {
         let span = m.spans.partition_point(|&x| x <= part.length);
         let (group, mut level) = (part.group.unwrap_or_else(|| t.groups.sample(span, &mut self.rng)), LEVELS);
         self.levels.clear();
-        for _ in 0..stretches(part.length) {
+        let need = stretches(part.length, m.stretch);
+        if let Some(courses) = m.courses.get(group) { follow(courses, need, &mut self.rng, &mut self.levels) }
+        for _ in self.levels.len()..need {
             level = t.drift.sample(group * (LEVELS + 1) + level, &mut self.rng);
             self.levels.push(level);
         }
@@ -985,7 +1021,7 @@ impl Pen {
         let part = &self.parts[self.parts.len() - 1];
         let (template, p) = (&part.template, self.at);
         self.run = template[p..].iter().take_while(|&&b| b == template[p]).count();
-        rows(context(template, p, self.run, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length)], self.last)
+        rows(context(template, p, self.run, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length, m.stretch)], self.last)
     }
 
     /// Draws the errors of the current run.
@@ -1231,7 +1267,7 @@ mod tests {
         assert_eq!((turn(100, 30, 10), turn(100, 100, 10), turn(5, 3, 9).len()), (60..90, 0..90, 0));
         assert!((0..RAGGED).all(|i| ragged_edge(i) < ragged_edge(i + 1)));
         assert_eq!((ragged_edge(0), ragged_edge(RAGGED / 2)), (1, RAGGED / 2 + 1));
-        assert_eq!(thin(vec![(0.5, 1, 2); 2 * FOLDS + 1]).len(), (2 * FOLDS + 1).div_ceil(3));
+        assert_eq!(thin(vec![(0.5, 1, 2); 2 * FOLDS + 1], FOLDS).len(), (2 * FOLDS + 1).div_ceil(3));
     }
 
     #[test]
@@ -1245,15 +1281,40 @@ mod tests {
 
     #[test]
     fn stretches_follow_reading_direction() {
-        assert_eq!((stretches(10), stretches(740), stretches(760), stretch(999, 740), stretch(600, 1300)), (1, 1, 2, 0, 1));
+        assert_eq!((stretches(10, 500), stretches(740, 500), stretches(760, 500), stretch(999, 740, 500), stretch(600, 1300, 500)), (1, 1, 2, 0, 1));
         let genome: Vec<u8> = (0..1000).map(|i| b"ACGT"[i % 4]).collect();
         let mut r = read(0, &genome, vec![(Kind::Match, 1000)]);
-        r.qual = (0..1000).map(|i| if i < 500 { 10 } else { 30 }).collect();
+        r.qual = (0..1000).map(|i| if i < 3 * STRETCH { 10 } else { 30 }).collect();
         let (mut steps, mut bases) = (Vec::new(), Vec::new());
         walk(&r, &genome, &mut steps, &mut bases);
-        assert_eq!(means_of(&r, &steps, &bases), [10.0, 30.0]);
+        let mut means = [30.0; 7];
+        means[..3].fill(10.0);
+        assert_eq!(means_of(&r, &steps, &bases), means);
+        // The last stretch takes the 100 bases that are left over. Read backwards, they come first and shift the edge.
         r.reverse = true;
-        assert_eq!(means_of(&r, &steps, &bases), [30.0, 10.0]);
+        let back = means_of(&r, &steps, &bases);
+        assert!(back[..3].iter().all(|&x| x == 30.0) && back[3] > 10.0 && back[3] < 30.0 && back[4..].iter().all(|&x| x == 10.0));
+    }
+
+    #[test]
+    fn levels_follow_the_courses_of_real_reads() {
+        let mut rng = Rng::new(8, 0);
+        let rising: Vec<u8> = (0..12).collect();
+        let levels = |courses: &[Vec<u8>], need: usize, rng: &mut Rng| { let mut out = Vec::new(); follow(courses, need, rng, &mut out); out };
+        // A part of a longer course keeps its order, and every part is used.
+        let mut starts = HashSet::new();
+        for _ in 0..200 {
+            let x = levels(std::slice::from_ref(&rising), 10, &mut rng);
+            assert!(x.len() == 10 && x.windows(2).all(|w| w[1] == w[0] + 1));
+            starts.insert(x[0]);
+        }
+        assert_eq!(starts, HashSet::from([0, 1, 2]));
+        // Short courses are put end to end, and one that fits is preferred.
+        assert_eq!(levels(&[vec![1, 2]], 5, &mut rng), [1, 2, 1, 2, 1].map(|x: usize| x));
+        let fits = (0..200).filter(|_| levels(&[vec![7; 2], rising[..6].to_vec()], 6, &mut rng) == [0, 1, 2, 3, 4, 5]).count();
+        assert!(fits > 195);
+        // Without courses the table of moves decides.
+        assert!(levels(&[], 5, &mut rng).is_empty());
     }
 
     /// A read written by the model must teach exactly what the model was told when it wrote it.

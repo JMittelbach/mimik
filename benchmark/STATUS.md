@@ -348,6 +348,10 @@ Rule, written before any result. At most four ideas are tried, on ONT SUP first.
 - **Still visible:** qualities in long homopolymers are too high relative to the rest, on all three cells.
 - An earlier reading of single features named qualities stuck at the maximum as a giveaway. That came from the way ties were ranked and was wrong.
 
+**Adopted after all, by decision of the user.** The quality courses of real reads missed the rule by 0.0001 and were not worse on any cell, so the user chose to take them. This is a choice, not a passed test: the limits above still hold.
+
+Rule for the released models, written before any of them was trained again. All five long-read models learn from the same reads as before. A new model replaces the old one if, on real reads of runs or cells that it did not learn from, the whole-read classifier (mean of two writing seeds) does not rise, windows do not rise by more than 0.01, and the scorecard on its development panel does not lose more than one measure. Otherwise the old model stays for that platform. HG002 and HG004 are not used.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.

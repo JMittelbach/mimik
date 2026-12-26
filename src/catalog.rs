@@ -3,7 +3,7 @@
 use crate::screen::{bases, count};
 use mimik::illumina::Illumina;
 use mimik::long::Long;
-use mimik::model::{Model, Profile, FORMAT};
+use mimik::model::{Model, Profile};
 use mimik::problem::Problem;
 use mimik::Result;
 use std::path::{Path, PathBuf};
@@ -121,7 +121,7 @@ fn describe(path: &Path, m: &Model) -> String {
         ("Licence", told(&m.about.licence)),
         ("Limitations", told(&m.about.limits)),
         ("Written by", format!("Mimik {}", m.mimik)),
-        ("Model format", FORMAT.to_string()),
+        ("Model format", m.format.to_string()),
     ]);
     let wide = rows.iter().map(|x| x.0.len()).max().unwrap();
     let lines: Vec<String> = rows.iter().map(|(name, value)| format!("  {name:wide$}   {}", wrap(value, 78, wide + 5))).collect();

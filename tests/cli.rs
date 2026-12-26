@@ -310,6 +310,36 @@ fn reads_that_show_nothing_change_nothing() {
     assert_eq!(m.reads as usize, reads.len() - 2);
     // Three bases of 300 were drawn anew, of which a quarter stayed as they were.
     assert!((m.mean_identity - 0.9925).abs() < 0.002, "{}", m.mean_identity);
+    // It keeps the quality courses of real reads. Models of format 20 had none, longer stretches, and still work.
+    assert!(m.stretch < 500 && m.courses.iter().any(|x| !x.is_empty()));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(fs::File::open(d.at("x.mimik")).unwrap()).read_to_string(&mut text).unwrap();
+    let with = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        change(&mut v);
+        let mut out = flate2::write::GzEncoder::new(fs::File::create(d.at("y.mimik")).unwrap(), flate2::Compression::fast());
+        out.write_all(v.to_string().as_bytes()).unwrap();
+        out.finish().unwrap();
+        Model::load(&d.at("y.mimik")).map_err(|e| e.to_string())
+    };
+    let old = with(&|v| {
+        v["format"] = 20.into();
+        let tables = v["profile"].as_object_mut().unwrap();
+        tables.remove("stretch");
+        tables.remove("courses");
+    });
+    let Profile::Nanopore(old) = old.unwrap().profile else { panic!("wrong platform") };
+    assert!(old.stretch == 500 && old.courses.is_empty());
+    let o = mimik(&d, "dna --reference g.fa --model y.mimik --coverage 1x --output y");
+    assert!(o.status.success(), "{}", said(&o));
+    let cases: [&dyn Fn(&mut serde_json::Value); 5] = [
+        &|v| v["format"] = 19.into(),
+        &|v| v["format"] = 22.into(),
+        &|v| v["profile"]["stretch"] = 0.into(),
+        &|v| v["profile"]["courses"] = vec![vec![vec![1u8]]].into(), // not one list for each read group
+        &|v| v["profile"]["courses"][3] = vec![vec![99u8]].into(),   // no such level
+    ];
+    for (i, change) in cases.iter().enumerate() { assert!(with(change).is_err(), "case {i}") }
 }
 
 #[test]
@@ -412,7 +442,7 @@ fn models_are_listed_and_described() {
     for row in ["broken unreadable - -", "short Illumina 50–60 bp Paired", "told Illumina 70 bp Paired"] { assert!(seen.contains(&row.into()), "{row} {seen:?}") }
     // By name and by path. What nobody recorded is said to be unknown.
     let told = rows(&list("models --info told", &d.at("m")));
-    assert!(["Test 1", "Instrument Test 1", "Chemistry not recorded", "Licence CC0", "Read lengths 2 x 70 bp (choose with --read-length)", "Model format 20"].iter().all(|x| told.contains(&x.to_string())), "{told:?}");
+    assert!(["Test 1", "Instrument Test 1", "Chemistry not recorded", "Licence CC0", "Read lengths 2 x 70 bp (choose with --read-length)", "Model format 21"].iter().all(|x| told.contains(&x.to_string())), "{told:?}");
     assert!(rows(&list("models --info m/short.mimik", &d.at("none"))).contains(&"Instrument not recorded".to_string()));
     let o = list("models --info nothing", &d.at("m"));
     assert!(o.status.code() == Some(1) && said(&o).contains("Unknown model") && said(&o).contains("short, told"), "{}", said(&o));
