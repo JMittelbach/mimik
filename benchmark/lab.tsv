@@ -13,3 +13,4 @@ time	commit	panel	seeds	endpoints within real variation	note
 2026-12-26 01:21	c8fb029-dirty	novaseq-6000-HG004	11,23	art 0/0 mimik 0/0	four-runs-c8fb029
 2026-12-26 04:40	e25de3b-dirty	miseq-lab	11,23	art 19/26 iss 19/26 mimik 24/26	four-runs-e25de3b
 2026-12-26 05:26	68eac1c-dirty	novaseq-x-lab	11,23	art 9/25 iss 8/25 mimik 14/25	four-runs-68eac1c
+2026-12-26 16:15	33507c2-dirty	novaseq-x-lab	11,23	art 9/25 iss 8/25 mimik 13/25	repeat at the 150 bases of the other tools; a first try was cut off by a power loss, unseen
