@@ -3,7 +3,7 @@ use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Ill
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
-use crate::net::{steer, Data, Mark, Net, Tick, ROWS};
+use crate::net::{steer, Data, Mark, Net, Tick, ROWS, WIDTH};
 use crate::rng::Rng;
 use crate::site::{self, Agreement, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
@@ -115,6 +115,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
         return Err(Problem::new("These reads do not look like untrimmed Illumina reads").file(bam).cause("their lengths vary too much or are too long").advice("Train on reads that were not trimmed.").into());
     }
     let cycles = supported[0];
+    memory::compare(super::simulate::AGREE * WIDTH * cycles, size_of::<(u32, u32, u8)>())?;
     let adapter = [0, 1].map(|m| consensus(&tails[m]).unwrap_or(ADAPTER[m].to_vec()));
     let cut = [0, 1].map(|m| called.get(&(m, cycles)).is_some_and(|x| trimmed(x, code(adapter[m][0]))));
 

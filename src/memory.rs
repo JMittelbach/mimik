@@ -77,7 +77,7 @@ fn field(text: &str, name: &str) -> Option<usize> {
     text.lines().find_map(|l| l.split_whitespace().next().filter(|&k| k == name).and(l.split_whitespace().nth(1)))?.parse().ok()
 }
 
-const ADVICE: &str = "Use a reference with only the sequences that the reads cover, or a computer with more memory.";
+const ADVICE: &str = "Use a reference with only the sequences that the reads cover, allow more with --memory, or use a computer with more memory.";
 
 /// Marks of this many reference bases: one bit each, and two counts for every 100.
 fn marks(bases: usize) -> usize { bases / 8 + bases * 8 / 100 }
@@ -99,6 +99,10 @@ pub fn plan(reference: &[Contig], sample: usize) -> Result<usize> {
     check(need, free, ADVICE)?;
     Ok(free.map_or(usize::MAX, |f| f - need))
 }
+
+/// Refuses a training that has no room to compare this many written bases with real ones. They are gathered twice, but fewer
+/// than half of the planned reads find a place, so once is what was measured.
+pub fn compare(bases: usize, each: usize) -> Result<()> { check(bases * each, free(), "Allow more with --memory, or use a computer with more memory.") }
 
 /// Most bases that a BAM of this size can hold. Even without any qualities worth storing, a base takes an eighth of a byte.
 pub fn most_bases(bam: &Path) -> usize { size(bam).saturating_mul(8) }

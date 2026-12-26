@@ -302,7 +302,7 @@ pub const SLOTS: usize = 4;
 pub fn slot(fallen: bool, wrong: bool) -> usize { 2 * fallen as usize + wrong as usize }
 
 /// Places read `WIDTH` times each to see how often reads agree.
-const AGREE: usize = 16_000;
+pub const AGREE: usize = 16_000;
 
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
 /// as errors gather at late cycles. Also counts bases like `Illumina::tilt`.

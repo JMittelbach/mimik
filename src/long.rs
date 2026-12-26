@@ -480,6 +480,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
     if alphabet.len() < 3 {
         return Err(Problem::new("The base qualities carry no information").file(bam).fact("Different values", alphabet.len()).advice("Use reads with real base qualities. PacBio CLR reads have none.").into());
     }
+    memory::compare(2 * TRIALS, size_of::<(u32, u8)>())?;
     let mut index = [0usize; 94];
     alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
     let mut below = 0;
