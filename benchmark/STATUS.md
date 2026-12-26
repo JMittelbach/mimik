@@ -7,7 +7,7 @@ Milestone one's audit and rules follow further down. This first part describes t
 In short:
 
 - **Better:** speed (2.0 to 2.3 times), variants missed with HiFi reads (now as with real ones), MiSeq, NovaSeq X, NextSeq 2000, Sequel II 11 kb, and ONT on held-out flow cells and on HG004.
-- **Not better:** ONT on HG002, HiSeq 2500 on HG002, Sequel II 15 to 20 kb on HG002, false indel calls with HiFi reads (now twice too many), and variant calling with NovaSeq reads, where Mimik and ART are both easier than real reads.
+- **Not better:** ONT on HG002, Sequel II 15 to 20 kb on HG002, false indel calls with HiFi reads (now twice too many), and variant calling with NovaSeq reads, where Mimik and ART are both easier than real reads.
 - **More runs** helped clearly on three of five platforms and never hurt on a held-out run. They cost nothing in training time. More reads of the same run and a larger network help little.
 - **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched. Fitting the small tables of the model to about 2,000 reads of that cell helps, as a test on three unseen cells shows. The tool cannot do this yet.
 
@@ -318,7 +318,7 @@ Every simulator learned from the same reads and ran with seeds 11 and 23. Each p
 
 | Platform | Real runs | Mimik within / closest | Before | Competitors within / closest |
 |---|---:|---:|---:|---|
-| HiSeq 2500 | 5 | 8 / **15** | 11 / 14 | **ART 9** / 9, **InSilicoSeq 9** / 7 |
+| HiSeq 2500 (repeated, see below) | 5 | **13 / 19** | 11 / 14 | ART 9 / 9, InSilicoSeq 9 / 5 |
 | NovaSeq 6000 | 1 | – / **22** | – / 22 | ART – / 6, InSilicoSeq failed |
 | Sequel II HiFi, 11 kb | 6 | **21 / 20** | 19 / 19 | CycSim 11 / 8 |
 | Sequel II HiFi, 15 to 20 kb | 6 | **12 / 20** | 16 / 18 | CycSim 11 / 7 |
@@ -341,31 +341,37 @@ HG004 is the mother of HG002, and its NovaSeq reads share flow cell HV3C3DSXX wi
 | Platform | Trained on | Mimik within / closest | Before | Competitors within / closest |
 |---|---|---:|---:|---|
 | NovaSeq 6000 | human, four runs | **19 / 24** | 20 / 24 | ART 12 / 9, InSilicoSeq failed |
-| NovaSeq X | four species, one run each | **14 / 19** | 10 / 17 | ART 9 / 8, InSilicoSeq 8 / 7 |
+| NovaSeq X (repeated, see below) | four species, one run each | **13 / 19** | 10 / 17 | ART 9 / 8, InSilicoSeq 8 / 7 |
 | NextSeq 2000 | yeast, two runs | **16 / 20** | 12 / 15 | ART 11 / 8, InSilicoSeq 10 / 6 |
 | MiSeq 2 x 301 | *E. coli*, four runs | **24 / 22** | 21 / 12 | ART 19 / 9, InSilicoSeq 19 / 8 |
 
-**Held-out runs of the training samples**, which guided the development: HiSeq 19 of 26 (before 15), NovaSeq 6000 9 (10, both with the one-run model), Sequel II 11 kb 22 of 25 (21) and 20 kb 23 (23), ONT SUP 21 (10). Limits differ between panels, so these numbers cannot be compared across platforms.
+**Held-out runs of the training samples**, which guided the development: HiSeq 18 of 26 (before 15), NovaSeq 6000 9 (10, both with the one-run model), Sequel II 11 kb 22 of 25 (21) and 20 kb 23 (23), ONT SUP 21 (10). Limits differ between panels, so these numbers cannot be compared across platforms.
 
 `pixi run --locked summary` prints these with the error rates. Each panel folder holds all measures in `mimik.md`.
 
-### Scores to repeat
+### Scores repeated with equal read length
 
-A review found that Mimik ignored `--read-length` and always wrote the longest length of its model. The scorer now refuses unequal amounts. Of 32 saved panels it refuses four, whose scores above stay provisional until they are repeated:
+A review found that Mimik ignored `--read-length` and always wrote the longest length of its model. The scorer now refuses unequal amounts. It refused four of 32 saved panels. Three were repeated with reads of one length for all tools, with the same models and seeds, and the fourth (hiseq-2500) had been replaced before. All other panels pass.
 
-| Panel | Asked for | Written | Affected |
-|---|---:|---|---|
-| hiseq-2500-38 (HG002) | 249 | Mimik 250 | Mimik's 8 / 15 of HiSeq 2500 |
-| novaseq-x-lab | 151 | ART and InSilicoSeq 150 | their 9 / 8 and 8 / 7 of NovaSeq X. Real runs have 150 and 151 |
-| hiseq-2500-train | 250 | ART and InSilicoSeq 249 | competitors on held-out runs. Mimik's 19 of 26 is not affected |
-| hiseq-2500 | 249 | Mimik 250 | superseded by hiseq-2500-38 |
+| Panel | Length before | Now | Mimik within / closest before | Now |
+|---|---|---:|---:|---:|
+| hiseq-2500-38 (HG002) | Mimik 250, others 249 | 249 | 8 / 15 | **13 / 19** of 26 |
+| novaseq-x-lab | Mimik 151, others 150 | 150 | 14 / 19 | **13 / 19** of 25 |
+| hiseq-2500-train (development) | Mimik 250, others 249 | 249 | 19 of 26 | **18** of 26 |
 
-The number of reads was right in all of them, and all other panels pass. Without `--read-length`, reads are the same as before. Illumina runs now hold up to 1.7% more pairs for the same `--coverage` (NextSeq 2000), because adapters no longer count as depth.
+The reads of the other tools are the same as before and so are their counts within real variation.
+
+- **HiSeq 2500 rose because of one base.** The 250th base is wrong in 11 to 12% of real HiSeq reads and the 249th in 4%. The HG002 reads end at 249, so Mimik lost points for a base that they do not have. Without it, 67.8% of its reads are free of errors (before 59.9%, real 69.1%). The column *Before* of the table above still holds reads of 250.
+- **NovaSeq X lost one measure by a hair:** GC coverage is off by 0.0698, as much as the limit. It was 0.0697.
+- **Found on the way: Mimik exaggerates that 250th base.** 19.5% are wrong (135,809 reads) for 11 to 12% in real runs. Errors that repeat the base before are about as frequent as in real reads, other errors are several times too frequent. The reads used for training do not show this, so the fault is in the model or in writing. It is not fixed. Reads of up to 249 bases are not affected. The last base of NovaSeq 6000, NovaSeq X, NextSeq 2000 and MiSeq lies between or next to the real runs.
+- A first try of the HG002 score was cut off when the computer lost power. Nothing of it was seen. The two files that list every use of the test samples name it.
+
+Without `--read-length`, reads are the same as before. Illumina runs now hold up to 1.7% more pairs for the same `--coverage` (NextSeq 2000), because adapters no longer count as depth.
 
 ### What does not work well
 
 - **A new flow cell can lie outside what the model writes.** On HG002, ONT SUP reaches 1 of 25 measures and HAC 0. Mimik writes 3,227 (SUP) and 7,007 (HAC) substitutions per Mb for 5,084 and 9,462 real ones. The training flow cells vary by a factor of 1.7 among themselves, and a model writes their average. On HG004, whose cells are close to that average, SUP reaches 15. Both HG002 cells also hold one library, which makes the limits narrow.
-- **HiSeq 2500 on HG002** got worse on *within*, from 11 to 8, below ART and InSilicoSeq. Mimik writes 5,380 substitutions per Mb for 3,387. The HG005 runs it learned from have 5,158, with longer fragments and lower qualities.
+- **HiSeq 2500 on HG002** has too many errors. Mimik writes 4,862 substitutions per Mb for 3,387. The HG005 runs it learned from have 5,158, with longer fragments and lower qualities.
 - **Sequel II HiFi of 15 to 20 kb on HG002** got worse on *within*, from 16 to 12. Mimik inserts 2,076 bases per Mb for 1,093, as its training runs do (1,785 to 2,281).
 - **Reads can still be recognised.** On held-out runs a classifier scores 0.58 to 0.63 on short windows and 0.76 to 0.88 on whole long reads, and 0.61 to 0.95 on Illumina pairs. Real runs against each other score 0.50 to 0.68, and 0.89 on MiSeq.
 - **Coverage.** Mimik spreads reads evenly except for GC. Real coverage varies more.
@@ -392,7 +398,7 @@ Single thread, in Mb per second: ART 11 to 13, Mimik about 3, InSilicoSeq 0.3. O
 
 ### Every use of HG002
 
-[hg002.tsv](hg002.tsv) lists 21 scorings since the network was built, seven of them the final scores of this round. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
+[hg002.tsv](hg002.tsv) lists 22 scorings since the network was built, seven of them the final scores of this round and one the repeat of HiSeq 2500. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
 
 - The first HiSeq score of the network was 6 of 26. Competitors had learned from an older, cleaner set of reads. All tools now share one set.
 - InSilicoSeq once scored 3 of 26 because this benchmark fed it shortened reads. The fair figure is 9.
