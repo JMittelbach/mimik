@@ -371,4 +371,25 @@ fn broken_models_are_refused() {
         let o = changed(change);
         assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use model"), "case {i}: {:?} {}", o.status.code(), said(&o));
     }
+    // Files that are no model at all. The last one is small and unpacks to more than a model can hold.
+    let packed = |text: &mut dyn Read| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::copy(text, &mut out).unwrap();
+        out.finish().unwrap()
+    };
+    let good = packed(&mut text.as_bytes());
+    let files: [(Vec<u8>, &str); 7] = [
+        (b"not packed".to_vec(), "damaged"),
+        (good[..good.len() / 2].to_vec(), "damaged"),
+        (packed(&mut &b"[1, 2]"[..]), "not that of a model"),
+        (packed(&mut &br#"{"format":20,"mimik":"x"}"#[..]), "profile"),
+        (packed(&mut &br#"{"format":3,"profile":{"platform":"illumina","tables":1}}"#[..]), "format 3 is not supported"),
+        (packed(&mut text.replace("illumina", "abacus").as_bytes()), "unknown platform abacus"),
+        (packed(&mut std::io::repeat(b' ').take(300 << 20)), "unpacks to more"),
+    ];
+    for (bytes, why) in files {
+        fs::write(d.at("bad.mimik"), bytes).unwrap();
+        let o = mimik(&d, "dna --reference g.fa --model bad.mimik --coverage 1x --output x --overwrite --seed 1");
+        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use model") && said(&o).contains(why), "{why}: {}", said(&o));
+    }
 }
