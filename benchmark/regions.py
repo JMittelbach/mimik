@@ -152,10 +152,10 @@ def panel(profile, pairs=20000, bases=20_000_000):
             for name, records in zip(local, zip(*reads[:keep])):
                 (folder / name).write_text("".join(records))
             if not (folder / "metrics.json").exists():
-                evaluate(folder, local, preset, ref, (), mask)
+                evaluate(folder, local, preset, ref, (), mask, wanted=None)
             names.append(folder.name)
     from windows import compete
-    tools, failed, insert = compete(root, profile, preset, ref, mask, bases, cycles, pairs, Path(os.environ["CONDA_PREFIX"]).parent)
+    tools, failed, insert, cycles = compete(root, profile, preset, ref, mask, bases, cycles, pairs, Path(os.environ["CONDA_PREFIX"]).parent)
     publish(root, preset, names, tools, failed=failed, masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles, insert=insert)
 
 

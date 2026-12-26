@@ -203,8 +203,8 @@ def test(profile, spec):
         reads = mapped(bam)[:PAIRS]
         write(folder, ["r1.fq", "r2.fq"], reads)
         cycles = max(cycles, len(reads[0][0].split("\n")[1]))
-        evaluate(folder, ["r1.fq", "r2.fq"], "sr", ref, (), mask)
-    names, failed, insert = compete(root, profile, "sr", ref, mask, 0, cycles, PAIRS, Path(os.environ["CONDA_PREFIX"]).parent)
+        evaluate(folder, ["r1.fq", "r2.fq"], "sr", ref, (), mask, wanted=None)
+    names, failed, insert, cycles = compete(root, profile, "sr", ref, mask, 0, cycles, PAIRS, Path(os.environ["CONDA_PREFIX"]).parent)
     publish(root, "sr", spec["test"], names, failed=failed, masked=True, target=dict(bases=2 * PAIRS * cycles), pairs=PAIRS, cycles=cycles, insert=insert)
 
 

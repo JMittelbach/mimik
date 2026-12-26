@@ -16,6 +16,7 @@ from downstream import assembly, polyester, quantify, remap, transcripts
 from metrics import alignments, reads, mask_region
 from run import measure
 from sv import call, variants
+from workload import check
 
 
 def prepare(root, chrom):
@@ -89,12 +90,15 @@ def extract(path, folder, paired):
     return len(groups)
 
 
-def evaluate(folder, files, preset, ref, junctions, mask=None):
+def evaluate(folder, files, preset, ref, junctions, mask=None, *, wanted):
+    """Scores one set of reads. `wanted` is the amount that a tool was asked for, or None for real reads."""
+    summary = reads([folder / f for f in files])
+    if wanted is not None:
+        check(folder.name, summary, wanted)
     if preset == "splice:sr":
         quantify(folder, files)
     if preset == "sr":
         remap(folder, files, ref, mask)
-    summary = reads([folder / f for f in files])
     cost = measure(
         folder, ["minimap2", "-t", "2", "-ax", preset, "../ref.fa", *files], "map.sam", "map"
     )
@@ -164,7 +168,7 @@ def main():
                             if line_no >= 4 * (5000 if paired else 100):
                                 break
                             out.write(line)
-                rows.append(evaluate(sub, [p.name for p in paths], preset, ref, junctions, substitution_mask))
+                rows.append(evaluate(sub, [p.name for p in paths], preset, ref, junctions, substitution_mask, wanted=None))
             if not paired:
                 files = sorted(p.name for p in folder.glob("*.fq"))
                 measure(
@@ -201,7 +205,7 @@ def main():
                     "short",
                 ]
                 measure(sub, cmd, "stdout.log", "generate")
-                files = ["short1.fq", "short2.fq"]
+                files, wanted = ["short1.fq", "short2.fq"], dict(cycles=150, pairs=5000)
             elif not paired:
                 model, identity = (
                     ("pacbio2021", "99,100,1")
@@ -227,10 +231,11 @@ def main():
                     identity,
                 ]
                 measure(sub, cmd, "long.fq", "generate")
-                files = ["long.fq"]
+                files, wanted = ["long.fq"], dict(bases=3 * sum(map(len, ref.values())))
             else:
                 files = polyester(sub, seed)
-            rows.append(evaluate(sub, files, preset, ref, junctions, substitution_mask))
+                wanted = dict(cycles=63, pairs=sum(map(int, (sub / "requested.txt").read_text().split())))
+            rows.append(evaluate(sub, files, preset, ref, junctions, substitution_mask, wanted=wanted))
         with report.open("a") as out:
             for a, b in combinations(rows, 2):
                 gap = abs(a["identity"] - b["identity"]) * 100

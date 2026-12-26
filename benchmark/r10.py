@@ -95,7 +95,7 @@ def main():
                         r=calls[mode][m][name]
                         qual=pysam.array_to_qualitystring(r.get_forward_qualities())
                         print("@"+name,r.get_forward_sequence(),"+",qual,sep="\n",file=out)
-                row=evaluate(folder,["reads.fq"],"map-ont",ref,(),mask)
+                row=evaluate(folder,["reads.fq"],"map-ont",ref,(),mask,wanted=None)
                 ids[mode]=primary_identity(folder/"map.sam")
                 matches,aligned=map(sum,zip(*ids[mode].values()))
                 if (matches,aligned)!=(row["counts"]["match"],row["counts"]["aligned"]):

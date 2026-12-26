@@ -13,7 +13,6 @@ import pysam
 
 from acquire import DATA, acquire
 from development import evaluate, extract, hg_mask, prepare
-from metrics import reads
 from run import measure
 from score import PANELS, publish
 
@@ -91,12 +90,6 @@ def generate(folder, tool, seed, size, env):
     return files
 
 
-def check(summary):
-    """A tool can deliver the requested count with truncated reads and still exit zero."""
-    if summary["lengths"]["50"] != CYCLES or abs(summary["reads"] - 2 * PAIRS) > 0.05 * 2 * PAIRS:
-        raise ValueError(f"unmatched workload, {summary['reads']} reads of median {summary['lengths']['50']}")
-
-
 def job(root, name, tool, seed, size, env):
     folder = root / name
     folder.mkdir(exist_ok=True)
@@ -108,11 +101,9 @@ def job(root, name, tool, seed, size, env):
         # Keep a crash as a result. Other tools can still be compared.
         (folder / "failed.json").write_text(json.dumps(dict(exit=error.returncode)))
         return name, False
-    if tool:
-        check(reads([folder / f for f in files]))
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         ref = {r.name: r.sequence for r in f}
-    evaluate(folder, files, "sr", ref, (), hg_mask(ref))
+    evaluate(folder, files, "sr", ref, (), hg_mask(ref), wanted=dict(cycles=CYCLES, pairs=PAIRS) if tool else None)
     return name, True
 
 

@@ -19,6 +19,7 @@ from development import evaluate
 from regions import preset_of, ROOT as TRAINED, truth
 from run import measure
 from score import PANELS, publish
+from workload import check
 
 DEPTH, PAIRS = 10, 20000
 CYCSIM_BASES = 120e6  # its training needs about 35 bytes per base, and more than 6 GB is not available
@@ -152,8 +153,6 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
     mean, sd = map(str, insert)
     if tool == "art":
         profiles = sorted(p.name for p in (folder.parent / "training").glob("art*R[12].txt"))
-        with pysam.FastxFile(str(folder.parent / "training/fq/train_1.fq")) as f:
-            cycles = min(cycles, len(next(f).sequence))  # ART cannot write longer reads than it learned from
         # ART counts reads per sequence, so unequal chromosomes need a depth instead.
         amount = ["-c", str(pairs // len(contigs))] if len(set(contigs)) == 1 else ["-f", f"{2 * pairs * cycles / sum(contigs):.4f}"]
         measure(folder, ["art_illumina", "-1", f"../training/{profiles[0]}", "-2", f"../training/{profiles[1]}", "-i",
@@ -172,6 +171,11 @@ def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
         (TRAINED / profile / "competitors").mkdir(exist_ok=True)
         (root / "training").symlink_to(TRAINED / profile / "competitors")
     insert = learn(root / "training", profile, env, cycles)
+    if preset == "sr":
+        # Competitors cannot write longer reads than they learned from, so then every tool writes that length.
+        with pysam.FastxFile(str(root / "training/fq/train_1.fq")) as f:
+            cycles = min(cycles, len(next(f).sequence))
+    wanted = dict(cycles=cycles, pairs=pairs) if preset == "sr" else dict(bases=bases)
     names, failed = [], []
     for tool in ("art", "iss") if preset == "sr" else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):
         for seed in ("11", "23"):
@@ -179,13 +183,15 @@ def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
             folder = root / name
             folder.mkdir(exist_ok=True)
             try:
-                if not (folder / "metrics.json").exists():
-                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, [len(s) for s in ref.values()]), preset, ref, (), mask)
+                if (folder / "metrics.json").exists():
+                    check(f"{root.name}/{name}", json.loads((folder / "metrics.json").read_text()), wanted)
+                else:
+                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, [len(s) for s in ref.values()]), preset, ref, (), mask, wanted=wanted)
                 names.append(name)
             except CalledProcessError as error:
                 print(name, "failed", error.returncode, flush=True)
                 failed.append(name)
-    return names, failed, insert
+    return names, failed, insert, cycles
 
 
 def again(profile):
@@ -200,9 +206,9 @@ def again(profile):
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         ref = {r.name: r.sequence for r in f}
     bases = 2 * info["pairs"] * info["cycles"]
-    names, failed, insert = compete(root, profile, info["preset"], ref, hg_mask(ref), bases, info["cycles"], info["pairs"],
+    names, failed, insert, cycles = compete(root, profile, info["preset"], ref, hg_mask(ref), bases, info["cycles"], info["pairs"],
                                     Path(os.environ["CONDA_PREFIX"]).parent)
-    publish(root, info["preset"], info["real"], names, failed=failed, masked=True, pairs=info["pairs"], cycles=info["cycles"], insert=insert)
+    publish(root, info["preset"], info["real"], names, failed=failed, masked=True, pairs=info["pairs"], cycles=cycles, insert=insert)
 
 
 def build(profile, sample="HG002"):
@@ -244,8 +250,8 @@ def build(profile, sample="HG002"):
         files = [f"r{i + 1}.fq" for i in range(len(reads[0]))]
         for name, records in zip(files, zip(*reads)):
             (folder / name).write_text("".join(records))
-        evaluate(folder, files, preset, ref, (), mask)
-    names, failed, insert = compete(root, profile, preset, ref, mask, yield_, cycles, PAIRS, env)
+        evaluate(folder, files, preset, ref, (), mask, wanted=None)
+    names, failed, insert, cycles = compete(root, profile, preset, ref, mask, yield_, cycles, PAIRS, env)
     publish(root, preset, sorted(runs), names, failed=failed, masked=True, target=dict(bases=yield_), pairs=PAIRS,
             cycles=cycles, insert=insert)
 

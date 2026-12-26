@@ -78,6 +78,10 @@ To add a packaged competitor, register its command and ordered read filenames in
 - Transfer uses complete FASTQ quartets from the first 4 MiB of each compressed archive. This is a convenience sample. CycSim receives a target equal to the real base count and may overshoot. Report observed counts. No assumptions of read order randomness, strain identity or chemistry equivalence apply.
 - The smoke suite uses a 50 kb seed-42 chromosome with two positive-strand transcripts. Stress seed 75 combines 25% and 75% expected GC segments, a duplicated block, a gap and homopolymer and tandem repeats. ART masking is explicitly disabled in stress. Synthetic results cannot validate a real profile.
 
+## Equal amounts
+
+Every score of simulated reads starts with a check of what was asked for ([workload.py](workload.py)): Illumina reads must all have the requested length and long reads the requested bases, both within 2% of the amount, or one long read. A panel whose competitors differ is refused as well. When competitors learned from shorter reads than a panel asks for, all tools write the shorter length.
+
 ## Metrics
 
 Read counts include both mates. Length quantiles use the nearest sorted index and N50 uses cumulative bases. Primary alignment identity is exact matches divided by matches, substitutions and inserted and deleted bases. Report pooled and arithmetic mean per mapped read. Include MAPQ 0 and ambiguous symbols by literal equality. Report clips separately and classify skipped intervals against zero-based half-open junctions. Supplementary records are counted separately.

@@ -16,6 +16,7 @@ from development import evaluate, hg_mask, prepare
 from metrics import alignments, reads
 from run import measure
 from score import PANELS, publish
+from workload import check
 
 ARMS = "chr2L", "chr2R", "chr3L", "chr3R", "chr4", "chrX"
 A4 = {f"CM01054{i}.1": f"A4_{arm}" for i, arm in enumerate(("X", "2L", "2R", "3L", "3R", "4"), 1)}
@@ -65,6 +66,8 @@ def job(root, name, preset, tool, seed, target):
                 if i // BLOCK % 2 == int(half):
                     print(f"@{r.name}\n{r.sequence}\n+\n{r.quality}", file=out)
     summary = reads([folder / "reads.fq"])
+    if tool:
+        check(name, summary, dict(bases=target["bases"]))
     with MAPPING:
         measure(folder, ["minimap2", "-t", "2", "-ax", preset, "../ref.fa", "reads.fq"], "map.sam", "map")
     row = dict(**summary, **alignments(folder / "map.sam", ref))
@@ -103,7 +106,7 @@ def human(root, training, env):
             (folder / "reads.fq").write_text("".join(cells[name]))
         else:
             simulate(folder, "cycsim", int(name.split("-")[1]), dict(bases=bases), len(ref["chr"]))
-        evaluate(folder, ["reads.fq"], "map-hifi", ref, (), hg_mask(ref))
+        evaluate(folder, ["reads.fq"], "map-hifi", ref, (), hg_mask(ref), wanted=None if name in cells else dict(bases=bases))
     publish(root, "map-hifi", sorted(cells), tools, masked=True, target=dict(bases=bases))
 
 

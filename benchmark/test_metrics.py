@@ -367,11 +367,51 @@ class Controls(unittest.TestCase):
             extract(write("ACGA"), self.root, True)
 
     def test_truncated_simulation_is_rejected(self):
-        from illumina import check
-        check(dict(reads=10000, lengths={"50": 249}))
-        for bad in [dict(reads=10000, lengths={"50": 25}), dict(reads=9000, lengths={"50": 249})]:
+        from workload import check
+        row = lambda counts: dict(reads=sum(counts.values()), bases=sum(n * x for n, x in counts.items()), length_counts={str(n): x for n, x in counts.items()})
+        pairs, bases = dict(cycles=249, pairs=5000), dict(bases=1_000_000)
+        check("art", row({249: 9998}), pairs)
+        # One read may cross the total, here 7% of it.
+        for good in ({10_000: 100}, {10_000: 98}, {30_000: 1, 10_000: 100}, {70_000: 1, 10_000: 100}):
+            check("cycsim", row(good), bases)
+        for bad, wanted in [({250: 10000}, pairs), ({248: 10000}, pairs), ({249: 9999, 35: 1}, pairs), ({249: 9700}, pairs), ({249: 10300}, pairs),
+                            ({10_000: 97}, bases), ({10_000: 104}, bases), ({100: 9}, dict(reads=10))]:
+            with self.assertRaisesRegex(ValueError, "unmatched workload: tool"):
+                check("tool", row(bad), wanted)
+
+    def test_scorer_refuses_unequal_amounts_before_mapping(self):
+        from development import evaluate
+        fq = lambda n, size: "".join(f"@r{i}\n{'A' * size}\n+\n{'I' * size}\n" for i in range(n))
+        for name in ("a.fq", "b.fq"):
+            (self.root / name).write_text(fq(20, 50))
+        for wanted in (dict(cycles=49, pairs=20), dict(cycles=50, pairs=30)):
             with self.assertRaisesRegex(ValueError, "unmatched"):
-                check(bad)
+                evaluate(self.root, ["a.fq", "b.fq"], "sr", {"chr": "A" * 500}, (), wanted=wanted)
+        self.assertFalse((self.root / "map.sam").exists() or (self.root / "metrics.json").exists())
+        # Whoever scores must say what was asked for.
+        with self.assertRaises(TypeError):
+            evaluate(self.root, ["a.fq", "b.fq"], "sr", {"chr": "A" * 500}, ())
+
+    def test_panel_with_unequal_competitors_is_refused(self):
+        import json
+        from score import baselines
+        info = dict(preset="sr", cycles=250, pairs=100, real=["run"], baselines=["art-1", "art-2"])
+        for name, size in (("run", 250), ("art-1", 250), ("art-2", 249)):
+            (self.root / name).mkdir()
+            (self.root / name / "metrics.json").write_text(json.dumps(dict(reads=200, bases=200 * size, length_counts={str(size): 200})))
+        with self.assertRaisesRegex(ValueError, "art-2 has reads of 249 bases instead of 250"):
+            baselines(self.root, info)
+        self.assertEqual(len(baselines(self.root, dict(info, baselines=["art-1"]))["art"]), 1)
+
+    def test_depth_leaves_out_adapters(self):
+        import gzip
+        import json
+        from workload import genomic
+        insert = [0.0] * 201
+        insert[0], insert[50], insert[200] = 9, 1, 1  # no fragment is empty
+        with gzip.open(self.root / "m", "wt") as f:
+            json.dump(dict(profile=dict(insert=insert)), f)
+        self.assertEqual((genomic(self.root / "m", 100), genomic(self.root / "m", 50)), (0.75, 1))
 
     def scored(self, sam, ref, mask=None, qualities=None):
         """A complete row as the scoring command stores it."""

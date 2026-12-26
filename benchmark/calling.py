@@ -22,6 +22,7 @@ from acquire import DATA, REGISTRY, digest
 from regions import preset_of
 from run import measure
 from score import PANELS
+from workload import amount, check, genomic
 
 ROOT = PANELS.parent / "calling"
 FLANK = 25_000  # reads from outside the regions are missing near the edges
@@ -100,7 +101,7 @@ def halves(path, regions, paired, depth, size):
 def simulate(folder, tool, seed, profile, model, depth, sizes, cycles, panel):
     """Reads of both haplotypes at half the depth each."""
     if tool == "mimik":
-        measure(folder, [str(Path("target/release/mimik").resolve()), "dna", "--reference", "../h1.fa", "../h2.fa", "--model", model, "--coverage", f"{depth:.4f}", "--seed", str(seed),
+        measure(folder, [str(Path("target/release/mimik").resolve()), "dna", "--reference", "../h1.fa", "../h2.fa", "--model", model, "--coverage", f"{depth * (genomic(model, cycles) if cycles else 1):.4f}", "--seed", str(seed),
                          "--threads", "2", "--output", "m", *(["--read-length", str(cycles)] if cycles else [])], "sim.txt", "generate")
         return ["m_R1.fastq.gz", "m_R2.fastq.gz"] if cycles else ["m.fastq.gz"]
     train, files = (PANELS / panel / "training").resolve(), defaultdict(list)
@@ -238,6 +239,9 @@ def main(profile, model, sample="HG003", depth=15):
             fresh = not folder.exists()
             folder.mkdir(exist_ok=True)
             files = simulate(folder, tool, seed, profile, str(Path(model).resolve()), depth, sizes, cycles, f"{profile}-38") if fresh else []
+            if fresh:
+                bases = depth * sum(sizes.values())
+                check(folder.name, amount(folder / f for f in files), dict(cycles=cycles, pairs=bases / 2 / cycles) if paired else dict(bases=bases))
             result[folder.name] = call(folder, files, profile)
             print(folder.name, flush=True)
     (root / "calls.json").write_text(json.dumps(result))

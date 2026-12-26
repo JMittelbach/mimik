@@ -9,7 +9,7 @@ In short:
 - **Better:** speed (2.0 to 2.3 times), variants missed with HiFi reads (now as with real ones), MiSeq, NovaSeq X, NextSeq 2000, Sequel II 11 kb, and ONT on held-out flow cells and on HG004.
 - **Not better:** ONT on HG002, HiSeq 2500 on HG002, Sequel II 15 to 20 kb on HG002, false indel calls with HiFi reads (now twice too many), and variant calling with NovaSeq reads, where Mimik and ART are both easier than real reads.
 - **More runs** helped clearly on three of five platforms and never hurt on a held-out run. They cost nothing in training time. More reads of the same run and a larger network help little.
-- **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched.
+- **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched. Fitting the small tables of the model to about 2,000 reads of that cell helps, as a test on three unseen cells shows. The tool cannot do this yet.
 
 This round worked on ONT accuracy, speed, variant calling and realism. Development used HG003, HG005, HG006, HG007 and the normal tissue of HG008, and bacteria and yeasts for NovaSeq X, NextSeq 2000 and MiSeq.
 
@@ -286,6 +286,28 @@ Rules, fixed before the first result:
 - **Variety.** The spread of five simulations of the average model and of the five single cells, against the spread of the eight real cells.
 - **Decision.** An arm is better only if it wins on both measures, on SUP and on HAC, by more than the difference between seeds. *Fitted* decides whether users should be able to fit a model to their own reads. *Closest* and the variety decide whether a model should hold several cells. If neither wins, the design stays as it is.
 
+**Result: one shared model that users can fit to their own reads**
+
+Means over the three unseen cells. The classifier scores 0.5 when it cannot tell simulated from real windows. A gap of 1 is the usual distance between two real cells. Lower is better for both.
+
+| Tables set to | SUP windows | SUP gap | HAC windows | HAC gap | Decision |
+|---|---:|---:|---:|---:|---|
+| average of five cells (today) | 0.684 | 1.18 | 0.666 | 1.30 | stays the default |
+| one random cell | 0.704 | 1.27 | 0.674 | 1.41 | worse everywhere |
+| the closest of five cells | 0.675 | 1.04 | 0.673 | 1.16 | fails on HAC |
+| the cell itself, 2,100 to 2,800 reads | **0.665** | **0.87** | **0.662** | **1.05** | wins on all four |
+| the cell itself, 300 reads | 0.671 | 1.37 | 0.669 | 1.17 | fails |
+| real reads of the cell | 0.504 | 0.60 | 0.498 | 0.46 | |
+
+- **Fitting to a cell works.** It closes about half of the avoidable gap on SUP and a third on HAC, mostly in qualities, error-free reads and error rates. Without the two length measures it still falls from 1.21 to 0.93 and from 1.34 to 1.12. It wins on 19 of 25 and 17 of 24 measures.
+- **The win on HAC windows is thin:** 0.004 for 0.003 between seeds, and nearly all of it comes from PAY12990.
+- **300 reads are too few.** A few poor or good reads then decide the error rate: 5,378 substitutions per Mb for 3,820 real ones, and 1,874 for 2,830. How many are enough between 300 and 2,100 was not tested.
+- **Learning from several cells is right even when one is written.** The average is nearer to an unknown cell than a random single one.
+- **The average varies too little.** Five simulations spread 0.4 times as much as real cells, five single cells 0.8 times. Whoever tests how a pipeline copes with good and bad runs needs several cells. The rules do not make this the default, as the closest cell did not win on HAC.
+- **It does not make reads much harder to recognise.** Most of the distance between 0.68 and 0.50 remains, so it lies in how errors and qualities follow each other within a read and not in the level of the flow cell.
+
+The machine lost power after 30 of 76 sets. The tools were rebuilt, and two sets written again were identical, so all sets are comparable.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
@@ -325,6 +347,19 @@ HG004 is the mother of HG002, and its NovaSeq reads share flow cell HV3C3DSXX wi
 
 `pixi run --locked summary` prints these with the error rates. Each panel folder holds all measures in `mimik.md`.
 
+### Scores to repeat
+
+A review found that Mimik ignored `--read-length` and always wrote the longest length of its model. The scorer now refuses unequal amounts. Of 32 saved panels it refuses four, whose scores above stay provisional until they are repeated:
+
+| Panel | Asked for | Written | Affected |
+|---|---:|---|---|
+| hiseq-2500-38 (HG002) | 249 | Mimik 250 | Mimik's 8 / 15 of HiSeq 2500 |
+| novaseq-x-lab | 151 | ART and InSilicoSeq 150 | their 9 / 8 and 8 / 7 of NovaSeq X. Real runs have 150 and 151 |
+| hiseq-2500-train | 250 | ART and InSilicoSeq 249 | competitors on held-out runs. Mimik's 19 of 26 is not affected |
+| hiseq-2500 | 249 | Mimik 250 | superseded by hiseq-2500-38 |
+
+The number of reads was right in all of them, and all other panels pass. Without `--read-length`, reads are the same as before. Illumina runs now hold up to 1.7% more pairs for the same `--coverage` (NextSeq 2000), because adapters no longer count as depth.
+
 ### What does not work well
 
 - **A new flow cell can lie outside what the model writes.** On HG002, ONT SUP reaches 1 of 25 measures and HAC 0. Mimik writes 3,227 (SUP) and 7,007 (HAC) substitutions per Mb for 5,084 and 9,462 real ones. The training flow cells vary by a factor of 1.7 among themselves, and a model writes their average. On HG004, whose cells are close to that average, SUP reaches 15. Both HG002 cells also hold one library, which makes the limits narrow.
@@ -345,7 +380,7 @@ Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads j
 
 - The same seed gives identical reads with 1 and 3 threads on all ten platforms, checked again for each model replaced today.
 - Reads that map with confidence lie inside the origin stated in their header. The exceptions are clipped alignments at the right place and perfect copies elsewhere. A read that folds back lists both parts.
-- 43 Rust and 45 Python tests pass from a clean clone.
+- 55 Rust and 50 Python tests pass from a clean clone.
 
 ### Speed and memory
 

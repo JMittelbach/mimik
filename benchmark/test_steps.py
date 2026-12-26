@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "research"))
+sys.path.append(str(Path(__file__).resolve().parent.parent / "research"))  # last, as both folders have a scaling.py
 from steps import run, whole
 
 

@@ -38,7 +38,7 @@ def score(k, name, model=None, seed=None):
 def fill(d, k, name, model, seed, evaluate, ref, mask):
     if model: run(f'{EXE} dna --reference {CELLS}/ref.fa --model {model} --coverage 12x --output {d}/r --seed {seed} --threads 2 --overwrite 2>{d}/write.log && gzip -dc {d}/r.fastq.gz > {d}/r.fq && rm {d}/r.fastq.gz')
     else: shutil.copy(HOME/k/f'{name}.fq', d/'r.fq')
-    evaluate(d, ['r.fq'], 'map-ont', ref, (), mask)
+    evaluate(d, ['r.fq'], 'map-ont', ref, (), mask, wanted=dict(bases=12 * sum(map(len, ref.values()))) if model else None)
     run(f"samtools view -b -F 2308 -o {d}/r.bam {d}/map.sam && {os.environ['EXPORT']} {d}/r.bam {CELLS}/ref.fa {CELLS}/truth.bin {d}/r >{d}/export.log 2>&1 && rm {d}/map.sam {d}/r.bam {d}/r.fq")
 def arms(k, c, gap):
     """Simulated or real sets for one unseen cell, by arm. The closest cell is chosen on the first half."""

@@ -136,7 +136,7 @@ def main():
                 ]
                 measure(folder, cmd, "stdout.log", "generate")
                 measure(folder, ["samtools", "fastq", "-n", "truth.bam"], "reads.fq", "convert")
-            row = evaluate(folder, ["reads.fq"], "map-ont", ref, set())
+            row = evaluate(folder, ["reads.fq"], "map-ont", ref, set(), wanted=None if label == "real" else dict(bases=bases))
             if label == "real":
                 bases = row["bases"]
             with (root / "summary.jsonl").open("a") as out:

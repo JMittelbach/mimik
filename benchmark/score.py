@@ -16,6 +16,8 @@ from statistics import median
 
 from scipy.stats import wasserstein_distance
 
+import workload
+
 PANELS = Path("data/panel").resolve()
 
 
@@ -196,6 +198,20 @@ def show(rows, info):
     return "\n".join(lines)
 
 
+def baselines(root, info):
+    """Scores of the competitors by tool. All must have written what the panel asks for."""
+    groups = {}
+    for name in info["baselines"]:
+        row = json.loads((root / name / "metrics.json").read_text())
+        workload.check(f"{root.name}/{name}", row, wanted(root, info))
+        groups.setdefault(name.rsplit("-", 1)[0], []).append(row)
+    return groups
+
+
+def wanted(root, info):
+    return workload.of(info, json.loads((root / info["real"][0] / "metrics.json").read_text()))
+
+
 def candidate(root, info, name, files, command):
     from development import evaluate, hg_mask
     from run import measure
@@ -222,7 +238,7 @@ def candidate(root, info, name, files, command):
             mask[contig], data = data[:len(seq)], data[len(seq):]
     elif info.get("masked"):
         mask = hg_mask(ref)
-    row = evaluate(folder, local, info["preset"], ref, (), mask)
+    row = evaluate(folder, local, info["preset"], ref, (), mask, wanted=wanted(root, info))
     if cost:
         cost["bases_per_s"] = row["bases"] / cost["wall_s"]
         (folder / "cost.json").write_text(json.dumps(cost))
@@ -241,15 +257,13 @@ def main(args):
     args = args[:args.index("--")] if "--" in args else args
     if len(args) == 2:
         raise SystemExit("Name the FASTQ files to score")
+    groups = baselines(root, info)
     if len(args) > 2:
         candidate(root, info, args[1], args[2:], command)
 
     def load(name):
         return json.loads((root / name / "metrics.json").read_text())
 
-    groups = {}
-    for name in info["baselines"]:
-        groups.setdefault(name.rsplit("-", 1)[0], []).append(load(name))
     if len(args) > 2:
         groups[args[1]] = [load(f"candidate-{args[1]}")]
     rows = table([load(n) for n in info["real"]], groups)

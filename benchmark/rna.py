@@ -127,7 +127,7 @@ def main():
             "generate.txt",
             "generate",
         )
-        evaluate(folder, ["out_1.fq", "out_2.fq"], "splice:sr", ref, junctions)
+        evaluate(folder, ["out_1.fq", "out_2.fq"], "splice:sr", ref, junctions, wanted=dict(cycles=63, pairs=4730))
 
 
 if __name__ == "__main__":

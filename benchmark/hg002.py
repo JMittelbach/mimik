@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pysam
 
-from score import PANELS, candidate, show, table
+from score import PANELS, baselines, candidate, show, table, wanted
+from workload import genomic
 
 SEEDS = ("11", "23")
 MORE = ("31", "41")  # few very poor reads hold many errors, so development uses more seeds
@@ -27,16 +28,14 @@ def main(panel, model, note=""):
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         size = sum(len(r.sequence) for r in f)
     illumina = info["preset"] == "sr"
-    bases = 2 * info["pairs"] * info["cycles"] if illumina else info.get("target", {}).get("bases") or load(info["real"][0])["bases"]
+    ask, groups = wanted(root, info), baselines(root, info)
+    bases = 2 * ask["pairs"] * ask["cycles"] * genomic(model, ask["cycles"]) if illumina else ask["bases"]
     exe, files = Path("target/release/mimik").resolve(), ["m_R1.fastq.gz", "m_R2.fastq.gz"] if illumina else ["m.fastq.gz"]
     seeds = SEEDS + MORE * panel.endswith("-train")
     for seed in seeds:
         candidate(root, info, f"mimik-{seed}", files, [
             str(exe), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{bases / size:.6f}",
             "--seed", seed, "--threads", "2", "--output", "m", *(["--read-length", str(info["cycles"])] if illumina else [])])
-    groups = {}
-    for name in info["baselines"]:
-        groups.setdefault(name.rsplit("-", 1)[0], []).append(load(name))
     groups["mimik"] = [load(f"candidate-mimik-{s}") for s in seeds]
     rows = table([load(n) for n in info["real"]], groups)
     text = show(rows, info)

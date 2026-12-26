@@ -250,9 +250,8 @@ def main():
                     ):
                         for i, record in enumerate(stream):
                             print(record, file=b if i % 2 else a)
-                row=evaluate(folder,files,preset,ref,junctions,mask)
-                if preset=="sr" and row["reads"]!=10000:
-                    raise ValueError(f"wrong quantity in {folder}")
+                wanted=dict(pairs=5000,cycles=148 if match else 150) if preset=="sr" else dict(bases=3*sum(map(len,ref.values())))
+                row=evaluate(folder,files,preset,ref,junctions,mask,wanted=wanted)
                 (folder/"metrics.json").write_text(json.dumps(dict(**row,generation=cost)))
 
 

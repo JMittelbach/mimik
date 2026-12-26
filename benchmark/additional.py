@@ -94,9 +94,7 @@ def main():
             cmd="reseq illuminaPE -j 1 -s ../training/model -R ../ref.fa -1 reads1.fq -2 reads2.fq --numReads 5000 --seed".split()+[seed]
             measure(folder,cmd,"sim.txt","generate")
             files=["reads1.fq","reads2.fq"]
-        row=evaluate(folder,files,"map-ont" if nano else "sr",ref,(),hg_mask(ref))
-        if nano and row["reads"]!=100:
-            raise ValueError("incomplete NanoSim output")
+        evaluate(folder,files,"map-ont" if nano else "sr",ref,(),hg_mask(ref),wanted=dict(reads=100) if nano else dict(pairs=5000))
 
 
 if __name__=="__main__":
