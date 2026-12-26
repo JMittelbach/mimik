@@ -2,6 +2,7 @@ pub mod simulate;
 pub mod train;
 
 use crate::fasta::code;
+use crate::model::{alphabet, chances, drawable};
 use crate::net::{Net, EXTRA, ROWS};
 use crate::site::SPREADS;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,8 @@ pub const FALLEN: usize = CLEAN + 1;
 pub const FALLS: usize = 32;
 /// Homopolymer lengths are pooled from here on.
 pub const RUN: usize = 16;
+/// Longest reads.
+pub const CYCLES: usize = 1000;
 
 /// Paired Illumina model. Flat tables are indexed left to right as documented.
 #[derive(Serialize, Deserialize)]
@@ -123,8 +126,11 @@ pub const ROOM: usize = 60;
 impl Illumina {
     pub fn check(&self) -> std::result::Result<(), &'static str> {
         let k = self.alphabet.len();
-        if k == 0 || self.lengths.is_empty() || self.lengths.iter().any(|&l| l == 0 || l > self.lengths[0]) {
-            return Err("no qualities or read lengths");
+        if !alphabet(&self.alphabet) {
+            return Err("base qualities are invalid");
+        }
+        if !self.lengths.first().is_some_and(|&l| l <= CYCLES) || self.lengths.contains(&0) || self.lengths.windows(2).any(|x| x[0] <= x[1]) {
+            return Err("read lengths are invalid");
         }
         let sizes = [
             (self.gc.len(), 101),
@@ -144,9 +150,8 @@ impl Illumina {
         if sizes.iter().any(|(a, b)| a != b) || !self.net.check() {
             return Err("tables are incomplete");
         }
-        let all = [&self.insert, &self.gc, &self.level, &self.clean, &self.fall, &self.no_call, &self.ins, &self.del, &self.ins_size, &self.del_size];
-        if all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
-            return Err("tables contain invalid values");
+        if ![&self.no_call, &self.ins, &self.del].iter().all(|t| chances(t)) || self.ins.iter().zip(&self.del).any(|(a, b)| a + b > 1.0) {
+            return Err("chances are invalid");
         }
         if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) {
             return Err("unevenness is invalid");
@@ -154,8 +159,10 @@ impl Illumina {
         if self.tilt.len() != simulate::SLOTS * self.alphabet.len() || self.lift.iter().chain(&self.tilt).any(|x| !x.is_finite() || *x <= 0.0) {
             return Err("calibration is invalid");
         }
-        if [&self.insert, &self.gc, &self.level, &self.ins_size, &self.del_size].iter().any(|t| t.iter().sum::<f32>() <= 0.0) {
-            return Err("a required distribution is empty");
+        let whole = |t: &[f32]| !t.is_empty() && drawable(t, t.len());
+        if self.insert.len() < 2 || ![&self.insert[1..], &self.gc, &self.ins_size, &self.del_size].iter().all(|t| whole(t)) || self.ins_size.len().max(self.del_size.len()) > 256
+            || !drawable(&self.level, LEVELS * LEVELS) || !drawable(&self.clean, CLEAN) || !drawable(&self.fall, FALLS + 1) {
+            return Err("a distribution is empty or invalid");
         }
         Ok(())
     }

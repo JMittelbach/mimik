@@ -14,13 +14,23 @@ pub type Block = std::result::Result<(Vec<Vec<u8>>, Totals), String>;
 #[derive(Default, Clone, Copy)]
 pub struct Totals {
     pub reads: u64,
-    /// Read bases copied from the reference, adapters excluded.
+    /// Read bases that stand on a reference base, right or wrong. Adapters, inserted bases and ragged ends do not.
     pub genomic: u64,
+    /// Sum over the reads that hold any aligned base, and their number.
     pub identity: f64,
     pub scored: u64,
 }
 
 impl Totals {
+    /// Counts one written read.
+    pub fn read(&mut self, genomic: usize, right: usize, aligned: usize) {
+        self.reads += 1;
+        self.genomic += genomic as u64;
+        if aligned > 0 {
+            self.identity += right as f64 / aligned as f64;
+            self.scored += 1;
+        }
+    }
     fn add(&mut self, o: &Totals) {
         self.reads += o.reads;
         self.genomic += o.genomic;

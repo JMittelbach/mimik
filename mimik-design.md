@@ -178,7 +178,7 @@ For target coverage C and H input haplotypes with lengths Gᵢ, target C × sum(
 | C | 400 Mb | 4 Gb | 10× |
 | Total | 1,500 Mb | 15 Gb | 30× relative to the 500 Mb mean |
 
-*Proposed counting convention:* count emitted genomic read bases across both mates, including sequenced overlap twice. Exclude adapters. Document handling of ambiguous or excluded reference bases, sequencing indels and the last molecule.
+*Counting convention:* count read bases that stand on a reference base, right or wrong, across both mates, including sequenced overlap twice. Adapters, inserted bases and ragged ends do not count. Illumina plans the number of pairs from the mean genomic bases of a pair, which short fragments lower. Long reads are planned by the length of their molecules, so deletions leave them slightly below the target (2.98x for 3x). The depth stated after a run is counted from the written reads.
 
 `--circular` is optional and applies to DNA sequence IDs. Omit for all linear. Use `--circular all` for all circular, or `--circular chrM plasmid1` for selected entries. Require no FASTA edits. Allow origin-spanning molecules and record both intervals. Never join separate contigs by guessing their order. Reject unknown IDs. *Proposed:* apply repeated IDs across all matching haplotypes and indicate this in validation.
 

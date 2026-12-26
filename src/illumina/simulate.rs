@@ -71,8 +71,15 @@ pub struct Job<'a> {
     pub seed: u64,
 }
 
-fn pairs(haplotypes: &[Vec<Contig>], coverage: f64, length: usize) -> u64 {
-    (coverage * genome(haplotypes) / (2 * length) as f64).round().max(1.0) as u64
+/// Genomic bases that a mate of `length` cycles shows on average. A shorter fragment leaves cycles to the adapter.
+fn yields(insert: &[f32], length: usize) -> f64 {
+    let sum = |f: &dyn Fn(usize) -> f64| insert.iter().enumerate().skip(1).map(|(i, &x)| f(i) * x as f64).sum::<f64>();
+    sum(&|i| i.min(length) as f64) / sum(&|_| 1.0)
+}
+
+/// Pairs that give this depth, where a mate shows `bases` genomic bases on average.
+fn pairs(haplotypes: &[Vec<Contig>], coverage: f64, bases: f64) -> u64 {
+    (coverage * genome(haplotypes) / (2.0 * bases)).round().max(1.0) as u64
 }
 
 pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
@@ -80,7 +87,7 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     let tables = Tables::new(m);
     // Half the bases must be known, or placing a fragment would mostly fail.
     let places = Genome::new(job.haplotypes, job.length)?;
-    let total = pairs(job.haplotypes, job.coverage, job.length);
+    let total = pairs(job.haplotypes, job.coverage, yields(&m.insert, job.length));
     engine::run(total.div_ceil(BLOCK), job.seed, out, progress, |b, _| {
         let first = b * BLOCK;
         block(job, &tables, &places, first, BLOCK.min(total - first))
@@ -105,11 +112,11 @@ fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64) -> Block {
             let levels = [one, t.two.sample(span(size) * LEVELS + one, &mut rng)];
             for (mate, x) in mates.iter_mut().enumerate() {
                 let plus = forward == (mate == 0);
-                x.begin(job.model, t, mate, levels[mate], source, plus, Rng::new(rng.next(), mate as u64));
+                x.begin(job.model, t, job.length, mate, levels[mate], source, plus, Rng::new(rng.next(), mate as u64));
                 origins.push((id, place, start, size, plus));
             }
         }
-        sequence(job.model, t, &mut mates[..2 * ids.len()]);
+        sequence(job.model, t, job.length, &mut mates[..2 * ids.len()]);
         for (i, (x, &(id, place, start, size, plus))) in mates.iter().zip(&origins).enumerate() {
             let used = x.at.min(x.real);
             let (a, b) = if plus { (start, start + used) } else { (start + size - used, start + size) };
@@ -117,10 +124,7 @@ fn block(job: &Job, t: &Tables, places: &Genome, first: u64, n: u64) -> Block {
             write!(o, "@read_{} hap={} ref={}:{}-{} strand={}\n", id + 1, place.hap, place.contig.name, a + 1, b,
                 if plus { '+' } else { '-' }).unwrap();
             for part in [&x.seq[..], b"\n+\n", &x.qual, b"\n"] { o.extend_from_slice(part) }
-            totals.reads += 1;
-            totals.genomic += x.genomic as u64;
-            totals.identity += x.right as f64 / x.aligned.max(1) as f64;
-            totals.scored += 1;
+            totals.read(x.genomic, x.right, x.aligned);
         }
     }
     Ok((text.map(compress).into(), totals))
@@ -174,7 +178,7 @@ struct Mate {
     last: [usize; 2],
     call: Call,
     inserted: usize,
-    /// Matching bases, aligned columns and genomic read bases.
+    /// Matching bases, aligned columns and read bases that stand on a reference base.
     right: usize,
     aligned: usize,
     genomic: usize,
@@ -191,9 +195,8 @@ impl Default for Mate {
 
 impl Mate {
     #[allow(clippy::too_many_arguments)]
-    fn begin(&mut self, m: &Illumina, t: &Tables, mate: usize, level: usize, source: &[u8], plus: bool, mut rng: Rng) {
+    fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, source: &[u8], plus: bool, mut rng: Rng) {
         let k = m.alphabet.len();
-        let length = m.lengths[0];
         let (mut template, mut trio, mut run, mut seq, mut qual) = (std::mem::take(&mut self.template), std::mem::take(&mut self.trio), std::mem::take(&mut self.run), std::mem::take(&mut self.seq), std::mem::take(&mut self.qual));
         template.clear();
         let real = source.len().min(length + ROOM);
@@ -231,7 +234,6 @@ impl Mate {
         if self.inserted > 0 {
             self.inserted -= 1;
             self.aligned += 1;
-            self.genomic += 1;
             self.call = Call::Extra;
             // Inside a homopolymer the extra base repeats it.
             return if self.run[self.at.min(self.run.len() - 1)] >= 4 { truth } else { BASES[self.rng.below(4)] };
@@ -251,12 +253,12 @@ impl Mate {
     }
 }
 
-/// Writes all cycles of some reads side by side.
-fn sequence(m: &Illumina, t: &Tables, mates: &mut [Mate]) {
+/// Writes `length` cycles of some reads side by side. The tables count cycles of the longest reads.
+fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
     let k = m.alphabet.len();
     let (mut state, mut odds, mut weights) = (State::default(), [[0f32; PAD]; WIDTH], vec![0f32; WIDTH * wide(k)]);
     let (mut rows, mut next, mut gaps) = (Vec::with_capacity(WIDTH), Vec::with_capacity(WIDTH), [false; WIDTH]);
-    for cycle in 0..m.lengths[0] {
+    for cycle in 0..length {
         rows.clear();
         for (x, gap) in mates.iter_mut().zip(&mut gaps) {
             *gap = cycle > 0 && x.indel(t);
@@ -316,11 +318,11 @@ pub fn agreement(m: &Illumina, reference: &[Contig]) -> (Agreement, Vec<u64>) {
             let one = t.one.sample(span(size), &mut rng);
             let level = if mate == 0 { one } else { t.two.sample(span(size) * LEVELS + one, &mut rng) };
             let mut read = Mate { drawn: Some(Vec::new()), ..Mate::default() };
-            read.begin(m, &t, mate, level, source, plus, Rng::new(rng.next(), 0));
+            read.begin(m, &t, length, mate, level, source, plus, Rng::new(rng.next(), 0));
             mates.push(read);
             starts.push(first - x);
         }
-        sequence(m, &t, &mut mates);
+        sequence(m, &t, length, &mut mates);
         // Reverse reads run towards lower places.
         let reach = length + ROOM;
         let from = i as u32 * 4 * reach as u32;
@@ -345,9 +347,17 @@ mod tests {
     fn unknown_bases_do_not_add_depth() {
         let contig = |seq: &[u8]| Contig { name: "x".into(), seq: seq.to_vec() };
         let one = [vec![contig(&[b'A'; 1000]), contig(&[b'N'; 5000])]];
-        assert_eq!(pairs(&one, 30.0, 100), 150);
+        assert_eq!(pairs(&one, 30.0, 100.0), 150);
         // Two haplotypes share the requested depth.
         let two = [vec![contig(&[b'A'; 1000])], vec![contig(&[b'A'; 3000])]];
-        assert_eq!(pairs(&two, 30.0, 100), 300);
+        assert_eq!(pairs(&two, 30.0, 100.0), 300);
+    }
+
+    #[test]
+    fn short_fragments_yield_fewer_genomic_bases() {
+        // Fragments of 50 and 150 bases in equal number. Length zero cannot occur.
+        let mut insert = vec![0.0; 151];
+        (insert[0], insert[50], insert[150]) = (5.0, 1.0, 1.0);
+        assert_eq!((yields(&insert, 100), yields(&insert, 40), yields(&insert, 200)), (75.0, 40.0, 100.0));
     }
 }

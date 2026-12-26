@@ -9,14 +9,27 @@ pub const SCALES: [usize; 3] = [100, 1000, 10_000];
 /// Largest factor. Places are drawn and kept in proportion to their factor.
 const TOP: f64 = 4.0;
 
-/// Spread of the factors at each scale from the middles of molecules by contig, with a mark for a random half of them.
-/// Only variation that both halves share counts, which excludes chance. `recovery` holds the known effect of GC percent.
-pub fn learn(middles: &[Vec<(u32, bool)>], reference: &[Contig], recovery: &[f32], length: usize) -> [f32; 3] {
+/// Middles of molecules by contig and window of the finest scale, counted for two random halves.
+pub struct Middles(Vec<Vec<[u32; 2]>>);
+
+impl Middles {
+    pub fn new(reference: &[Contig]) -> Self { Middles(reference.iter().map(|_| Vec::new()).collect()) }
+
+    pub fn add(&mut self, reference: &[Contig], contig: usize, place: usize, half: bool) {
+        let row = &mut self.0[contig];
+        if row.is_empty() { row.resize(reference[contig].seq.len() / SCALES[0] + 1, [0; 2]) }
+        row[place / SCALES[0]][half as usize] += 1;
+    }
+}
+
+/// Spread of the factors at each scale. Only variation that both halves share counts, which excludes chance. `recovery`
+/// holds the known effect of GC percent.
+pub fn learn(middles: &Middles, reference: &[Contig], recovery: &[f32], length: usize) -> [f32; 3] {
     let largest = SCALES[2];
     let mut shared = [(0f64, 0f64); 3];
-    for (middles, contig) in middles.iter().zip(reference) {
+    for (middles, contig) in middles.0.iter().zip(reference) {
         let mut blocks = vec![0u32; contig.seq.len() / largest];
-        for m in middles { if let Some(x) = blocks.get_mut(m.0 as usize / largest) { *x += 1 } }
+        for (i, m) in middles.iter().enumerate() { if let Some(x) = blocks.get_mut(i * SCALES[0] / largest) { *x += m[0] + m[1] } }
         let mut filled: Vec<u32> = blocks.iter().copied().filter(|&x| x > 0).collect();
         if filled.len() < 5 { continue }
         filled.sort_unstable();
@@ -27,7 +40,7 @@ pub fn learn(middles: &[Vec<(u32, bool)>], reference: &[Contig], recovery: &[f32
         let use_block = |b: usize| b >= 2 && b + 2 < fair.len() && fair[b - 2..=b + 2].iter().all(|&x| x);
         for (s, &size) in SCALES.iter().enumerate() {
             let mut counts = vec![[0f64; 2]; fair.len() * largest / size];
-            for m in middles { if let Some(x) = counts.get_mut(m.0 as usize / size) { x[m.1 as usize] += 1.0 } }
+            for (i, m) in middles.iter().enumerate() { if let Some(x) = counts.get_mut(i * SCALES[0] / size) { for h in 0..2 { x[h] += m[h] as f64 } } }
             let rows: Vec<[f64; 2]> = counts.iter().enumerate().filter(|(i, _)| use_block(i * size / largest)).map(|(i, x)| {
                 let middle = i * size + size / 2;
                 let around = &contig.seq[middle.saturating_sub(length / 2)..(middle + length / 2 + 1).min(contig.seq.len())];
@@ -98,10 +111,10 @@ mod tests {
         let mut rng = Rng::new(4, 0);
         let reference = [Contig { name: "x".into(), seq: (0..3_000_000).map(|_| b"ACGT"[rng.below(4)]).collect() }];
         for spread in [[0.0; 3], [0.3, 0.2, 0.15]] {
-            let mut middles = vec![Vec::new()];
-            while middles[0].len() < 400_000 {
+            let (mut middles, mut n) = (Middles::new(&reference), 0);
+            while n < 400_000 {
                 let at = rng.below(3_000_000);
-                if rng.unit() < keep(&spread, name("x"), at) { middles[0].push((at as u32, rng.below(2) == 0)) }
+                if rng.unit() < keep(&spread, name("x"), at) { middles.add(&reference, 0, at, rng.below(2) == 0); n += 1 }
             }
             let found = learn(&middles, &reference, &[1.0; 101], 400);
             assert!(found.iter().zip(spread).all(|(a, b)| (a - b).abs() < 0.04), "{found:?} {spread:?}");

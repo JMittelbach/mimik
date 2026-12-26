@@ -83,11 +83,13 @@ pub fn wide(values: usize) -> usize {
 
 #[inline(always)]
 fn exp(x: f32) -> f32 {
-    let x = x.clamp(-80.0, 80.0);
+    // Unlike `clamp` this also turns what is not a number into one, at no cost.
+    #[allow(clippy::manual_clamp)]
+    let x = x.max(-80.0).min(80.0);
     let n = (x * std::f32::consts::LOG2_E + 0.5).floor();
     let r = n.mul_add(-1.428_606_8e-6, n.mul_add(-0.693_145_75, x));
     let p = r.mul_add(0.008_301_1, 0.041_906_2).mul_add(r, 0.166_675_9).mul_add(r, 0.499_991_5).mul_add(r, 0.999_999_9).mul_add(r, 1.0);
-    // Within range after the clamp.
+    // Always a number within range by now.
     p * f32::from_bits(((unsafe { n.to_int_unchecked::<i32>() } + 127) << 23) as u32)
 }
 
@@ -277,6 +279,14 @@ pub struct Data {
 }
 
 impl Data {
+    /// Memory of one tick with one quality.
+    pub const EACH: usize = size_of::<Tick>() + size_of::<Mark>() + 12;
+
+    /// Room for this many ticks with one quality each. Growing would need up to three times as much at once.
+    pub fn with_room(n: usize) -> Self {
+        Data { ticks: Vec::with_capacity(n + 1), marks: Vec::with_capacity(n), starts: Vec::new(), sites: Vec::with_capacity(n) }
+    }
+
     pub fn close(&mut self) {
         self.starts.push(self.ticks.len() as u32);
         self.ticks.push(Tick { rows: [0; ROWS], outcome: [0; 3], known: false, at: self.marks.len() as u32 });
@@ -296,8 +306,9 @@ impl<const H: usize> Net<H> {
     /// Weights from one memory number to the gates of its cell.
     const T: usize = 3 * CELL;
 
+    /// Sizes fit and no sum of products can overflow. Trained weights stay far below the limit.
     pub fn check(&self) -> bool {
-        self.values > 0 && self.weights.len() == layout::<H>(self.entries, self.extras, self.values).end && self.weights.iter().all(|x| x.is_finite())
+        self.values > 0 && self.weights.len() == layout::<H>(self.entries, self.extras, self.values).end && self.weights.iter().all(|x| x.abs() <= 1e4)
     }
 
     pub fn new(entries: usize, extras: usize, values: usize, rng: &mut Rng) -> Self {
@@ -768,6 +779,8 @@ mod tests {
 
     #[test]
     fn fast_exponential_is_close() {
+        // Nothing may leave the range of the unchecked conversion.
+        for x in [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN] { assert!(exp(x).is_finite() && exp(x) > 0.0, "{x}") }
         for i in -700..700 {
             let x = i as f32 / 10.0;
             assert!((exp(x) as f64 / (x as f64).exp() - 1.0).abs() < 2e-5, "{x}");

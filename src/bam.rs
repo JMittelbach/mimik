@@ -7,6 +7,8 @@ use noodles::sam::alignment::record::{cigar::op::Kind, data::field::Value};
 use std::path::Path;
 
 pub const MAX_INSERT: usize = 3000;
+/// Largest quality that FASTQ can hold.
+pub const MAX_PHRED: u8 = 93;
 
 /// One primary alignment. Sequence and quality keep the BAM's reference orientation.
 #[derive(Default)]
@@ -52,7 +54,7 @@ impl Read {
         let (mut size, mut ops) = (0, Vec::new());
         for c in x[3].chars() {
             match c.to_digit(10) {
-                Some(d) => size = size * 10 + d as usize,
+                Some(d) => size = usize::checked_mul(size, 10)?.checked_add(d as usize)?,
                 None => ops.push((std::mem::take(&mut size), c)),
             }
         }
@@ -64,7 +66,8 @@ impl Read {
             (a, total.saturating_sub(b), start, start + size, reverse)
         };
         let start = x[1].parse::<usize>().ok()?.checked_sub(1)?;
-        let size = ops.iter().filter(|o| "MDN=X".contains(o.1)).map(|o| o.0).sum();
+        let size = ops.iter().filter(|o| "MDN=X".contains(o.1)).try_fold(0, |a: usize, o| a.checked_add(o.0))?;
+        start.checked_add(size)?;
         let own = self.ops.iter().filter(|o| o.0.consumes_reference()).map(|o| o.1).sum();
         let mut parts = [part(self.reverse, soft(&self.ops), self.start, own), part(!self.reverse, (clip(ops.first()), clip(ops.last())), start, size)];
         parts.sort_by_key(|p| p.0);
@@ -82,7 +85,8 @@ fn soft(ops: &[(Kind, usize)]) -> (usize, usize) {
     (clip(ops.first()), if ops.len() > 1 { clip(ops.last()) } else { 0 })
 }
 
-pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnMut(&Read)) -> Result<()> {
+/// Shows every usable primary alignment to `visit`. Whatever could lead outside a read or its contig is refused here.
+pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnMut(&Read) -> Result<()>) -> Result<()> {
     let mut reader = bam::io::reader::Builder.build_from_path(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     let header = reader.read_header()?;
     let mut ids = Vec::new();
@@ -112,9 +116,12 @@ pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnM
             }.into());
         }
         let (Some(id), Some(start)) = (record.reference_sequence_id(), record.alignment_start()) else { continue };
-        r.contig = match &ids[id?] {
-            Ok(i) => *i,
-            Err(name) => return Err(format!("Reads align to {name}, which is missing from the reference.").into()),
+        let damaged = |why: String| format!("Read {}: {why}. The BAM is damaged.", record.name().map_or("without a name".into(), |n| n.to_string()));
+        let id = id?;
+        r.contig = match ids.get(id) {
+            Some(Ok(i)) => *i,
+            Some(Err(name)) => return Err(format!("Reads align to {name}, which is missing from the reference.").into()),
+            None => return Err(damaged(format!("it names reference sequence number {}, but the header lists {}", id + 1, ids.len())).into()),
         };
         r.start = usize::from(start?) - 1;
         // FNV-1a. Names only link mates and never reach the model.
@@ -138,17 +145,32 @@ pub fn scan(path: &Path, reference: &[Contig], paired: bool, mut visit: impl FnM
         r.ops.clear();
         for op in record.cigar().iter() {
             let op = op?;
-            r.ops.push((op.kind(), op.len()));
+            if op.len() > 0 { r.ops.push((op.kind(), op.len())) }
         }
+        // Reads that a primer trimmer clipped from end to end keep their place but hold nothing.
+        if !r.ops.iter().any(|(k, _)| k.consumes_read() && k.consumes_reference()) { continue }
         r.hard = r.ops.iter().any(|(k, _)| *k == Kind::HardClip);
-        if r.qual.len() != r.seq.len() || r.seq.is_empty() {
+        // The format marks missing qualities by 255.
+        if r.qual.len() != r.seq.len() || r.seq.is_empty() || r.qual[0] == u8::MAX {
             return Err("The BAM has reads without base qualities, which this model needs.".into());
+        }
+        if let Some(q) = r.qual.iter().find(|&&q| q > MAX_PHRED) {
+            return Err(damaged(format!("it has a base quality of {q}, above {MAX_PHRED}")).into());
+        }
+        let sum = |uses: fn(&Kind) -> bool| r.ops.iter().filter(|(k, _)| uses(k)).map(|(_, n)| n).sum::<usize>();
+        let (own, span) = (sum(|k| k.consumes_read()), sum(|k| k.consumes_reference()));
+        if own != r.seq.len() {
+            return Err(damaged(format!("its CIGAR describes {own} bases, but it has {}", r.seq.len())).into());
+        }
+        let size = reference[r.contig].seq.len();
+        if r.start + span > size {
+            return Err(damaged(format!("it aligns past the end of {}, which has {size} bases", reference[r.contig].name)).into());
         }
         r.fold = match record.data().get(b"SA") {
             Some(Ok(Value::String(other))) if !paired => r.fold(&reference[r.contig].name, &other.to_string()),
             _ => None,
         };
-        visit(&r);
+        visit(&r)?;
     }
     Ok(())
 }
@@ -181,10 +203,20 @@ pub fn normalise(row: &mut [f32]) {
     }
 }
 
-/// Sequencing platform from the read groups, or None when the header does not say.
-pub fn platform(path: &Path) -> Result<Option<String>> {
+/// What the header tells about the reads.
+pub struct Info {
+    /// Sequencing platform, or None when the read groups do not say.
+    pub platform: Option<String>,
+    pub sorted: bool,
+    /// Bases of all reference sequences.
+    pub genome: usize,
+}
+
+pub fn info(path: &Path) -> Result<Info> {
     let mut reader = bam::io::reader::Builder.build_from_path(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     let header = reader.read_header().map_err(|e| format!("{} is not a readable BAM: {e}", path.display()))?;
+    let sorted = header.header().and_then(|h| h.other_fields().iter().find(|(tag, _)| tag.as_ref() == b"SO")).is_some_and(|(_, v)| v.to_string() == "coordinate");
+    let genome = header.reference_sequences().values().map(|x| usize::from(x.length())).sum();
     let mut found: Vec<String> = header.read_groups().values().filter_map(|g| {
         g.other_fields().iter().find(|(tag, _)| tag.as_ref() == b"PL").map(|(_, v)| match v.to_string().to_lowercase() {
             v if v == "ont" => "nanopore".into(),
@@ -196,7 +228,7 @@ pub fn platform(path: &Path) -> Result<Option<String>> {
     if found.len() > 1 {
         return Err(format!("The BAM mixes platforms: {}. Train on one at a time.", found.join(", ")).into());
     }
-    Ok(found.pop())
+    Ok(Info { platform: found.pop(), sorted, genome })
 }
 
 #[cfg(test)]
@@ -219,6 +251,9 @@ mod tests {
         for other in ["c,111,-,100S40M,60,0;", "d,111,+,100S40M,60,0;", "c,900,+,100S40M,60,0;", "c,111,+,100S40M,60,0;c,1,+,100S40M,60,0;"] {
             assert_eq!(r.fold("c", other), None);
         }
+        // Numbers without end are no place either.
+        assert_eq!(r.fold("c", "c,111,+,99999999999999999999999S40M,60,0;"), None);
+        assert_eq!(r.fold("c", "c,18446744073709551615,+,100S40M,60,0;"), None);
     }
 
     #[test]

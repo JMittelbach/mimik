@@ -2,7 +2,7 @@
 use clap::{Parser, Subcommand};
 use mimik::engine::{self, Out, Totals};
 use mimik::model::{Model, Profile};
-use mimik::{bam, fasta, illumina, long, Result};
+use mimik::{bam, fasta, illumina, long, memory, Result};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -84,11 +84,14 @@ fn coverage(text: &str) -> std::result::Result<f64, String> {
 struct Pending {
     path: PathBuf,
     temp: PathBuf,
-    kept: bool,
+    overwrite: bool,
 }
 
 impl Pending {
     fn new(path: PathBuf, inputs: &[&Path], overwrite: bool) -> Result<Self> {
+        if path.is_dir() {
+            return Err(format!("{} is a folder. Choose another output.", path.display()).into());
+        }
         if path.exists() {
             let real = fs::canonicalize(&path)?;
             if inputs.iter().any(|i| fs::canonicalize(i).is_ok_and(|x| x == real)) {
@@ -98,27 +101,50 @@ impl Pending {
                 return Err(format!("{} already exists. Use --overwrite to replace it.", path.display()).into());
             }
         }
-        let mut temp = path.clone().into_os_string();
-        temp.push(format!(".{}.partial", std::process::id()));
-        let temp = PathBuf::from(temp);
+        let temp = beside(&path, "partial");
         OpenOptions::new().write(true).create_new(true).open(&temp)
             .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-        Ok(Pending { path, temp, kept: false })
-    }
-
-    fn keep(mut self) -> Result<()> {
-        fs::rename(&self.temp, &self.path)?;
-        self.kept = true;
-        Ok(())
+        Ok(Pending { path, temp, overwrite })
     }
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.kept {
-            let _ = fs::remove_file(&self.temp);
+        // Gone already when the file was published.
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
+/// A name of this process next to a file.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.to_path_buf().into_os_string();
+    name.push(format!(".{}.{end}", std::process::id()));
+    name.into()
+}
+
+/// Renames finished files to their destinations, all or none. Two mates of different runs would pass for a pair, so files
+/// that are replaced are set aside until the last one is in place.
+fn publish(files: Vec<Pending>) -> Result<()> {
+    let place = |p: &Pending, old: &Path| -> Result<()> {
+        let taken = fs::symlink_metadata(&p.path).is_ok();
+        if taken && !p.overwrite {
+            return Err("it was created while this run was writing. Use --overwrite to replace it".into());
+        }
+        // One file alone is replaced in a single step.
+        if taken && files.len() > 1 { fs::rename(&p.path, old)? }
+        Ok(fs::rename(&p.temp, &p.path)?)
+    };
+    let olds: Vec<PathBuf> = files.iter().map(|p| beside(&p.path, "old")).collect();
+    for (i, (p, old)) in files.iter().zip(&olds).enumerate() {
+        if let Err(e) = place(p, old) {
+            for (p, old) in files.iter().zip(&olds).take(i) { let _ = fs::rename(&p.path, &p.temp); let _ = fs::rename(old, &p.path); }
+            let _ = fs::rename(old, &p.path);
+            let kept = olds.iter().find(|old| old.exists()).map_or("Nothing was changed.".into(), |old| format!("The previous file is now {}.", old.display()));
+            return Err(format!("Cannot write {}: {e}. {kept}", p.path.display()).into());
         }
     }
+    olds.iter().for_each(|old| { let _ = fs::remove_file(old); });
+    Ok(())
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -132,12 +158,14 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(n) = common.threads {
                 rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()?;
             }
-            let stated = bam::platform(&bam)?;
+            let bam::Info { platform: stated, genome, .. } = bam::info(&bam)?;
             if let (Some(a), Some(b)) = (&platform, &stated) {
                 if a != b {
                     return Err(format!("The BAM says its platform is {b}, not {a}.").into());
                 }
             }
+            let illumina = platform.as_ref().or(stated.as_ref()).is_some_and(|p| p == "illumina");
+            memory::ahead(&reference, genome, &bam, if illumina { illumina::train::SAMPLE } else { long::SAMPLE } as usize)?;
             let genome = fasta::read(&reference)?;
             let (profile, reads, identity) = match platform.or(stated).as_deref() {
                 Some("illumina") => {
@@ -154,7 +182,7 @@ fn run(cli: Cli) -> Result<()> {
                 None => return Err("The BAM does not name its platform. Add --platform illumina, pacbio or nanopore.".into()),
             };
             Model::new(profile).save(&pending.temp)?;
-            pending.keep()?;
+            publish(vec![pending])?;
             if !common.quiet {
                 eprintln!("learned from {reads} reads, mean identity {:.3}%, {:.1} s\nsaved {}",
                     100.0 * identity, clock.elapsed().as_secs_f64(), output.display());
@@ -215,9 +243,7 @@ fn run(cli: Cli) -> Result<()> {
                 o.flush()?;
             }
             drop(out);
-            for p in pending {
-                p.keep()?;
-            }
+            publish(pending)?;
             if !common.quiet {
                 eprintln!("{}{} reads, {:.2}x, mean identity {:.3}%, {:.1} s", if live { "\r" } else { "" },
                     totals.reads, totals.genomic as f64 / genome, 100.0 * totals.mean_identity(),
@@ -226,6 +252,40 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_is_replaced_whole_or_not_at_all() {
+        let d = std::env::temp_dir().join(format!("mimik-pair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (one, two) = (d.join("1"), d.join("2"));
+        let read = |p: &Path| fs::read_to_string(p).unwrap_or_default();
+        let write = |overwrite: bool| -> Vec<Pending> {
+            let files: Vec<Pending> = [&one, &two].map(|p| Pending::new(p.clone(), &[], overwrite).unwrap()).into();
+            files.iter().for_each(|p| fs::write(&p.temp, "new").unwrap());
+            files
+        };
+        let names = || fs::read_dir(&d).unwrap().count();
+        // Nothing there yet, and the second place is taken while the reads are written.
+        let files = write(false);
+        fs::write(&two, "foreign").unwrap();
+        assert!(publish(files).unwrap_err().to_string().contains("while this run was writing"));
+        assert_eq!((read(&one), read(&two), names()), ("".into(), "foreign".into(), 1));
+        // Both are replaced, but the second rename fails because its source is gone.
+        fs::write(&one, "old").unwrap();
+        let files = write(true);
+        fs::remove_file(&files[1].temp).unwrap();
+        assert!(publish(files).unwrap_err().to_string().contains("Nothing was changed"));
+        assert_eq!((read(&one), read(&two), names()), ("old".into(), "foreign".into(), 2));
+        publish(write(true)).unwrap();
+        assert_eq!((read(&one), read(&two), names()), ("new".into(), "new".into(), 2));
+        fs::remove_dir_all(&d).unwrap();
+    }
 }
 
 fn main() {

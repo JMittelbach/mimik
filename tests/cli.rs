@@ -1,0 +1,313 @@
+//! The tool as a user runs it, on small synthetic data.
+
+use mimik::fasta::complement;
+use mimik::illumina::{entries, simulate::SLOTS, Illumina, ADAPTER, CLEAN, EXTRAS, FALLS, LEVELS, RUN, SPANS};
+use mimik::model::{Model, Profile};
+use mimik::net::Net;
+use mimik::rng::Rng;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("mimik-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+    fn at(&self, name: &str) -> PathBuf { self.0.join(name) }
+    fn names(&self) -> Vec<String> {
+        let mut x: Vec<String> = fs::read_dir(&self.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        x.sort();
+        x
+    }
+}
+
+impl Drop for Dir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+fn mimik(dir: &Dir, args: &str) -> Output {
+    Command::new(std::env::var("MIMIK").unwrap_or(env!("CARGO_BIN_EXE_mimik").into())).args(args.split_whitespace()).current_dir(&dir.0).output().unwrap()
+}
+
+fn said(o: &Output) -> String { String::from_utf8_lossy(&o.stderr).into_owned() }
+
+fn genome(n: usize, seed: u64) -> Vec<u8> {
+    let mut rng = Rng::new(seed, 0);
+    (0..n).map(|_| b"ACGT"[rng.below(4)]).collect()
+}
+
+fn turned(seq: &[u8]) -> Vec<u8> { seq.iter().rev().map(|&b| complement(b)).collect() }
+
+/// A model that makes no errors and draws fragments of `sizes` with equal weight.
+fn perfect(lengths: Vec<usize>, sizes: std::ops::Range<usize>) -> Illumina {
+    let k = 3;
+    let mut insert = vec![0.0; sizes.end];
+    insert[sizes].fill(1.0);
+    let mut clean = vec![0.0; 2 * LEVELS * CLEAN];
+    clean.chunks_mut(CLEAN).for_each(|x| x[0] = 1.0);
+    let mut fall = vec![0.0; 2 * LEVELS * (FALLS + 1)];
+    fall.chunks_mut(FALLS + 1).for_each(|x| x[FALLS] = 1.0);
+    Illumina {
+        reads: 1, mean_identity: 1.0, adapter: ADAPTER.map(|a| a.to_vec()), net: Net::new(entries(lengths[0], k), EXTRAS, k, &mut Rng::new(1, 0)), lengths,
+        insert, gc: vec![1.0; 101], uneven: [0.0; 3], site: Default::default(), lift: [1e-12; 2], tilt: vec![1.0; SLOTS * k],
+        level: vec![1.0; SPANS * LEVELS * LEVELS], clean, fall, alphabet: vec![2, 23, 37], no_call: vec![0.0; k],
+        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0],
+    }
+}
+
+fn save(dir: &Dir, name: &str, m: Illumina) { Model::new(Profile::Illumina(m)).save(&dir.at(name)).unwrap() }
+
+struct Record { name: String, start: usize, end: usize, plus: bool, seq: Vec<u8>, qual: Vec<u8> }
+
+fn unzip(path: &Path) -> String {
+    let mut text = String::new();
+    flate2::read::MultiGzDecoder::new(fs::File::open(path).unwrap()).read_to_string(&mut text).unwrap();
+    text
+}
+
+fn records(path: &Path) -> Vec<Record> {
+    let text = unzip(path);
+    let lines: Vec<&str> = text.lines().collect();
+    lines.chunks(4).map(|x| {
+        let f: Vec<&str> = x[0].split(' ').collect();
+        let (a, b) = f[2].rsplit_once(':').unwrap().1.split_once('-').unwrap();
+        Record { name: f[0].into(), start: a.parse::<usize>().unwrap() - 1, end: b.parse().unwrap(), plus: f[3] == "strand=+", seq: x[1].into(), qual: x[3].into() }
+    }).collect()
+}
+
+/// The depth that the tool states after a run.
+fn stated(o: &Output) -> f64 {
+    let text = said(o);
+    let line = text.lines().find(|l| l.contains(" reads, ")).unwrap_or_else(|| panic!("{text}"));
+    line.split(", ").nth(1).unwrap().trim_end_matches('x').parse().unwrap()
+}
+
+#[test]
+fn reads_have_the_requested_length_and_origin() {
+    let d = Dir::new("length");
+    let g = genome(200_000, 1);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    save(&d, "m.mimik", perfect(vec![60, 59, 50], 200..300));
+    for length in [60, 59, 50] {
+        for threads in [1, 3] {
+            let o = mimik(&d, &format!("dna --reference g.fa --model m.mimik --coverage 6x --read-length {length} --seed 7 --threads {threads} --output r{length}-{threads}"));
+            assert!(o.status.success(), "{}", said(&o));
+            let mates = ["R1", "R2"].map(|m| records(&d.at(&format!("r{length}-{threads}_{m}.fastq.gz"))));
+            assert_eq!(mates[0].len(), mates[1].len());
+            let mut bases = 0;
+            for (one, two) in mates[0].iter().zip(&mates[1]) {
+                assert_eq!((&one.name, one.plus), (&two.name, !two.plus));
+                for r in [one, two] {
+                    assert_eq!((r.seq.len(), r.qual.len(), r.end - r.start), (length, length, length));
+                    let source = &g[r.start..r.end];
+                    assert!(r.seq == if r.plus { source.to_vec() } else { turned(source) }, "{} does not match its origin", r.name);
+                    bases += r.seq.len();
+                }
+            }
+            let depth = bases as f64 / g.len() as f64;
+            assert!((depth - 6.0).abs() < 0.01 && (stated(&o) - depth).abs() < 0.006, "{length}: {depth} {}", said(&o));
+        }
+        for m in ["R1", "R2"] { assert!(unzip(&d.at(&format!("r{length}-1_{m}.fastq.gz"))) == unzip(&d.at(&format!("r{length}-3_{m}.fastq.gz"))), "threads change the reads") }
+    }
+    let o = mimik(&d, "dna --reference g.fa --model m.mimik --coverage 1x --read-length 55 --output x");
+    assert!(!o.status.success() && said(&o).contains("does not support 55 bases"));
+}
+
+#[test]
+fn adapters_do_not_count_as_depth() {
+    let d = Dir::new("adapter");
+    let g = genome(100_000, 2);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    // Half of the fragments end before the read does.
+    save(&d, "m.mimik", perfect(vec![100], 20..180));
+    let o = mimik(&d, "dna --reference g.fa --model m.mimik --coverage 20x --seed 3 --output r");
+    assert!(o.status.success(), "{}", said(&o));
+    let all: Vec<Record> = ["R1", "R2"].iter().flat_map(|m| records(&d.at(&format!("r_{m}.fastq.gz")))).collect();
+    let mut bases = 0;
+    for (i, r) in all.iter().enumerate() {
+        let n = r.end - r.start;
+        let source = &g[r.start..r.end];
+        let source = if r.plus { source.to_vec() } else { turned(source) };
+        assert_eq!(r.seq[..n], source);
+        let rest = (100 - n).min(12);
+        assert_eq!(r.seq[n..n + rest], ADAPTER[(i >= all.len() / 2) as usize][..rest]);
+        bases += n;
+    }
+    let depth = bases as f64 / g.len() as f64;
+    assert!((stated(&o) - depth).abs() < 0.006, "{depth} {}", said(&o));
+    assert!((depth - 20.0).abs() < 0.3, "asked for 20x, genomic bases give {depth:.2}x");
+}
+
+/// One raw BAM record. Lets tests write what no aligner should.
+#[derive(Clone)]
+struct Raw { id: i32, start: i32, flag: u16, ops: Vec<(u8, u32)>, size: i32, name: String, seq: Vec<u8>, qual: Vec<u8> }
+
+const M: u8 = 0;
+const S: u8 = 4;
+
+fn bam(path: &Path, order: &str, platform: &str, contigs: &[(&str, usize)], reads: &[Raw]) {
+    let mut out = noodles::bgzf::io::Writer::new(fs::File::create(path).unwrap());
+    let mut text = format!("@HD\tVN:1.6\tSO:{order}\n");
+    contigs.iter().for_each(|(n, l)| text += &format!("@SQ\tSN:{n}\tLN:{l}\n"));
+    text += &format!("@RG\tID:1\tSM:s\tPL:{platform}\n");
+    let mut x = b"BAM\x01".to_vec();
+    x.extend((text.len() as u32).to_le_bytes());
+    x.extend(text.as_bytes());
+    x.extend((contigs.len() as u32).to_le_bytes());
+    for (n, l) in contigs {
+        x.extend((n.len() as u32 + 1).to_le_bytes());
+        x.extend(n.as_bytes());
+        x.push(0);
+        x.extend((*l as u32).to_le_bytes());
+    }
+    out.write_all(&x).unwrap();
+    for r in reads {
+        x.clear();
+        for v in [r.id, r.start] { x.extend(v.to_le_bytes()) }
+        x.extend([r.name.len() as u8 + 1, 60]);
+        x.extend(4680u16.to_le_bytes());
+        x.extend((r.ops.len() as u16).to_le_bytes());
+        x.extend(r.flag.to_le_bytes());
+        x.extend((r.seq.len() as u32).to_le_bytes());
+        for v in [if r.flag & 1 > 0 { r.id } else { -1 }, if r.flag & 1 > 0 { r.start } else { -1 }, r.size] { x.extend(v.to_le_bytes()) }
+        x.extend(r.name.as_bytes());
+        x.push(0);
+        for (op, n) in &r.ops { x.extend((n << 4 | *op as u32).to_le_bytes()) }
+        let code = |b: Option<&u8>| b.map_or(0, |b| b"=ACMGRSVTWYHKDBN".iter().position(|x| x == b).unwrap() as u8);
+        x.extend(r.seq.chunks(2).map(|c| code(c.first()) << 4 | code(c.get(1))));
+        x.extend(&r.qual);
+        out.write_all(&(x.len() as u32).to_le_bytes()).unwrap();
+        out.write_all(&x).unwrap();
+    }
+    out.finish().unwrap();
+}
+
+/// Perfectly mapped reads of `size` bases with a wrong base now and then, over `span` of a contig.
+fn long_reads(g: &[u8], id: i32, span: std::ops::Range<usize>, size: usize, step: usize, rng: &mut Rng) -> Vec<Raw> {
+    (span.start..span.end - size).step_by(step).enumerate().map(|(i, start)| {
+        let mut seq = g[start..start + size].to_vec();
+        let mut qual: Vec<u8> = (0..size).map(|_| 20 + 10 * rng.below(3) as u8).collect();
+        for _ in 0..size / 100 { let p = rng.below(size); seq[p] = b"ACGT"[rng.below(4)]; qual[p] = 10 }
+        Raw { id, start: start as i32, flag: 16 * (i as u16 % 2), ops: vec![(M, size as u32)], size: 0, name: format!("c{id}r{i}"), seq, qual }
+    }).collect()
+}
+
+#[test]
+fn damaged_alignments_are_refused_with_a_reason() {
+    let d = Dir::new("damaged");
+    let g = genome(30_000, 3);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    let good = long_reads(&g, 0, 0..8_000, 300, 28, &mut Rng::new(1, 1));
+    let run = |change: &dyn Fn(&mut Raw)| {
+        let mut reads = good.clone();
+        change(&mut reads[5]);
+        bam(&d.at("x.bam"), "coordinate", "ONT", &[("c", g.len())], &reads);
+        let long = mimik(&d, "train --reference g.fa --bam x.bam --output x.mimik --threads 1 --overwrite");
+        reads.iter_mut().for_each(|r| r.flag |= 0x1 | 0x40);
+        bam(&d.at("x.bam"), "coordinate", "ILLUMINA", &[("c", g.len())], &reads);
+        let short = mimik(&d, "train --reference g.fa --bam x.bam --output x.mimik --threads 1 --overwrite");
+        [long, short]
+    };
+    let cases: [(&dyn Fn(&mut Raw), &str); 6] = [
+        (&|r| r.id = 4, "reference sequence number"),
+        (&|r| r.ops = vec![(M, 350)], "CIGAR"),
+        (&|r| r.ops = vec![(M, 250)], "CIGAR"),
+        (&|r| r.start = 29_900, "past the end"),
+        (&|r| r.qual.fill(255), "without base qualities"),
+        (&|r| r.qual[3] = 120, "above 93"),
+    ];
+    for (change, reason) in cases {
+        for o in run(change) {
+            // 101 would be a crash.
+            assert!(o.status.code() == Some(1) && said(&o).contains(reason), "expected '{reason}', got {:?}: {}", o.status.code(), said(&o));
+        }
+    }
+    assert!(d.names().iter().all(|n| !n.contains("mimik")), "{:?}", d.names());
+}
+
+#[test]
+fn reads_that_show_nothing_change_nothing() {
+    let d = Dir::new("nothing");
+    let g = genome(30_000, 3);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    let mut rng = Rng::new(1, 1);
+    let mut reads = long_reads(&g, 0, 0..8_000, 300, 5, &mut rng);
+    // Clipped from end to end, without a CIGAR and with an empty step. Valid enough to be passed over.
+    reads[5].ops = vec![(S, 300)];
+    reads[6].ops.clear();
+    reads[7].ops = vec![(M, 100), (1, 0), (M, 200)];
+    // One read in ten lies alone, where nobody can tell its errors from variants.
+    reads.extend(long_reads(&g, 0, 10_000..30_000, 300, 130, &mut rng).into_iter().map(|r| Raw { name: r.name.clone() + "x", ..r }));
+    bam(&d.at("x.bam"), "coordinate", "ONT", &[("c", g.len())], &reads);
+    let o = mimik(&d, "train --reference g.fa --bam x.bam --output x.mimik --threads 2");
+    assert!(o.status.success(), "{}", said(&o));
+    let Profile::Nanopore(m) = Model::load(&d.at("x.mimik")).unwrap().profile else { panic!("wrong platform") };
+    assert_eq!(m.reads as usize, reads.len() - 2);
+    // Three bases of 300 were drawn anew, of which a quarter stayed as they were.
+    assert!((m.mean_identity - 0.9925).abs() < 0.002, "{}", m.mean_identity);
+}
+
+#[test]
+fn pairs_are_published_together_or_not_at_all() {
+    let d = Dir::new("publish");
+    fs::write(d.at("g.fa"), [b">c\n", &genome(20_000, 4)[..], b"\n"].concat()).unwrap();
+    save(&d, "m.mimik", perfect(vec![50], 100..200));
+    fs::write(d.at("r_R1.fastq.gz"), "old").unwrap();
+    // The second destination cannot be replaced by a file.
+    fs::create_dir(d.at("r_R2.fastq.gz")).unwrap();
+    let run = "dna --reference g.fa --model m.mimik --coverage 2x --output r --overwrite";
+    let o = mimik(&d, run);
+    assert!(o.status.code() == Some(1) && said(&o).contains("r_R2.fastq.gz"), "{}", said(&o));
+    assert_eq!(fs::read(d.at("r_R1.fastq.gz")).unwrap(), b"old", "one mate was replaced without the other");
+    assert_eq!(d.names(), ["g.fa", "m.mimik", "r_R1.fastq.gz", "r_R2.fastq.gz"]);
+    fs::remove_dir(d.at("r_R2.fastq.gz")).unwrap();
+    assert!(mimik(&d, run).status.success());
+    assert_eq!(records(&d.at("r_R1.fastq.gz")).len(), records(&d.at("r_R2.fastq.gz")).len());
+    assert_eq!(d.names(), ["g.fa", "m.mimik", "r_R1.fastq.gz", "r_R2.fastq.gz"]);
+}
+
+#[test]
+fn broken_models_are_refused() {
+    let d = Dir::new("model");
+    fs::write(d.at("g.fa"), [b">c\n", &genome(20_000, 5)[..], b"\n"].concat()).unwrap();
+    save(&d, "good.mimik", perfect(vec![50, 40], 100..200));
+    let text = {
+        let mut t = String::new();
+        flate2::read::GzDecoder::new(fs::File::open(d.at("good.mimik")).unwrap()).read_to_string(&mut t).unwrap();
+        t
+    };
+    let changed = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        change(&mut v["profile"]);
+        let mut out = flate2::write::GzEncoder::new(fs::File::create(d.at("bad.mimik")).unwrap(), flate2::Compression::fast());
+        out.write_all(v.to_string().as_bytes()).unwrap();
+        out.finish().unwrap();
+        mimik(&d, "dna --reference g.fa --model bad.mimik --coverage 1x --output x --overwrite --seed 1")
+    };
+    assert!(changed(&|_| {}).status.success());
+    let zero = |v: &mut serde_json::Value, name: &str, n: usize| for i in 0..n { v[name][i] = 0.0.into() };
+    let cases: [&dyn Fn(&mut serde_json::Value); 11] = [
+        &|v| v["alphabet"] = vec![2, 23, 200].into(),      // no Phred value
+        &|v| v["alphabet"] = vec![23, 2, 37].into(),       // out of order
+        &|v| v["alphabet"] = vec![2, 37, 37].into(),       // repeated
+        &|v| v["lengths"] = vec![50, 40, 40].into(),       // repeated length
+        &|v| v["ins"][3] = 1.5.into(),                     // no probability
+        &|v| v["no_call"][0] = 2.0.into(),
+        &|v| { v["ins"][3] = 0.7.into(); v["del"][3] = 0.7.into() }, // more than certain together
+        &|v| zero(v, "clean", CLEAN),                      // a level without error classes
+        &|v| zero(v, "fall", FALLS + 1),
+        &|v| zero(v, "level", LEVELS * LEVELS),
+        &|v| v["net"]["weights"][7] = 1e30.into(),         // overflows to no number at all
+    ];
+    // Training must not save such a model either.
+    let bad = Illumina { alphabet: vec![2, 23, 200], ..perfect(vec![50], 100..200) };
+    assert!(Model::new(Profile::Illumina(bad)).save(&d.at("never.mimik")).is_err() && !d.at("never.mimik").exists());
+    for (i, change) in cases.iter().enumerate() {
+        let o = changed(change);
+        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use model"), "case {i}: {:?} {}", o.status.code(), said(&o));
+    }
+}

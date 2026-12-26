@@ -3,13 +3,17 @@
 //! run. It sees six bases on either side, what happened before and how good the read is overall.
 
 use crate::align::align;
-use crate::bam::{mean, normalise, part, scan, split, Read};
+use crate::bam::{info, mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, genome, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
+use crate::memory;
+use crate::model::{alphabet, chances, drawable};
 use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, PAD, PARTS, ROWS, SKIP, WIDTH, steer};
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors, SPREADS};
-use crate::{uneven, Result};
+use crate::tiles::{Marks, Tile, Tiles, TILE};
+use crate::uneven::{self, Middles};
+use crate::Result;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -42,7 +46,7 @@ const LENGTHS: usize = 200;
 /// Numbers the network remembers.
 const MEMORY: usize = 64;
 /// Runs used to train the network and passes over them.
-const SAMPLE: f64 = 48e6;
+pub const SAMPLE: f64 = 48e6;
 const ROUNDS: usize = 4;
 /// Bases written in each of so many rounds to correct the frequencies of outcomes.
 const TRIALS: usize = 4_000_000;
@@ -114,12 +118,21 @@ impl Long {
             (self.spans.len(), SPANS - 1), (self.groups.len(), SPANS * READS), (self.odds.len(), LONG * PARTS[3]), (self.tilt.len(), ROLES * k),
             (self.net.entries, QUALITY + k + 1), (self.net.extras, TAGS + k + 1), (self.net.values, k),
         ];
-        if k == 0 || sizes.iter().any(|(a, b)| a != b) || self.shortest == 0 || self.longest < self.shortest || !self.net.check() {
+        if !alphabet(&self.alphabet) {
+            return Err("base qualities are invalid");
+        }
+        if sizes.iter().any(|(a, b)| a != b) || !self.net.check() {
             return Err("tables are incomplete");
         }
-        let all = [&self.lengths, &self.size, &self.foreign, &self.ragged, &self.ragged_size, &self.ragged_quality, &self.drift, &self.groups, &self.odds, &self.tilt];
-        if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) || self.cap.iter().any(|&c| c == 0 || c > RUN) || all.iter().any(|t| t.iter().any(|x| !x.is_finite() || *x < 0.0)) {
+        if self.shortest == 0 || self.longest < self.shortest || self.longest > u32::MAX as usize || self.spans.windows(2).any(|x| x[0] > x[1]) {
+            return Err("read lengths are invalid");
+        }
+        if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) || self.cap.iter().any(|&c| c == 0 || c > RUN) || !chances(&self.ragged) {
             return Err("tables contain invalid values");
+        }
+        let tables = [(&self.lengths, LENGTHS), (&self.size, SIZES), (&self.foreign, SIZES), (&self.ragged_size, RAGGED), (&self.ragged_quality, k), (&self.drift, LEVELS), (&self.groups, READS), (&self.tilt, k)];
+        if !tables.iter().all(|(t, n)| drawable(t, *n)) || !self.odds.chunks(PARTS[3]).all(|x| PARTS.windows(2).all(|p| drawable(&x[p[0]..p[1]], PARTS[3]))) {
+            return Err("a distribution is empty or invalid");
         }
         if !(0.0..=1.0).contains(&self.fold) || (self.fold > 0.0 && self.folds.is_empty())
             || self.folds.iter().any(|f| !(0.0..=1.0).contains(&f.0) || f.2 as usize >= READS) {
@@ -395,6 +408,18 @@ fn usable(r: &Read) -> bool {
 /// Depth and one difference on each strand. Long runs also count the more accurate half of the reads.
 type Allele = (i64, [u32; 2], [u32; 2]);
 
+/// What reads show on neighbouring bases: changes of depth by [forward, reverse] for all reads, then for the better ones, and
+/// the length and differences of runs by their first base.
+struct Pile { depth: Vec<[i32; 4]>, found: HashMap<u32, (usize, Vec<Allele>)> }
+
+/// Memory of one entry of `found`.
+const FOUND: usize = 200;
+
+impl Tile for Pile {
+    fn new() -> Self { Pile { depth: vec![[0; 4]; TILE], found: HashMap::new() } }
+    fn bytes(&self) -> usize { size_of::<[i32; 4]>() * TILE + FOUND * self.found.len() }
+}
+
 /// Whether the sample itself differs here. Variants appear on both strands, while errors that recur at one place
 /// mostly do so on one. Long runs fail often, so there only the more accurate reads decide.
 fn variant(len: usize, all: [u32; 2], best: [u32; 2], alleles: &[Allele]) -> bool {
@@ -423,13 +448,14 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut used = [false; 94];
     let mut aligned = 0f64;
     scan(bam, reference, false, |r| {
-        if r.hard { return }
+        if r.hard { return Ok(()) }
         lengths.push(r.seq.len() as u32);
         if usable(r) {
             aligned += r.seq.len() as f64;
             means[(mean(r.aligned()) * 64.0) as usize] += 1;
             r.qual.iter().for_each(|&q| used[(q as usize).min(93)] = true);
         }
+        Ok(())
     })?;
     let total: u64 = means.iter().sum();
     if total < 200 {
@@ -445,43 +471,54 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let bar = means.iter().position(|&n| { below += n; below as f64 > 0.4 * total as f64 }).unwrap_or(0);
     let better = |r: &Read| (mean(r.aligned()) * 64.0) as usize > bar;
 
-    // Pass two collects every difference to find variants.
+    // Pass two collects every difference to find variants, and the places that are covered well enough to judge.
     let mut local = vec![0u64; 94 * 64];
-    let mut found: HashMap<(usize, usize), (usize, Vec<Allele>)> = HashMap::new();
-    // Depth by [forward, reverse] for all reads, then for the better ones.
-    let mut depth: Vec<[Vec<i32>; 4]> = reference.iter().map(|_| std::array::from_fn(|_| Vec::new())).collect();
+    let masked = masks_variants(reference);
+    let (mut variants, mut covered, mut depth) = (HashSet::new(), Marks::new(reference), [0i32; 4]);
+    let sample = (1.4 * SAMPLE).min(aligned) as usize;
+    let mut tiles = Tiles::<Pile>::new(reference, info(bam)?.sorted, memory::plan(reference, sample)?);
+    let mut judge = |c: usize, i: usize, t: Option<&Pile>| {
+        if t.is_none() && depth[0] + depth[1] < 8 { return }
+        for j in 0..TILE {
+            if let Some(t) = t { for (d, x) in depth.iter_mut().zip(t.depth[j]) { *d += x } }
+            if depth[0] + depth[1] >= 8 && depth[0].min(depth[1]) >= 3 { covered.set(reference, c, i * TILE + j) }
+            let d = |i: usize| [depth[i] as u32, depth[i + 1] as u32];
+            if let Some((len, list)) = t.and_then(|t| t.found.get(&(j as u32))) {
+                if variant(*len, d(0), d(2), list) { variants.insert((c, i * TILE + j)); }
+            }
+        }
+    };
     let (mut steps, mut bases) = (Vec::new(), Vec::new());
     scan(bam, reference, false, |r| {
-        if !usable(r) { return }
+        if !usable(r) { return Ok(()) }
         let (good, strand) = (better(r), r.reverse as usize);
         let seq = &reference[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
-        let Some(last) = steps.last() else { return };
+        let Some(last) = steps.last() else { return Ok(()) };
         means_of(r, &steps, &bases).iter().for_each(|x| local[(x * 64.0) as usize] += 1);
-        for (which, d) in depth[r.contig].iter_mut().enumerate() {
-            if d.is_empty() { d.resize(seq.len() + 1, 0) }
-            if which == strand || (good && which == 2 + strand) {
-                d[r.start] += 1;
-                d[last.start + last.len] -= 1;
-            }
+        tiles.arrive(reference, r.contig, r.start, &mut judge)?;
+        for (place, change) in [(r.start, 1), (last.start + last.len, -1)] {
+            let d = &mut tiles.at(r.contig, place).depth[place % TILE];
+            d[strand] += change;
+            if good { d[2 + strand] += change }
         }
         for s in &steps {
+            // Where known variants are masked, nobody has to look for them.
+            if masked { break }
             if let Some(a) = allele(s) {
-                let list = &mut found.entry((r.contig, s.start)).or_insert_with(|| (s.len, Vec::new())).1;
+                let found = &mut tiles.at(r.contig, s.start).found;
+                let before = found.len();
+                let list = &mut found.entry((s.start % TILE) as u32).or_insert_with(|| (s.len, Vec::new())).1;
                 let i = list.iter().position(|x| x.0 == a).unwrap_or_else(|| { list.push((a, [0; 2], [0; 2])); list.len() - 1 });
                 list[i].1[strand] += 1;
                 list[i].2[strand] += good as u32;
+                let new = found.len() - before;
+                tiles.spent += FOUND * new;
             }
         }
+        Ok(())
     })?;
-    for d in depth.iter_mut().flatten() {
-        for i in 1..d.len() { d[i] += d[i - 1] }
-    }
-    let at = |c: usize, p: usize, i: usize| [depth[c][i][p] as u32, depth[c][i + 1][p] as u32];
-    let masked = masks_variants(reference);
-    let variants: HashSet<(usize, usize)> = found.iter().filter(|_| !masked)
-        .filter(|(&(c, p), (len, list))| variant(*len, at(c, p, 0), at(c, p, 2), list)).map(|(&k, _)| k).collect();
-    drop(found);
+    tiles.finish(&mut judge);
 
     // Pass three keeps a random part of the reads for the network and measures the rest from all of them.
     let k = alphabet.len();
@@ -492,28 +529,26 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut quality = vec![0.1f32; SPANS * READS];
     let keep = (SAMPLE * 1.35 / aligned).min(1.0);
     let mut rng = Rng::new(1, 0);
-    let mut data = Data::default();
+    let mut data = Data::with_room(sample);
     let mut lengths_seen = [[0u64; RUN + 1]; 4];
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; (k + 1) * k]);
-    let mut clips: Vec<Vec<u8>> = Vec::new();
     let mut folds = Vec::new();
     let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
-    let mut middles: Vec<Vec<(u32, bool)>> = reference.iter().map(|_| Vec::new()).collect();
-    let (mut identity, mut reads, mut real) = (0.0, 0u64, Counts::new(k));
+    let mut middles = Middles::new(reference);
+    let (mut identity, mut informative, mut reads, mut real) = (0.0, 0u64, 0u64, Counts::new(k));
     scan(bam, reference, false, |r| {
-        if !usable(r) { return }
+        if !usable(r) { return Ok(()) }
         let seq = &reference[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
-        if steps.len() < 3 { return }
+        if steps.len() < 3 { return Ok(()) }
         reads += 1;
         let ends = steps.len() - 1;
-        middles[r.contig].push((((steps[0].start + steps[ends].start) / 2) as u32, rng.below(2) == 0));
+        middles.add(reference, r.contig, (steps[0].start + steps[ends].start) / 2, rng.below(2) == 0);
         // Partial runs at read ends, thinly covered sites and the neighbours of unknown bases teach nothing.
         let known = |j: usize| {
             let s = &steps[j];
-            let covered = at(r.contig, s.start, 0);
-            let open = j > 0 && j < ends && covered[0] + covered[1] >= 8 && covered[0].min(covered[1]) >= 3
+            let open = j > 0 && j < ends && covered.get(r.contig, s.start)
                 && [j - 1, j, j + 1].iter().all(|&i| code(steps[i].base) < 4);
             open && ![j - 1, j, j + 1].iter().any(|&i| variants.contains(&(r.contig, steps[i].start)))
         };
@@ -532,7 +567,10 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
             good += (s.len as f64 - s.change().min(0).unsigned_abs() as f64 - wrong).max(0.0);
             bad += s.change().unsigned_abs() as f64 + s.foreign as f64 + wrong;
         }
-        if good + bad > 0.0 { identity += good / (good + bad) }
+        if good + bad > 0.0 {
+            identity += good / (good + bad);
+            informative += 1;
+        }
         let levels: Vec<usize> = means_of(r, &steps, &bases).iter().map(|&x| part(&cuts, x)).collect();
         let (group, mut before) = (part(&groups, mean(r.aligned())), LEVELS);
         quality[spans.partition_point(|&x| x <= r.seq.len()) * READS + group] += 1.0;
@@ -566,11 +604,16 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
                     let end = at ^ r.reverse as usize;
                     ragged[end] += 1.0;
                     ragged_size[end * RAGGED + (1..RAGGED).find(|&i| size < ragged_edge(i)).unwrap_or(RAGGED) - 1] += 1.0;
-                    let turn = |q: &u8| index[(*q as usize).min(93)] as u8;
-                    clips.push(if r.reverse { clip.iter().rev().map(turn).collect() } else { clip.iter().map(turn).collect() });
+                    let mut before = k;
+                    for i in 0..size {
+                        let value = index[(clip[if r.reverse { size - 1 - i } else { i }] as usize).min(93)];
+                        ragged_quality[before * k + value] += 1.0;
+                        before = value;
+                    }
                 }
             }
         }
+        Ok(())
     })?;
     if data.ticks.iter().filter(|t| t.known).count() < 300_000 {
         return Err("Too little sequence is covered at 8x or more to separate errors from variants. Use a deeper BAM or region.".into());
@@ -591,13 +634,6 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     }
 
     smooth(&mut drift);
-    for clip in &clips {
-        let mut prev = k;
-        for &q in clip {
-            ragged_quality[prev * k + q as usize] += 1.0;
-            prev = q as usize;
-        }
-    }
     ragged_quality.iter_mut().for_each(|x| *x += 0.01);
     ragged_quality.chunks_mut(k).for_each(normalise);
     for row in ragged_size.chunks_mut(RAGGED) { row[0] += 1.0; normalise(row) }
@@ -612,7 +648,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     }
     normalise(&mut histogram);
     let mut model = Long {
-        reads, mean_identity: identity / reads.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
+        reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds),
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
@@ -728,17 +764,14 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
             parts.push(Part { from: 0, length: back.len(), group: Some(group), ends: [false, true], template: back });
         }
         parts.push(Part { from: 0, length: n, group: None, ends: [true, parts.is_empty()], template });
-        heads.push((format!("{head} strand={strand}\n"), total));
+        heads.push(format!("{head} strand={strand}\n"));
         pens.push(Pen::new(parts, rng));
     }
     let mut text = Vec::new();
     let mut totals = Totals::default();
-    for (pen, (head, total)) in write(m, t, pens).iter().zip(&heads) {
+    for (pen, head) in write(m, t, pens).iter().zip(&heads) {
         for part in [head.as_bytes(), &pen.seq, b"\n+\n", &pen.qual, b"\n"] { text.extend_from_slice(part) }
-        totals.reads += 1;
-        totals.genomic += *total as u64;
-        totals.identity += pen.right as f64 / pen.aligned.max(1) as f64;
-        totals.scored += 1;
+        totals.read(pen.genomic, pen.right, pen.aligned);
     }
     Ok((vec![compress(text)], totals))
 }
@@ -843,9 +876,10 @@ struct Pen {
     qual: Vec<u8>,
     /// Read position of every template base and the end, where wanted.
     path: Option<Vec<usize>>,
-    /// Matching bases and aligned columns.
+    /// Matching bases, aligned columns and read bases that stand on a template base.
     right: usize,
     aligned: usize,
+    genomic: usize,
     /// Quality level of each stretch of the current part, the place in its template and what was written last.
     levels: Vec<usize>,
     at: usize,
@@ -863,7 +897,7 @@ struct Plan { len: usize, n: usize, foreign: usize, wrong: usize, call: usize, n
 impl Pen {
     fn new(parts: Vec<Part>, rng: Rng) -> Self {
         let n = parts.iter().map(|p| p.template.len()).sum::<usize>();
-        Pen { rng, parts, seq: Vec::with_capacity(n + n / 8), qual: Vec::with_capacity(n + n / 8), path: None, right: 0, aligned: 0,
+        Pen { rng, parts, seq: Vec::with_capacity(n + n / 8), qual: Vec::with_capacity(n + n / 8), path: None, right: 0, aligned: 0, genomic: 0,
             levels: Vec::new(), at: 0, last: 0, before: 0, gone: false, run: 0 }
     }
 
@@ -930,6 +964,7 @@ impl Pen {
         // A base like a neighbour stands next to it.
         let wrong = if n == 0 || call == code(base) { usize::MAX } else if call == code(next) { n - 1 } else if p > 0 && call == code(template[p - 1]) { 0 } else { rng.below(n) };
         self.aligned += len.max(n) + foreign;
+        self.genomic += len.min(n);
         self.right += len.min(n) - (wrong < len.min(n)) as usize;
         if let Some(path) = &mut self.path { path.extend((0..len).map(|i| self.seq.len() + i.min(n))) }
         Plan { len, n, foreign, wrong, call, next }

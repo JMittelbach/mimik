@@ -1,10 +1,13 @@
 use super::simulate::{agreement, slot, SLOTS};
-use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
-use crate::bam::{mean, normalise, part, scan, split, Read, MAX_INSERT};
+use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
+use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
+use crate::memory;
 use crate::net::{steer, Data, Mark, Net, Tick, ROWS};
 use crate::rng::Rng;
 use crate::site::{self, Agreement, SPREADS};
+use crate::tiles::{Marks, Tile, Tiles, TILE};
+use crate::uneven::{self, Middles};
 use crate::Result;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
@@ -12,7 +15,7 @@ use std::path::Path;
 
 const MIN_DEPTH: u16 = 10;
 /// Cycles used to train the network and passes over them.
-const SAMPLE: f64 = 12e6;
+pub const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
 /// Rounds that compare written reads with real ones.
 const CORRECTIONS: usize = 8;
@@ -21,13 +24,21 @@ const SHORT: usize = 10;
 /// Longest adapter learned.
 const TAIL: usize = 100;
 
-/// Differences and depth on each strand at one reference base.
+/// Differences or depth on each strand at one reference base.
 type Site = [u16; 2];
+
+/// Depth and differences of neighbouring bases.
+struct Pile(Vec<[Site; 2]>);
+
+impl Tile for Pile {
+    fn new() -> Self { Pile(vec![[[0; 2]; 2]; TILE]) }
+    fn bytes(&self) -> usize { size_of::<[Site; 2]>() * TILE }
+}
 
 /// Whether the sample itself differs here. Variants appear on both strands, while errors that recur at one place
 /// mostly do so on one.
 fn variant(depth: Site, alt: Site) -> bool {
-    alt[0] + alt[1] >= 3 && (0..2).all(|s| alt[s] as f64 >= 0.2 * depth[s].max(1) as f64)
+    alt[0].saturating_add(alt[1]) >= 3 && (0..2).all(|s| alt[s] as f64 >= 0.2 * depth[s].max(1) as f64)
 }
 
 /// Eligible for learning errors.
@@ -40,9 +51,16 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let mut lengths: HashMap<usize, u64> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
     let mut used = [false; 94];
-    let mut depth: Vec<Vec<Site>> = reference.iter().map(|_| Vec::new()).collect();
-    let mut alt: Vec<Vec<Site>> = reference.iter().map(|_| Vec::new()).collect();
-    let mut overrun = false;
+    // First and last base covered on every contig, and the bases that are covered well and free of variants.
+    let mut spans = vec![(usize::MAX, 0); reference.len()];
+    let mut good = Marks::new(reference);
+    let masked = masks_variants(reference);
+    let sample = (1.1 * SAMPLE) as usize;
+    let room = memory::plan(reference, sample.min(memory::most_bases(bam)))?;
+    let mut tiles = Tiles::<Pile>::new(reference, info(bam)?.sorted, room);
+    let mut judge = |c: usize, i: usize, t: Option<&Pile>| for (j, &[d, a]) in t.iter().flat_map(|t| t.0.iter().enumerate()) {
+        if d[0].saturating_add(d[1]) >= MIN_DEPTH && !variant(d, a) { good.set(reference, c, i * TILE + j) }
+    };
     let mut tails = [vec![[0u32; 4]; TAIL], vec![[0u32; 4]; TAIL]];
     scan(bam, reference, true, |r| {
         if !r.hard {
@@ -51,48 +69,44 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             r.qual.iter().for_each(|&q| used[q as usize] = true);
         }
         if !reliable(r) {
-            return;
+            return Ok(());
         }
         tail(r, &mut tails[r.mate]);
+        // Where known variants are masked, no base has to be judged.
+        if !masked { tiles.arrive(reference, r.contig, r.start, &mut judge)? }
         let seq = &reference[r.contig].seq;
-        let (d, a) = (&mut depth[r.contig], &mut alt[r.contig]);
-        if d.is_empty() {
-            d.resize(seq.len() + 1, [0; 2]);
-            a.resize(seq.len() + 1, [0; 2]);
-        }
-        let (mut p, mut i, s) = (r.start, 0, r.reverse as usize);
+        let (mut p, mut i, s, span) = (r.start, 0, r.reverse as usize, &mut spans[r.contig]);
         for &(kind, n) in &r.ops {
-            if kind.consumes_reference() && p + n > seq.len() {
-                overrun = true;
-                return;
-            }
-            match kind {
-                Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch => {
-                    for j in 0..n {
-                        d[p + j][s] = d[p + j][s].saturating_add(1);
-                        if r.seq[i + j] != seq[p + j] && r.seq[i + j] != b'N' {
-                            a[p + j][s] = a[p + j][s].saturating_add(1);
-                        }
-                    }
+            let aligned = kind.consumes_read() && kind.consumes_reference();
+            if aligned { *span = (span.0.min(p), span.1.max(p + n)) }
+            let mut j = 0;
+            while !masked && j < n && (aligned || matches!(kind, Kind::Insertion | Kind::Deletion)) {
+                let end = if kind == Kind::Insertion { n } else { n.min(j + TILE - (p + j) % TILE) };
+                let pile = &mut tiles.at(r.contig, if kind == Kind::Insertion { p } else { p + j }).0;
+                let mut count = |which: usize, p: usize| { let x = &mut pile[p % TILE][which][s]; *x = x.saturating_add(1) };
+                match kind {
+                    Kind::Insertion => count(1, p),
+                    Kind::Deletion => (j..end).for_each(|j| count(1, p + j)),
+                    _ => for j in j..end {
+                        count(0, p + j);
+                        if r.seq[i + j] != seq[p + j] && r.seq[i + j] != b'N' { count(1, p + j) }
+                    },
                 }
-                Kind::Insertion => a[p][s] = a[p][s].saturating_add(1),
-                Kind::Deletion => a[p..p + n].iter_mut().for_each(|x| x[s] = x[s].saturating_add(1)),
-                _ => {}
+                j = end;
             }
             if kind.consumes_reference() { p += n }
             if kind.consumes_read() { i += n }
         }
+        Ok(())
     })?;
-    if overrun {
-        return Err("An alignment runs past the end of its reference sequence. The BAM is damaged.".into());
-    }
+    tiles.finish(&mut judge);
     let total: u64 = lengths.values().sum();
     if total < 2000 {
         return Err(format!("Only {total} usable reads. Training needs at least 2,000.").into());
     }
     let mut supported: Vec<usize> = lengths.iter().filter(|(_, &n)| n * 100 >= total).map(|(&l, _)| l).collect();
     supported.sort_by(|a, b| b.cmp(a));
-    if supported.is_empty() || supported[0] > 1000 || supported.last().unwrap() * 10 < supported[0] * 9 {
+    if supported.is_empty() || supported[0] > CYCLES || supported.last().unwrap() * 10 < supported[0] * 9 {
         return Err("Read lengths vary too much for untrimmed Illumina data. Train on reads that were not trimmed.".into());
     }
     let cycles = supported[0];
@@ -105,18 +119,14 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let cuts = means.map(|h| split(&h, LEVELS));
     let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
 
-    let masked = masks_variants(reference);
     let excluded = |c: usize, p: usize| {
-        let at = |p: usize| {
-            let (d, a) = (depth[c][p], alt[c][p]);
-            !masked && (d[0] + d[1] < MIN_DEPTH || variant(d, a))
-        };
-        at(p) || (p > 0 && at(p - 1)) || at((p + 1).min(depth[c].len() - 2))
+        let bad = |p: usize| !good.get(c, p);
+        !masked && (bad(p) || (p > 0 && bad(p - 1)) || bad((p + 1).min(reference[c].seq.len() - 1)))
     };
 
     let keep = SAMPLE / (total as f64 * cycles as f64);
     let mut rng = Rng::new(1, 0);
-    let mut data = Data::default();
+    let mut data = Data::with_room(sample.min(total as usize * cycles));
     let (mut template, mut trio, mut path) = (Vec::new(), Vec::new(), Vec::new());
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
@@ -126,30 +136,31 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
     let mut insert = vec![0f32; MAX_INSERT + 1];
     let mut gc = vec![0f64; 101];
-    let mut middles: Vec<Vec<(u32, bool)>> = reference.iter().map(|_| Vec::new()).collect();
+    let mut middles = Middles::new(reference);
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
     // A small count keeps every pair of levels possible.
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
-    let mut waiting: HashMap<u64, (usize, usize)> = HashMap::new();
-    let mut run: Vec<Vec<u8>> = reference.iter().map(|_| Vec::new()).collect();
+    // Mate and level of reads whose partner has not come yet.
+    let mut waiting: HashMap<u64, (u8, u8)> = HashMap::new();
+    let mut run: Vec<u8> = Vec::new();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
     scan(bam, reference, true, |r| {
         if r.hard || !supported.contains(&r.seq.len()) {
-            return;
+            return Ok(());
         }
         reads += 1;
         let (len, c) = (r.seq.len(), class(r));
         match waiting.remove(&r.name) {
-            Some((mate, other)) if mate != r.mate => {
-                let (a, b) = if mate == 0 { (other, c) } else { (c, other) };
+            Some((mate, other)) if mate as usize != r.mate => {
+                let (a, b) = if mate == 0 { (other as usize, c) } else { (c, other as usize) };
                 pooled[a * LEVELS + b] += 1.0;
                 if r.inward {
                     let at = span(r.template.unsigned_abs() as usize);
                     pair[(at * LEVELS + a) * LEVELS + b] += 1.0;
                 }
             }
-            _ => { waiting.insert(r.name, (r.mate, c)); }
+            _ => { waiting.insert(r.name, (r.mate as u8, c as u8)); }
         }
         for (&q, &b) in r.qual.iter().zip(&r.seq) {
             n_base[index[q as usize]] += 1;
@@ -199,15 +210,16 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             }
         }
         if !reliable(r) {
-            return;
+            return Ok(());
         }
-        if run[r.contig].is_empty() {
-            runs(seq, &mut run[r.contig]);
-        }
+        // Homopolymer lengths under the read. Those that reach beyond this stretch are long enough for the last group.
+        let from = r.start.saturating_sub(RUN);
+        let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+        runs(&seq[from..(r.start + aligned + RUN).min(seq.len())], &mut run);
         let size = r.template.unsigned_abs() as usize;
         if r.template > 0 && size <= MAX_INSERT && r.start + size <= seq.len() {
             insert[size] += 1.0;
-            middles[r.contig].push(((r.start + size / 2) as u32, r.name >> 17 & 1 == 1));
+            middles.add(reference, r.contig, r.start + size / 2, r.name >> 17 & 1 == 1);
             if let Some(g) = gc_percent(&seq[r.start..r.start + size]) {
                 gc[g] += 1.0;
             }
@@ -221,7 +233,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                         continue;
                     }
                     if code(seq[at]) > 3 { continue }
-                    chance[(run[r.contig][at] as usize).min(RUN - 1)] += 1.0;
+                    chance[(run[at - from] as usize).min(RUN - 1)] += 1.0;
                     if b == seq[at] { good += 1 } else { bad += 1 }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
@@ -229,7 +241,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                     let last = if kind == Kind::Deletion { p + n } else { p };
                     let masked = seq[p - 1..=last.min(seq.len() - 1)].iter().any(|&b| code(b) > 3);
                     if !masked && !excluded(r.contig, p) && !excluded(r.contig, p - 1) {
-                        let h = (run[r.contig][p] as usize).min(RUN - 1);
+                        let h = (run[p - from] as usize).min(RUN - 1);
                         if kind == Kind::Insertion {
                             ins[h] += 1.0;
                             ins_size[n - 1] += 1.0;
@@ -249,6 +261,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
             identity += good as f64 / (good + bad) as f64;
             informative += 1;
         }
+        Ok(())
     })?;
     if chance.iter().sum::<f64>() < 1e6 {
         return Err(format!(
@@ -271,9 +284,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         row.iter_mut().zip(&falls).for_each(|(x, p)| *x += 20.0 * p);
         normalise(row);
     }
-    let gc = recovery(&gc, &insert, reference, &depth);
+    let gc = recovery(&gc, &insert, reference, &spans);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
-    let uneven = crate::uneven::learn(&middles, reference, &gc, usual as usize);
+    let uneven = uneven::learn(&middles, reference, &gc, usual as usize);
     ins_size[0] += 1.0;
     del_size[0] += 1.0;
     let mut insert = insert;
@@ -424,15 +437,11 @@ fn by_run(events: &[f64], chance: &[f64]) -> Vec<f32> {
 }
 
 /// Observed fragment GC relative to fragments placed evenly on the covered reference.
-fn recovery(observed: &[f64], insert: &[f32], reference: &[Contig], depth: &[Vec<Site>]) -> Vec<f32> {
+fn recovery(observed: &[f64], insert: &[f32], reference: &[Contig], covered: &[(usize, usize)]) -> Vec<f32> {
     let mut cum: Vec<f64> = Vec::new();
     insert.iter().for_each(|&x| cum.push(cum.last().unwrap_or(&0.0) + x as f64));
     // Restrict to the covered span, because a training BAM can hold one region of a genome.
-    let spans: Vec<(usize, usize, usize)> = depth.iter().enumerate().filter_map(|(c, d)| {
-        let a = d.iter().position(|x| x[0] + x[1] > 0)?;
-        let b = d.iter().rposition(|x| x[0] + x[1] > 0)? + 1;
-        Some((c, a, b))
-    }).collect();
+    let spans: Vec<(usize, usize, usize)> = covered.iter().enumerate().filter(|(_, s)| s.0 < s.1).map(|(c, s)| (c, s.0, s.1)).collect();
     let total: usize = spans.iter().map(|s| s.2 - s.1).sum();
     let mut expected = vec![0f64; 101];
     let mut rng = Rng::new(1, 0);

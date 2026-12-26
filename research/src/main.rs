@@ -18,7 +18,7 @@ fn main() -> mimik::Result<()> {
     bam::scan(a[1].as_ref(), &genome, false, |r| {
         let seq = &genome[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
-        if steps.len() < 20 || r.hard { return }
+        if steps.len() < 20 || r.hard { return Ok(()) }
         let n = r.ops.len();
         let clip = |o: (noodles_kind::Kind, usize)| if o.0 == noodles_kind::Kind::SoftClip { o.1 } else { 0 };
         let (mut c1, mut c2) = (clip(r.ops[0]), clip(r.ops[n - 1]));
@@ -59,6 +59,7 @@ fn main() -> mimik::Result<()> {
             k += 1;
         }
         id += 1;
+        Ok(())
     })?;
     for (name, data) in [("steps", steps_out), ("bases", bases_out), ("reads", reads_out)] {
         std::fs::File::create(format!("{}.{name}", a[4]))?.write_all(&data)?;

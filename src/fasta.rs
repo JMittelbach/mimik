@@ -31,6 +31,8 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
             if name.is_empty() || contigs.iter().any(|c| c.name == name) {
                 return Err(format!("{}: empty or repeated sequence name '{name}'.", path.display()).into());
             }
+            // Growing leaves up to as much room again unused.
+            if let Some(c) = contigs.last_mut() { c.seq.shrink_to_fit() }
             contigs.push(Contig { name, seq: Vec::new() });
         } else if let Some(c) = contigs.last_mut() {
             c.seq.extend(line.iter().map(|b| match b.to_ascii_uppercase() {
@@ -44,6 +46,7 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
     if contigs.iter().all(|c| c.seq.is_empty()) {
         return Err(format!("{} contains no sequence.", path.display()).into());
     }
+    if let Some(c) = contigs.last_mut() { c.seq.shrink_to_fit() }
     Ok(contigs)
 }
 

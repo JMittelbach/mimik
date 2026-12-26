@@ -1,3 +1,4 @@
+use crate::bam::MAX_PHRED;
 use crate::illumina::Illumina;
 use crate::long::Long;
 use crate::Result;
@@ -29,7 +30,15 @@ impl Model {
         Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), profile }
     }
 
+    fn check(&self) -> std::result::Result<(), &'static str> {
+        match &self.profile {
+            Profile::Illumina(p) => p.check(),
+            Profile::Pacbio(p) | Profile::Nanopore(p) => p.check(),
+        }
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.check().map_err(|e| format!("The trained model is not usable: {e}. Check the reads it learned from."))?;
         let mut out = GzEncoder::new(BufWriter::new(File::create(path)?), Compression::default());
         serde_json::to_writer(&mut out, self)?;
         out.finish()?.flush()?;
@@ -46,10 +55,21 @@ impl Model {
             return Err(bad(format!("format {} is not supported by this version. Train it again.", head["format"])).into());
         }
         let m: Model = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
-        match &m.profile {
-            Profile::Illumina(p) => p.check(),
-            Profile::Pacbio(p) | Profile::Nanopore(p) => p.check(),
-        }.map_err(|e| bad(e.into()))?;
+        m.check().map_err(|e| bad(e.into()))?;
         Ok(m)
     }
+}
+
+/// Whether these are different Phred values in rising order.
+pub fn alphabet(values: &[u8]) -> bool {
+    values.windows(2).all(|x| x[0] < x[1]) && values.last().is_some_and(|&q| q <= MAX_PHRED)
+}
+
+/// Whether every row of a table can be drawn from.
+pub fn drawable(table: &[f32], width: usize) -> bool {
+    table.chunks(width).all(|row| row.iter().all(|&x| x >= 0.0) && (f32::MIN_POSITIVE..f32::INFINITY).contains(&row.iter().sum::<f32>()))
+}
+
+pub fn chances(table: &[f32]) -> bool {
+    table.iter().all(|x| (0.0..=1.0).contains(x))
 }
