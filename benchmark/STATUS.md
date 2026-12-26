@@ -377,12 +377,23 @@ A review found that Mimik ignored `--read-length` and always wrote the longest l
 
 The reads of the other tools are the same as before and so are their counts within real variation.
 
-- **HiSeq 2500 rose because of one base.** The 250th base is wrong in 11 to 12% of real HiSeq reads and the 249th in 4%. The HG002 reads end at 249, so Mimik lost points for a base that they do not have. Without it, 67.8% of its reads are free of errors (before 59.9%, real 69.1%). The column *Before* of the table above still holds reads of 250.
+- **HiSeq 2500 rose because of one base.** Real reads of 250 bases seem to be wrong in 11 to 12% of their last bases, which comes from trimming and not from the machine (next section). The HG002 reads end at 249, so Mimik lost points for a base that they do not have. Without it, 67.8% of its reads are free of errors (before 59.9%, real 69.1%). The column *Before* of the table above still holds reads of 250.
 - **NovaSeq X lost one measure by a hair:** GC coverage is off by 0.0698, as much as the limit. It was 0.0697.
-- **Found on the way: Mimik exaggerates that 250th base.** 19.5% are wrong (135,809 reads) for 11 to 12% in real runs. Errors that repeat the base before are about as frequent as in real reads, other errors are several times too frequent. The reads used for training do not show this, so the fault is in the model or in writing. It is not fixed. Reads of up to 249 bases are not affected. The last base of NovaSeq 6000, NovaSeq X, NextSeq 2000 and MiSeq lies between or next to the real runs.
+- **Found on the way:** 19.5% of the 250th bases that Mimik wrote were wrong. This is fixed, see the next section.
 - A first try of the HG002 score was cut off when the computer lost power. Nothing of it was seen. The two files that list every use of the test samples name it.
 
 Without `--read-length`, reads are the same as before. Illumina runs now hold up to 1.7% more pairs for the same `--coverage` (NextSeq 2000), because adapters no longer count as depth.
+
+### The last base of HiSeq 2500 reads
+
+Mimik wrote 19.5% wrong bases at cycle 250, against 11 to 12% in real reads. An earlier version of this file blamed the way errors are spread over a read. That was wrong.
+
+- **Cause: the public reads were trimmed.** The adapter starts with A. The program that removed adapters also removed a single A at the end of a read. So no real read of 250 bases ends in A (of 37,710 checked, 0.0%; 29% of the bases in the middle are A), and the reads that did are now 249 bases long. Wherever an A was due at cycle 250, only the reads with an error there kept their full length. Mimik learned that this place is always wrong.
+- **What the machine really does:** where C, G or T was due, 5.4, 9.4 and 4.7% of the last bases are wrong. The base before is wrong in about 4%.
+- **Fix:** training now notices reads of full length that almost never end in the first base of the adapter. It then learns no errors from their last cycle and lets it behave like the one before. Mimik now writes 5.9% wrong bases there (4.3% at cycle 249).
+- **Effect on scores:** 18 of 26 measures within real variation on the HG005 panel, as before (`hiseq-2500-train`). HG002 was not scored again, as its reads end at 249. The new model is in `data/models`, and its HG002 score of 13 belongs to the model before.
+- **Other platforms:** the reads of NovaSeq 6000, NovaSeq X, NextSeq 2000 and MiSeq end in all four bases as they should. Training on the NovaSeq 6000 reads again gives exactly the same model.
+- **Tried and left out:** telling the network how many errors a read still lacks. It gave 16 of 26 on HiSeq 2500 (also with twice as many rounds of calibration) and the same 17 and 23 of 26 on NovaSeq 6000, and it would have needed a new model format.
 
 ### What does not work well
 

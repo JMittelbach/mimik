@@ -325,6 +325,12 @@ impl<const H: usize> Net<H> {
         Net { entries, extras, values, weights: weights.into() }
     }
 
+    /// Gives the next row of the tick table the same say in errors as this one.
+    pub fn repeat(&mut self, row: usize) {
+        let at = layout::<H>(self.entries, self.extras, self.values).risk + row * H;
+        self.weights.copy_within(at..at + H, at + H);
+    }
+
     fn row(&self, at: usize, i: usize, n: usize) -> &[f32] {
         &self.weights[at + i * n..][..n]
     }

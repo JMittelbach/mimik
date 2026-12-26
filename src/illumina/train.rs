@@ -49,6 +49,8 @@ fn reliable(r: &Read) -> bool {
 pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     // Pass one finds read lengths, quality levels and sites that look like variants.
     let mut lengths: HashMap<usize, u64> = HashMap::new();
+    // Called bases in the middle and at the end of reads by mate and length.
+    let mut called: HashMap<(usize, usize), [[u64; 5]; 2]> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
     let mut used = [false; 94];
     // First and last base covered on every contig, and the bases that are covered well and free of variants.
@@ -65,6 +67,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     scan(bam, reference, true, |r| {
         if !r.hard {
             *lengths.entry(r.seq.len()).or_default() += 1;
+            let seen = called.entry((r.mate, r.seq.len())).or_default();
+            for (at, seen) in [r.seq.len() / 2, r.seq.len().saturating_sub(1)].into_iter().zip(seen) { seen[called_base(r, at)] += 1 }
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
             r.qual.iter().for_each(|&q| used[q as usize] = true);
         }
@@ -111,6 +115,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     }
     let cycles = supported[0];
     let adapter = [0, 1].map(|m| consensus(&tails[m]).unwrap_or(ADAPTER[m].to_vec()));
+    let cut = [0, 1].map(|m| called.get(&(m, cycles)).is_some_and(|x| trimmed(x, code(adapter[m][0]))));
 
     let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
     let k = alphabet.len();
@@ -187,7 +192,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
                 let due = code(*template.get(s.at).unwrap_or(&b'A'));
                 let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
                 // Clipped ends count only where they still resemble the reference.
-                    let known = reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
+                let known = !(cut[r.mate] && t + 1 == cycles) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
                     && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
                 let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
                 errors += (known && t < fallen && call == Call::Wrong) as usize;
@@ -273,9 +278,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     }
 
     data.close();
-    let net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |round, loss| {
+    let mut net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |round, loss| {
         if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
+    // The last cycle taught nothing about errors, so it repeats the one before.
+    for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
     classes.chunks_mut(CLEAN).for_each(normalise);
     let mut falls = vec![0f32; FALLS + 1];
     fall.chunks(FALLS + 1).for_each(|x| falls.iter_mut().zip(x).for_each(|(a, b)| *a += b));
@@ -420,6 +427,19 @@ fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
     out.extend((0..n as isize).map(|j| if r.reverse { complement(base(first - j)) } else { base(first + j) }));
 }
 
+/// Base called at a cycle, 4 for none.
+fn called_base(r: &Read, cycle: usize) -> usize {
+    let b = r.seq.get(if r.reverse { r.seq.len().wrapping_sub(1 + cycle) } else { cycle }).map_or(b'N', |&b| if r.reverse { complement(b) } else { b });
+    code(b)
+}
+
+/// Whether reads were cut where they seem to enter the adapter. Many programs do so for a single base. Reads of full length
+/// then never end in the first base of the adapter, and wherever it was due the last base looks wrong.
+fn trimmed([middle, end]: &[[u64; 5]; 2], first: usize) -> bool {
+    let share = |x: &[u64; 5]| x[first] as f64 / x.iter().sum::<u64>().max(1) as f64;
+    middle.iter().sum::<u64>() >= 1000 && share(end) < 0.1 * share(middle)
+}
+
 /// Longer homopolymers borrow from shorter ones until they have about 20 events of their own.
 fn by_run(events: &[f64], chance: &[f64]) -> Vec<f32> {
     let mut rate = events.iter().sum::<f64>() / chance.iter().sum::<f64>();
@@ -492,6 +512,17 @@ mod tests {
         tail(&Read { template: 30, ..one }, &mut seen);
         assert_eq!(seen[0].iter().sum::<u32>(), 20);
         assert_eq!(consensus(&[[10; 4]; 20]), None);
+    }
+
+    #[test]
+    fn trimming_of_single_bases_is_noticed() {
+        let middle = [300, 200, 200, 300, 0];
+        assert!(trimmed(&[middle, [2, 300, 250, 440, 8]], 0));
+        assert!(!trimmed(&[middle, [250, 250, 220, 280, 0]], 0));
+        assert!(!trimmed(&[[3, 2, 2, 3, 0], [0, 4, 3, 3, 0]], 0)); // too few reads to tell
+        let r = Read { seq: b"ACGGT".to_vec(), ..Default::default() };
+        assert_eq!([0, 2, 4, 5].map(|i| called_base(&r, i)), [0, 2, 3, 4]);
+        assert_eq!([0, 4, 5].map(|i| called_base(&Read { reverse: true, seq: r.seq.clone(), ..Default::default() }, i)), [0, 3, 4]);
     }
 
     #[test]
