@@ -1,0 +1,171 @@
+//! Lists the models at hand and shows what one of them knows about itself.
+
+use crate::screen::{bases, count};
+use mimik::illumina::Illumina;
+use mimik::long::Long;
+use mimik::model::{Model, Profile, FORMAT};
+use mimik::problem::Problem;
+use mimik::Result;
+use std::path::{Path, PathBuf};
+
+const UNKNOWN: &str = "not recorded";
+
+/// Where models are looked for: the folders in MIMIK_MODELS, then beside the program, then those of a source tree.
+fn folders() -> Vec<PathBuf> {
+    let own = std::env::var_os("MIMIK_MODELS").map(|x| std::env::split_paths(&x).collect::<Vec<_>>()).unwrap_or_default();
+    let exe = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).and_then(|p| Some(p.parent()?.to_path_buf()));
+    let near = exe.iter().flat_map(|d| ["models", "../share/mimik/models", "../../data/models"].map(|x| d.join(x)));
+    own.into_iter().chain(near).filter_map(|p| p.canonicalize().ok()).filter(|p| p.is_dir()).collect()
+}
+
+/// Model files by name. The first folder wins where two hold the same name.
+fn files() -> Vec<(String, PathBuf)> {
+    let mut all: Vec<(String, PathBuf)> = Vec::new();
+    for folder in folders() {
+        for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|x| x.path()) {
+            let (Some(name), true) = (path.file_stem(), path.extension().is_some_and(|e| e == "mimik")) else { continue };
+            let name = name.to_string_lossy().into_owned();
+            if all.iter().all(|x| x.0 != name) { all.push((name, path)) }
+        }
+    }
+    all.sort();
+    all
+}
+
+fn nothing() -> Problem {
+    Problem::new("No models found").advice("Put .mimik files into a folder and name it in the variable MIMIK_MODELS, or train one with `mimik train`.")
+}
+
+pub fn list() -> Result<String> {
+    let files = files();
+    if files.is_empty() { return Err(nothing().into()) }
+    let mut rows = vec![["MODEL", "PLATFORM", "READ LENGTH", "MODE"].map(String::from)];
+    for (name, path) in &files {
+        rows.push(match Model::load(path) {
+            Ok(m) => [name.clone(), platform(&m.profile).into(), span(&m.profile), mode(&m).into()],
+            Err(_) => [name.clone(), "unreadable".into(), "-".into(), "-".into()],
+        });
+    }
+    let wide: Vec<usize> = (0..4).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap()).collect();
+    let mut text: String = rows.iter().map(|r| {
+        let line: Vec<String> = r.iter().zip(&wide).map(|(x, &w)| format!("{x:w$}")).collect();
+        format!("{}\n", line.join("   ").trim_end())
+    }).collect();
+    let mut places: Vec<_> = files.iter().filter_map(|x| x.1.parent()).collect();
+    places.dedup();
+    for p in places { text += &format!("\nFolder: {}", p.display()) }
+    Ok(text + "\nDetails: mimik models --info MODEL")
+}
+
+/// Describes a model given by name or path.
+pub fn info(which: &str) -> Result<String> {
+    let path = Path::new(which);
+    let path = if path.is_file() { path.to_path_buf() } else {
+        let files = files();
+        let Some(x) = files.iter().find(|x| x.0 == which) else {
+            let names: Vec<_> = files.iter().map(|x| &x.0[..]).collect();
+            return Err(Problem::new("Unknown model").fact("Requested", which).fact("Known", if names.is_empty() { "none".into() } else { names.join(", ") })
+                .advice("Choose a known model or give the path of a .mimik file.").into());
+        };
+        x.1.clone()
+    };
+    Ok(describe(&path, &Model::load(&path)?))
+}
+
+fn platform(p: &Profile) -> &'static str {
+    match p { Profile::Illumina(_) => "Illumina", Profile::Pacbio(_) => "PacBio", Profile::Nanopore(_) => "Nanopore" }
+}
+
+fn span(p: &Profile) -> String {
+    match p {
+        Profile::Illumina(m) => {
+            let (most, least) = (m.lengths[0], m.lengths[m.lengths.len() - 1]);
+            if most == least { format!("{most} bp") } else { format!("{least}–{most} bp") }
+        }
+        _ => "Variable".into(),
+    }
+}
+
+fn mode(m: &Model) -> &'static str {
+    let caller = m.about.basecaller.as_deref().unwrap_or("").to_lowercase();
+    match &m.profile {
+        Profile::Illumina(_) => "Paired",
+        Profile::Pacbio(_) => "HiFi",
+        Profile::Nanopore(_) => ["sup", "hac", "fast"].iter().zip(["SUP", "HAC", "Fast"]).find(|x| caller.contains(x.0)).map_or(UNKNOWN, |x| x.1),
+    }
+}
+
+/// Short name for the header of a simulation.
+pub fn title(m: &Model, path: &Path) -> String {
+    m.about.instrument.clone().unwrap_or_else(|| path.file_stem().map_or(String::new(), |x| x.to_string_lossy().into_owned()))
+}
+
+fn describe(path: &Path, m: &Model) -> String {
+    let told = |x: &Option<String>| x.clone().unwrap_or_else(|| UNKNOWN.into());
+    let mut rows = vec![
+        ("File", path.display().to_string()),
+        ("Platform", platform(&m.profile).into()),
+        ("Instrument", told(&m.about.instrument)),
+        ("Chemistry", told(&m.about.chemistry)),
+        ("Mode", mode(m).into()),
+    ];
+    if !matches!(m.profile, Profile::Illumina(_)) { rows.push(("Basecaller", told(&m.about.basecaller))) }
+    let (reads, identity) = match &m.profile {
+        Profile::Illumina(x) => { rows.extend(short(x)); (x.reads, x.mean_identity) }
+        Profile::Pacbio(x) | Profile::Nanopore(x) => { rows.extend(long(x)); (x.reads, x.mean_identity) }
+    };
+    rows.extend([
+        ("Mean identity", format!("{:.2}%", 100.0 * identity)),
+        ("Learned from", format!("{} reads", count(reads))),
+        ("Origin of reads", told(&m.about.reads_from)),
+        ("Licence", told(&m.about.licence)),
+        ("Limitations", told(&m.about.limits)),
+        ("Written by", format!("Mimik {}", m.mimik)),
+        ("Model format", FORMAT.to_string()),
+    ]);
+    let wide = rows.iter().map(|x| x.0.len()).max().unwrap();
+    let lines: Vec<String> = rows.iter().map(|(name, value)| format!("  {name:wide$}   {}", wrap(value, 78, wide + 5))).collect();
+    format!("{}\n{}", title(m, path), lines.join("\n"))
+}
+
+fn short(m: &Illumina) -> Vec<(&'static str, String)> {
+    let lengths: Vec<String> = m.lengths.iter().rev().map(|x| x.to_string()).collect();
+    let sum: f32 = m.insert[1..].iter().sum();
+    let part = |share: f32| { let mut x = share * sum; 1 + m.insert[1..].iter().position(|w| { x -= w; x <= 0.0 }).unwrap_or(m.insert.len() - 2) };
+    vec![
+        ("Read lengths", format!("2 x {} bp (choose with --read-length)", lengths.join(", "))),
+        ("Fragments", format!("median {} bp, 90% between {} and {} bp", part(0.5), part(0.05), part(0.95))),
+    ]
+}
+
+fn long(m: &Long) -> Vec<(&'static str, String)> {
+    let [mean, median, n50] = m.read_lengths();
+    vec![
+        ("Read lengths", format!("{} to {}, as in the training reads", bases(m.shortest as f64), bases(m.longest as f64))),
+        ("", format!("mean {}, median {}, N50 {}", bases(mean), bases(median), bases(n50))),
+    ]
+}
+
+/// Breaks text into lines, the later ones indented.
+fn wrap(text: &str, width: usize, indent: usize) -> String {
+    let (mut out, mut used) = (String::new(), 0);
+    for word in text.split(' ') {
+        let n = word.chars().count();
+        if used > 0 && used + 1 + n > width { out += &format!("\n{:indent$}", ""); used = 0 }
+        if used > 0 { out.push(' '); used += 1 }
+        out += word;
+        used += n;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_wrapped_between_words() {
+        assert_eq!(wrap("one two three", 7, 2), "one two\n  three");
+        assert_eq!(wrap("/a/very/long/path", 5, 2), "/a/very/long/path");
+    }
+}

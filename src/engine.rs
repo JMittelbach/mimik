@@ -1,6 +1,7 @@
 //! Genome sampling, scheduling and output shared by every platform.
 
 use crate::fasta::Contig;
+use crate::problem::Problem;
 use crate::rng::Rng;
 use crate::Result;
 use flate2::{write::GzEncoder, Compression};
@@ -10,10 +11,14 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 
 pub type Out = Box<dyn Write>;
 /// Compressed records per output file with their totals.
-pub type Block = std::result::Result<(Vec<Vec<u8>>, Totals), String>;
+pub type Block = std::result::Result<(Vec<Vec<u8>>, Totals), Problem>;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct Totals {
+    /// Threads that memory allowed.
+    pub threads: usize,
+    /// Lengths of long reads.
+    pub lengths: Vec<u32>,
     pub reads: u64,
     /// Read bases that stand on a reference base, right or wrong. Adapters, inserted bases and ragged ends do not.
     pub genomic: u64,
@@ -37,6 +42,13 @@ impl Totals {
         self.genomic += o.genomic;
         self.identity += o.identity;
         self.scored += o.scored;
+        self.lengths.extend_from_slice(&o.lengths);
+    }
+    /// Half of all bases lie in reads of this length or more.
+    pub fn n50(&mut self) -> u32 {
+        self.lengths.sort_unstable_by(|a, b| b.cmp(a));
+        let mut left = self.lengths.iter().map(|&x| x as u64).sum::<u64>().div_ceil(2);
+        self.lengths.iter().copied().find(|&x| { left = left.saturating_sub(x as u64); left == 0 }).unwrap_or(0)
     }
     pub fn mean_identity(&self) -> f64 {
         self.identity / self.scored.max(1) as f64
@@ -78,7 +90,10 @@ impl<'a> Genome<'a> {
             }
         }
         if places.is_empty() {
-            return Err(format!("No reference sequence has {shortest} known bases in a row, the shortest usable length.").into());
+            let longest = haplotypes.iter().flatten().map(Contig::longest).max().unwrap_or(0);
+            return Err(Problem::new("The reference is too fragmented for this model")
+                .fact("Needed", format!("{shortest} known bases in a row")).fact("Longest found", format!("{longest} bases"))
+                .advice("Use a reference with longer sequences, or a model of shorter reads.").into());
         }
         Ok(Genome { places, ends, size: sum as f64 / haplotypes.len() as f64, shortest, left_out })
     }
@@ -157,8 +172,7 @@ impl Drop for Leave<'_> {
 
 /// Makes blocks in parallel while the calling thread writes them in order. Nobody waits for a whole round to end. No block
 /// starts while `room` bytes wait for a slow one, except the one that everybody waits for.
-pub fn run(blocks: u64, room: usize, out: &mut [Out], mut progress: impl FnMut(f64), work: impl Fn(u64) -> Block + Sync) -> Result<Totals> {
-    let threads = rayon::current_num_threads();
+pub fn run(blocks: u64, threads: usize, room: usize, out: &mut [Out], mut progress: impl FnMut(f64), work: impl Fn(u64) -> Block + Sync) -> Result<Totals> {
     let line = Line { queue: Mutex::new(Queue { done: BTreeMap::new(), held: 0, next: 0, written: 0, stop: false }), changed: Condvar::new() };
     let worker = || {
         let _leave = Leave(&line);
@@ -180,7 +194,7 @@ pub fn run(blocks: u64, room: usize, out: &mut [Out], mut progress: impl FnMut(f
     std::thread::scope(|s| {
         for _ in 0..threads.min(blocks as usize) { s.spawn(&worker); }
         let mut write = || {
-            let mut totals = Totals::default();
+            let mut totals = Totals { threads, ..Default::default() };
             for b in 0..blocks {
                 let mut q = line.lock();
                 let made = loop {
@@ -192,7 +206,7 @@ pub fn run(blocks: u64, room: usize, out: &mut [Out], mut progress: impl FnMut(f
                 let n = size(&made);
                 let (text, t) = made?;
                 totals.add(&t);
-                for (o, x) in out.iter_mut().zip(&text) { o.write_all(x)? }
+                for (o, x) in out.iter_mut().zip(&text) { o.write_all(x).map_err(unwritten)? }
                 drop(text);
                 let mut q = line.lock();
                 q.held -= n;
@@ -208,6 +222,11 @@ pub fn run(blocks: u64, room: usize, out: &mut [Out], mut progress: impl FnMut(f
         line.changed.notify_all();
         end
     })
+}
+
+/// No room on the disk, most of the time.
+pub fn unwritten(e: std::io::Error) -> Problem {
+    Problem::new("Cannot write the output").cause(e).advice("Free some space or choose another --output. No unfinished file was left behind.")
 }
 
 fn size(b: &Block) -> usize { b.as_ref().map_or(0, |x| x.0.iter().map(Vec::len).sum()) }
@@ -235,12 +254,19 @@ mod tests {
     }
 
     #[test]
+    fn half_of_the_bases_lie_in_reads_of_n50_or_more() {
+        assert_eq!(Totals { lengths: vec![2, 3, 10, 5], ..Default::default() }.n50(), 10);
+        assert_eq!(Totals { lengths: vec![4, 4, 4, 4, 4], ..Default::default() }.n50(), 4);
+        assert_eq!(Totals::default().n50(), 0);
+    }
+
+    #[test]
     fn blocks_are_written_in_order_whoever_ends_first() {
         for (threads, room) in [(1, 0), (3, 0), (8, 20), (8, 1 << 20)] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
             let (file, mut seen) = (Shared::default(), Vec::new());
             let made = std::sync::atomic::AtomicU64::new(0);
-            let totals = pool.install(|| run(100, room, &mut [Box::new(file.clone()) as Out], |f| seen.push(f), |b| {
+            let totals = pool.install(|| run(100, threads, room, &mut [Box::new(file.clone()) as Out], |f| seen.push(f), |b| {
                 // Early blocks take longest.
                 std::thread::sleep(std::time::Duration::from_micros(if b % 7 == 0 { 3000 } else { 10 }));
                 made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -262,9 +288,9 @@ mod tests {
         let good = |b: u64| -> Block { Ok((vec![vec![b as u8; 10]], Totals::default())) };
         for room in [0, 1 << 20] {
             let sink = || [Box::new(std::io::sink()) as Out];
-            assert_eq!(run(1 << 40, room, &mut [Box::new(Full) as Out], |_| {}, good).err().unwrap().to_string(), "full");
-            assert_eq!(run(1 << 40, room, &mut sink(), |_| {}, |b| if b == 50 { Err("no place".into()) } else { good(b) }).err().unwrap().to_string(), "no place");
-            let panicked = std::panic::catch_unwind(|| run(1 << 40, room, &mut sink(), |_| {}, |b| if b == 50 { panic!("bug") } else { good(b) }).is_ok());
+            assert_eq!(run(1 << 40, 4, room, &mut [Box::new(Full) as Out], |_| {}, good).err().unwrap().to_string().lines().nth(1).unwrap(), "  Cause   full");
+            assert_eq!(run(1 << 40, 4, room, &mut sink(), |_| {}, |b| if b == 50 { Err(Problem::new("no place")) } else { good(b) }).err().unwrap().to_string(), "no place");
+            let panicked = std::panic::catch_unwind(|| run(1 << 40, 4, room, &mut sink(), |_| {}, |b| if b == 50 { panic!("bug") } else { good(b) }).is_ok());
             assert!(panicked.is_err());
         }
     }

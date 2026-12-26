@@ -1,6 +1,8 @@
 use crate::bam::MAX_PHRED;
+use crate::engine::unwritten;
 use crate::illumina::Illumina;
 use crate::long::Long;
+use crate::problem::Problem;
 use crate::Result;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::de::{value::MapAccessDeserializer, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
@@ -10,15 +12,40 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const FORMAT: u32 = 20;
+pub const FORMAT: u32 = 20;
 /// Unpacked size that no model comes near. A small file can unpack to more than fits in memory.
 const MOST: u64 = 256 << 20;
 
 #[derive(Serialize)]
 pub struct Model {
     format: u32,
-    mimik: String,
+    /// Version of the program that wrote it.
+    pub mimik: String,
+    #[serde(skip_serializing_if = "About::is_empty")]
+    pub about: About,
     pub profile: Profile,
+}
+
+/// Where a model comes from, as far as anybody told. Simulation does not use it.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct About {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chemistry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basecaller: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reads_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub licence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<String>,
+}
+
+impl About {
+    fn is_empty(&self) -> bool { *self == About::default() }
 }
 
 #[derive(Serialize)]
@@ -30,8 +57,8 @@ pub enum Profile {
 }
 
 impl Model {
-    pub fn new(profile: Profile) -> Self {
-        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), profile }
+    pub fn new(about: About, profile: Profile) -> Self {
+        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), about, profile }
     }
 
     fn check(&self) -> std::result::Result<(), &'static str> {
@@ -42,17 +69,19 @@ impl Model {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        self.check().map_err(|e| format!("The trained model is not usable: {e}. Check the reads it learned from."))?;
-        let mut out = GzEncoder::new(BufWriter::new(File::create(path)?), Compression::default());
-        serde_json::to_writer(&mut out, self)?;
-        out.finish()?.flush()?;
-        Ok(())
+        self.check().map_err(|e| Problem::new("The trained model is not usable").cause(e).advice("Check the reads it learned from."))?;
+        let write = || -> std::io::Result<()> {
+            let mut out = GzEncoder::new(BufWriter::new(File::create(path)?), Compression::default());
+            serde_json::to_writer(&mut out, self)?;
+            out.finish()?.flush()
+        };
+        Ok(write().map_err(unwritten)?)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let bad = |why: String| format!("Cannot use model {}: {why}", path.display());
-        let file = File::open(path).map_err(|e| bad(e.to_string()))?;
-        Self::read(BufReader::new(file)).map_err(|e| bad(e).into())
+        let bad = |e: &dyn fmt::Display, advice: &str| Problem::new("Cannot use this model").fact("Model", path.display()).cause(e).advice(advice);
+        let file = File::open(path).map_err(|e| bad(&e, "Check the path given to --model. `mimik models` lists the models at hand."))?;
+        Ok(Self::read(BufReader::new(file)).map_err(|e| bad(&e, "Use another .mimik file or train it again."))?)
     }
 
     fn read(file: impl std::io::BufRead) -> std::result::Result<Self, String> {
@@ -62,7 +91,7 @@ impl Model {
         let mut foreign = None;
         let mut json = serde_json::Deserializer::from_slice(&text);
         let m = Reader(&mut foreign).deserialize(&mut json).and_then(|m| json.end().map(|_| m));
-        if let Some(n) = foreign { return Err(format!("format {n} is not supported by this version. Train it again.")) }
+        if let Some(n) = foreign { return Err(format!("format {n} is not supported by this version, which reads format {FORMAT}")) }
         let m = m.map_err(|e| format!("its content is not that of a model ({e})"))?;
         m.check()?;
         Ok(m)
@@ -82,7 +111,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("a model") }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Model, A::Error> {
-        let (mut format, mut mimik, mut profile) = (None, None, None);
+        let (mut format, mut mimik, mut about, mut profile) = (None, None, None, None);
         while let Some(key) = map.next_key::<String>()? {
             match &key[..] {
                 "format" => {
@@ -94,6 +123,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
                     format = Some(FORMAT);
                 }
                 "mimik" => mimik = Some(map.next_value()?),
+                "about" => about = Some(map.next_value()?),
                 "profile" => profile = Some(map.next_value()?),
                 _ => { map.next_value::<IgnoredAny>()?; }
             }
@@ -101,6 +131,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
         Ok(Model {
             format: format.ok_or_else(|| A::Error::missing_field("format"))?,
             mimik: mimik.ok_or_else(|| A::Error::missing_field("mimik"))?,
+            about: about.unwrap_or_default(),
             profile: profile.ok_or_else(|| A::Error::missing_field("profile"))?,
         })
     }

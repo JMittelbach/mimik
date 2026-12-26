@@ -40,5 +40,15 @@ class StepsTest(unittest.TestCase):
             shutil.rmtree(path) if folder else path.unlink()
 
 
+class Label(unittest.TestCase):
+    def test_description_is_added_or_replaced_and_tables_stay(self):
+        import label
+        tables = '"profile":{"platform":"illumina","reads":3,"lift":[1.10,2e-3]}}'
+        plain = '{"format":20,"mimik":"0.1.0",' + tables
+        once = label.label(plain, {"instrument": "A"})
+        self.assertEqual(once, '{"format":20,"mimik":"0.1.0","about":{"instrument": "A"},' + tables)
+        self.assertEqual(label.label(once, {"licence": "B"}), label.label(plain, {"licence": "B"}))
+
+
 if __name__ == "__main__":
     unittest.main()

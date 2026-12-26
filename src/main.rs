@@ -1,10 +1,15 @@
 
+mod catalog;
+mod screen;
+
 use clap::{Parser, Subcommand};
 use mimik::engine::{self, Out, Totals};
 use mimik::model::{Model, Profile};
+use mimik::problem::Problem;
 use mimik::{bam, fasta, illumina, long, memory, Result};
+use screen::{bases, count, duration, Screen};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, IsTerminal};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -58,6 +63,12 @@ enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// List the models at hand, or describe one
+    Models {
+        /// Name of a listed model or path of a .mimik file
+        #[arg(long, value_name = "MODEL")]
+        info: Option<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -65,6 +76,9 @@ struct Common {
     /// CPU threads, all available by default
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     threads: Option<u16>,
+    /// Most memory to use, such as 12G. What the system has free by default
+    #[arg(long, value_parser = memory::parse)]
+    memory: Option<usize>,
     /// Show only warnings and errors
     #[arg(long)]
     quiet: bool,
@@ -90,20 +104,20 @@ struct Pending {
 impl Pending {
     fn new(path: PathBuf, inputs: &[&Path], overwrite: bool) -> Result<Self> {
         if path.is_dir() {
-            return Err(format!("{} is a folder. Choose another output.", path.display()).into());
+            return Err(Problem::new("The output is a folder").file(&path).advice("Choose another --output.").into());
         }
         if path.exists() {
-            let real = fs::canonicalize(&path)?;
-            if inputs.iter().any(|i| fs::canonicalize(i).is_ok_and(|x| x == real)) {
-                return Err(format!("{} is also an input. Choose another output.", path.display()).into());
+            let real = fs::canonicalize(&path).ok();
+            if real.is_some() && inputs.iter().any(|i| fs::canonicalize(i).ok() == real) {
+                return Err(Problem::new("The output is also an input").file(&path).advice("Choose another --output.").into());
             }
             if !overwrite {
-                return Err(format!("{} already exists. Use --overwrite to replace it.", path.display()).into());
+                return Err(Problem::new("The output already exists").file(&path).advice("Choose another --output, or replace it with --overwrite.").into());
             }
         }
         let temp = beside(&path, "partial");
         OpenOptions::new().write(true).create_new(true).open(&temp)
-            .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+            .map_err(|e| Problem::new("Cannot write the output").file(&path).cause(e).advice("Choose another --output, in a folder that exists and is yours."))?;
         Ok(Pending { path, temp, overwrite })
     }
 }
@@ -140,7 +154,7 @@ fn publish(files: Vec<Pending>) -> Result<()> {
             for (p, old) in files.iter().zip(&olds).take(i) { let _ = fs::rename(&p.path, &p.temp); let _ = fs::rename(old, &p.path); }
             let _ = fs::rename(old, &p.path);
             let kept = olds.iter().find(|old| old.exists()).map_or("Nothing was changed.".into(), |old| format!("The previous file is now {}.", old.display()));
-            return Err(format!("Cannot write {}: {e}. {kept}", p.path.display()).into());
+            return Err(Problem::new("Cannot write the output").file(&p.path).cause(e).advice(kept).into());
         }
     }
     olds.iter().for_each(|old| { let _ = fs::remove_file(old); });
@@ -148,114 +162,151 @@ fn publish(files: Vec<Pending>) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let clock = Instant::now();
     match cli.command {
-        Command::Train { reference, bam, platform, output, common } => {
-            if output.extension().is_none_or(|e| e != "mimik") {
-                return Err("The model name must end in .mimik.".into());
-            }
-            let pending = Pending::new(output.clone(), &[&reference, &bam], common.overwrite)?;
-            if let Some(n) = common.threads {
-                rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()?;
-            }
-            let bam::Info { platform: stated, genome, .. } = bam::info(&bam)?;
-            if let (Some(a), Some(b)) = (&platform, &stated) {
-                if a != b {
-                    return Err(format!("The BAM says its platform is {b}, not {a}.").into());
-                }
-            }
-            let illumina = platform.as_ref().or(stated.as_ref()).is_some_and(|p| p == "illumina");
-            memory::ahead(&reference, genome, &bam, if illumina { illumina::train::SAMPLE } else { long::SAMPLE } as usize)?;
-            let genome = fasta::read(&reference)?;
-            let (profile, reads, identity) = match platform.or(stated).as_deref() {
-                Some("illumina") => {
-                    let m = illumina::train::train(&bam, &genome)?;
-                    let (n, x) = (m.reads, m.mean_identity);
-                    (Profile::Illumina(m), n, x)
-                }
-                Some(name @ ("pacbio" | "nanopore")) => {
-                    let m = long::train(&bam, &genome)?;
-                    let (n, x) = (m.reads, m.mean_identity);
-                    (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, n, x)
-                }
-                Some(other) => return Err(format!("Platform {other} is not supported yet. Use illumina, pacbio or nanopore.").into()),
-                None => return Err("The BAM does not name its platform. Add --platform illumina, pacbio or nanopore.".into()),
-            };
-            Model::new(profile).save(&pending.temp)?;
-            publish(vec![pending])?;
-            if !common.quiet {
-                eprintln!("learned from {reads} reads, mean identity {:.3}%, {:.1} s\nsaved {}",
-                    100.0 * identity, clock.elapsed().as_secs_f64(), output.display());
-            }
-        }
-        Command::Dna { reference, model, coverage, output, read_length, seed, common } => {
-            let mut inputs: Vec<&Path> = reference.iter().map(|p| p.as_path()).collect();
-            inputs.push(&model);
-            let profile = Model::load(&model)?.profile;
-            let length = match &profile {
-                Profile::Illumina(m) => {
-                    let n = read_length.unwrap_or(m.lengths[0]);
-                    if !m.lengths.contains(&n) {
-                        return Err(format!("The model does not support {n} bases per mate. It learned {:?}.", m.lengths).into());
-                    }
-                    n
-                }
-                Profile::Pacbio(_) | Profile::Nanopore(_) if read_length.is_some() => {
-                    return Err("--read-length applies to Illumina only. Long-read lengths come from the model.".into());
-                }
-                Profile::Pacbio(_) | Profile::Nanopore(_) => 0,
-            };
-            let names = match &profile {
-                Profile::Illumina(_) => vec![format!("{output}_R1.fastq.gz"), format!("{output}_R2.fastq.gz")],
-                Profile::Pacbio(_) | Profile::Nanopore(_) => vec![format!("{output}.fastq.gz")],
-            };
-            let pending = names.into_iter().map(|n| Pending::new(n.into(), &inputs, common.overwrite)).collect::<Result<Vec<_>>>()?;
-            if let Some(n) = common.threads {
-                rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()?;
-            }
-            let seed = seed.unwrap_or_else(|| {
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
-            });
-            let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
-            let shortest = match &profile { Profile::Illumina(_) => length, Profile::Pacbio(m) | Profile::Nanopore(m) => m.needs() };
-            let genome = &engine::Genome::new(&haplotypes, shortest)?;
-            if !common.quiet {
-                eprintln!("{:.1} Mb genome, {} haplotype(s), {coverage}x, seed {seed}", genome.size / 1e6, haplotypes.len());
-            }
-            let (contigs, bases) = genome.left_out;
-            if genome.missing() >= 0.01 || (contigs > 0 || bases > 0) && !common.quiet {
-                eprintln!("{}{contigs} sequence(s) and {bases} known bases are left out ({:.1}%). They lie in stretches shorter than {shortest} bases and count neither for depth nor for reads.",
-                    if genome.missing() >= 0.01 { "Warning: " } else { "" }, 100.0 * genome.missing());
-            }
-            let live = !common.quiet && std::io::stderr().is_terminal();
-            let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp)?)) as Out)).collect::<Result<Vec<_>>>()?;
-            let platform = match profile { Profile::Illumina(_) => "illumina", Profile::Pacbio(_) => "pacbio", Profile::Nanopore(_) => "nanopore" };
-            let mut shown = Instant::now();
-            let progress = |f: f64| {
-                if live && shown.elapsed().as_millis() > 100 {
-                    eprint!("\rmimicking {platform} reads... {:.0}%", 100.0 * f);
-                    shown = Instant::now();
-                }
-            };
-            let room = 64 << 20;
-            let totals: Totals = match &profile {
-                Profile::Illumina(model) => {
-                    illumina::simulate::run(&illumina::simulate::Job { model, genome, coverage, length, seed, room }, &mut out, progress)?
-                }
-                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, genome, coverage, seed, room }, &mut out, progress)?,
-            };
-            for o in &mut out {
-                o.flush()?;
-            }
-            drop(out);
-            publish(pending)?;
-            if !common.quiet {
-                eprintln!("{}{} reads, {:.2}x, mean identity {:.3}%, {:.1} s", if live { "\r" } else { "" },
-                    totals.reads, totals.genomic as f64 / genome.size, 100.0 * totals.mean_identity(),
-                    clock.elapsed().as_secs_f64());
-            }
+        Command::Train { reference, bam, platform, output, common } => train(&reference, &bam, platform, output, &common),
+        Command::Dna { reference, model, coverage, output, read_length, seed, common } => dna(&reference, &model, coverage, &output, read_length, seed, &common),
+        Command::Models { info } => {
+            let text = match info { Some(which) => catalog::info(&which)?, None => catalog::list()? };
+            // Whoever reads this may stop early, as `head` does.
+            let _ = writeln!(std::io::stdout(), "{text}");
+            Ok(())
         }
     }
+}
+
+/// Applies the limits of threads and memory.
+fn limits(common: &Common) -> Result<()> {
+    if let Some(n) = common.memory { memory::limit(n) }
+    if let Some(n) = common.threads {
+        rayon::ThreadPoolBuilder::new().num_threads(n as usize).build_global()
+            .map_err(|e| Problem::new("Cannot start the threads").fact("Requested", n).cause(e).advice("Ask for fewer with --threads."))?;
+    }
+    Ok(())
+}
+
+/// Name of the program and its version.
+const TITLE: &str = concat!("mimik ", env!("CARGO_PKG_VERSION"));
+
+fn file_name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()) }
+
+/// Time and memory, the last lines of every summary.
+fn spent(clock: Instant) -> Vec<(&'static str, String)> {
+    memory::used().map(|x| ("Peak RAM", memory::show(x[1]))).into_iter().chain([("Elapsed", duration(clock.elapsed()))]).collect()
+}
+
+fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf, common: &Common) -> Result<()> {
+    let clock = Instant::now();
+    let mut screen = Screen::new(common.quiet);
+    if output.extension().is_none_or(|e| e != "mimik") {
+        return Err(Problem::new("Unsuitable name for a model").fact("Requested", output.display()).advice(format!("Give it the ending .mimik, such as --output {}", output.with_extension("mimik").display())).into());
+    }
+    let pending = Pending::new(output.clone(), &[reference, bam], common.overwrite)?;
+    limits(common)?;
+    let bam::Info { platform: stated, genome, about, .. } = bam::info(bam)?;
+    if let (Some(a), Some(b)) = (&platform, &stated) {
+        if a != b {
+            return Err(Problem::new("The platform does not match the BAM").fact("Requested", a).fact("In the BAM", b).advice("Leave out --platform to use the one in the BAM.").into());
+        }
+    }
+    let Some(name) = platform.or(stated) else {
+        return Err(Problem::new("The BAM does not name its platform").file(bam).advice("Add --platform illumina, pacbio or nanopore.").into());
+    };
+    let (shown, sample) = match &name[..] {
+        "illumina" => ("Illumina", illumina::train::SAMPLE),
+        "pacbio" => ("PacBio HiFi", long::SAMPLE),
+        "nanopore" => ("Nanopore", long::SAMPLE),
+        _ => return Err(Problem::new("Unsupported platform").fact("Requested", &name).fact("Supported", "illumina, pacbio, nanopore").advice("Choose a supported platform with --platform.").into()),
+    };
+    screen.table(TITLE, &[
+        ("Platform", shown.into()), ("Reference", file_name(reference)), ("Input", file_name(bam)),
+        ("Threads", rayon::current_num_threads().to_string()), ("Output", output.display().to_string()),
+    ]);
+    screen.space();
+    memory::ahead(reference, genome, bam, sample as usize)?;
+    screen.progress("Reading the reference", 0.0);
+    let genome = fasta::read(reference)?;
+    let mut report = |step: &'static str, share: f64| screen.progress(step, share);
+    let (profile, reads, identity) = if name == "illumina" {
+        let m = illumina::train::train(bam, &genome, &mut report)?;
+        let (n, x) = (m.reads, m.mean_identity);
+        (Profile::Illumina(m), n, x)
+    } else {
+        let m = long::train(bam, &genome, &mut report)?;
+        let (n, x) = (m.reads, m.mean_identity);
+        (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, n, x)
+    };
+    Model::new(about, profile).save(&pending.temp)?;
+    publish(vec![pending])?;
+    screen.finish();
+    screen.space();
+    let rows = [("Learned from", format!("{} reads", count(reads))), ("Mean identity", format!("{:.2}%", 100.0 * identity)), ("Saved", output.display().to_string())];
+    screen.table("", &rows.into_iter().chain(spent(clock)).collect::<Vec<_>>());
+    Ok(())
+}
+
+fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_length: Option<usize>, seed: Option<u64>, common: &Common) -> Result<()> {
+    let clock = Instant::now();
+    let mut screen = Screen::new(common.quiet);
+    let mut inputs: Vec<&Path> = reference.iter().map(|p| p.as_path()).collect();
+    inputs.push(path);
+    let model = Model::load(path)?;
+    let (platform, layout, length) = match &model.profile {
+        Profile::Illumina(m) => {
+            let n = read_length.unwrap_or(m.lengths[0]);
+            if !m.lengths.contains(&n) {
+                let known: Vec<String> = m.lengths.iter().rev().map(|x| x.to_string()).collect();
+                return Err(Problem::new("Unsupported read length").fact("Requested", format!("{n} bp")).fact("Model", file_name(path)).fact("Supported", format!("{} bp", known.join(", ")))
+                    .advice(format!("Choose a supported length or omit --read-length to use the native {} bp.", m.lengths[0])).into());
+            }
+            ("Illumina", vec!["paired-end".into(), format!("2 {} {n} bp", screen.times())], n)
+        }
+        Profile::Pacbio(_) | Profile::Nanopore(_) if read_length.is_some() => {
+            return Err(Problem::new("--read-length does not apply to long reads").fact("Model", file_name(path)).advice("Omit it. The lengths of long reads come from the model.").into());
+        }
+        Profile::Pacbio(m) => ("PacBio", vec!["HiFi".into(), format!("N50 {}", bases(m.read_lengths()[2]))], 0),
+        Profile::Nanopore(m) => ("nanopore", vec!["long reads".into(), format!("N50 {}", bases(m.read_lengths()[2]))], 0),
+    };
+    let names = if length > 0 { vec![format!("{output}_R1.fastq.gz"), format!("{output}_R2.fastq.gz")] } else { vec![format!("{output}.fastq.gz")] };
+    let pending = names.iter().map(|n| Pending::new(n.into(), &inputs, common.overwrite)).collect::<Result<Vec<_>>>()?;
+    limits(common)?;
+    let seed = seed.unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
+    });
+    memory::references(reference)?;
+    screen.table(TITLE, &[("Model", screen.join(&[vec![catalog::title(&model, path)], layout].concat()))]);
+    let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
+    let shortest = match &model.profile { Profile::Illumina(_) => length, Profile::Pacbio(m) | Profile::Nanopore(m) => m.needs() };
+    let genome = &engine::Genome::new(&haplotypes, shortest)?;
+    let mut about = vec![reference.iter().map(|p| file_name(p)).collect::<Vec<_>>().join(", "), bases(genome.size)];
+    if haplotypes.len() > 1 { about.push(format!("{} haplotypes", haplotypes.len())) }
+    let mut rows = vec![("Reference", screen.join(&about))];
+    let (contigs, lost) = genome.left_out;
+    if contigs + lost > 0 { rows.push(("Left out", format!("{} sequences, {} ({:.1}%)", count(contigs as u64), bases(lost as f64), 100.0 * genome.missing()))) }
+    rows.extend([("Coverage", format!("{coverage}{}", screen.times())), ("Threads", rayon::current_num_threads().to_string()), ("Seed", seed.to_string()), ("Output", names.join(", "))]);
+    screen.table("", &rows);
+    if genome.missing() >= 0.01 {
+        screen.warn(&format!("{:.1}% of the known bases yield no reads ({} sequences are left out). They lie in stretches shorter than {shortest} bases, and count for neither depth nor reads.",
+            100.0 * genome.missing(), count(contigs as u64)));
+    }
+    screen.space();
+    let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp).map_err(engine::unwritten)?)) as Out)).collect::<Result<Vec<_>>>()?;
+    let step = match platform { "Illumina" => "Mimicking Illumina reads", "PacBio" => "Mimicking PacBio reads", _ => "Mimicking nanopore reads" };
+    screen.progress(step, 0.0);
+    let progress = |share: f64| screen.progress(step, share);
+    let mut totals: Totals = match &model.profile {
+        Profile::Illumina(model) => illumina::simulate::run(&illumina::simulate::Job { model, genome, coverage, length, seed }, &mut out, progress)?,
+        Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, genome, coverage, seed }, &mut out, progress)?,
+    };
+    for o in &mut out { o.flush().map_err(engine::unwritten)? }
+    drop(out);
+    publish(pending)?;
+    screen.finish();
+    screen.space();
+    let mut rows = if length > 0 { vec![("Read pairs", count(totals.reads / 2)), ("Total reads", count(totals.reads))] } else { vec![("Total reads", count(totals.reads)), ("Read N50", bases(totals.n50() as f64))] };
+    rows.extend([("Coverage", format!("{:.2}{}", totals.genomic as f64 / genome.size, screen.times())), ("Mean identity", format!("{:.2}%", 100.0 * totals.mean_identity()))]);
+    if totals.threads < rayon::current_num_threads() { rows.push(("Threads", format!("{}, as memory allowed no more", totals.threads))) }
+    rows.extend(spent(clock));
+    screen.table("", &rows);
     Ok(())
 }
 
@@ -293,6 +344,7 @@ mod tests {
     }
 }
 
+/// Ends with 0 when all went well, 2 when the command itself is wrong (from clap) and 1 for any other failure.
 fn main() {
     if let Err(e) = run(Cli::parse()) {
         eprintln!("Error: {e}");

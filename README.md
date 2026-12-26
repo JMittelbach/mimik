@@ -26,6 +26,18 @@ Depth and sampling count the same bases: known ones in stretches that hold the s
 
 The same seed gives the same files at any number of threads.
 
+## Models
+
+`mimik models` lists the models at hand, and `mimik models --info novaseq-6000` tells where one comes from: instrument, chemistry, basecaller, read lengths, origin and licence of the reads, and known limits. `--info` also takes the path of a `.mimik` file. What nobody recorded is shown as such. Mimik looks into the folders named in `MIMIK_MODELS`, into `models` beside the program and into `data/models` of this project.
+
+`mimik train` fills in what the read groups of the BAM tell. `python benchmark/label.py` adds the entries of `benchmark/models.json` to the models of this project.
+
+## Memory, messages and exit codes
+
+- `--memory 12G` sets the most that `dna` and `train` may use. The default is what the system and its control groups leave free. A simulation needs the reference (one byte per base) and about 2 to 15 MB per thread. With less, fewer threads work. Reads never depend on it. More memory does not make Mimik faster.
+- Everything Mimik says goes to standard error, except for `mimik models`. The progress line appears on terminals only. `--quiet` leaves warnings and errors.
+- Mimik ends with 0 when all went well, with 2 when the command line is wrong and with 1 for any other failure. No unfinished output stays behind.
+
 ## Licence
 
 The code is under the [MIT licence](LICENSE). Sequencing data and models trained on them keep the terms of the data. The Oxford Nanopore benchmark reads are CC BY-NC 4.0: credit them and do not use them commercially.

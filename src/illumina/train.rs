@@ -8,7 +8,8 @@ use crate::rng::Rng;
 use crate::site::{self, Agreement, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
 use crate::uneven::{self, Middles};
-use crate::Result;
+use crate::problem::Problem;
+use crate::{Report, Result};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -46,7 +47,7 @@ fn reliable(r: &Read) -> bool {
     r.inward && r.mapq >= 30 && !r.hard
 }
 
-pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
+pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumina> {
     // Pass one finds read lengths, quality levels and sites that look like variants.
     let mut lengths: HashMap<usize, u64> = HashMap::new();
     // Called bases in the middle and at the end of reads by mate and length.
@@ -64,7 +65,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         if d[0].saturating_add(d[1]) >= MIN_DEPTH && !variant(d, a) { good.set(reference, c, i * TILE + j) }
     };
     let mut tails = [vec![[0u32; 4]; TAIL], vec![[0u32; 4]; TAIL]];
-    scan(bam, reference, true, |r| {
+    scan(bam, reference, true, |x| report("Checking alignments", x), |r| {
         if !r.hard {
             *lengths.entry(r.seq.len()).or_default() += 1;
             let seen = called.entry((r.mate, r.seq.len())).or_default();
@@ -106,12 +107,12 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     tiles.finish(&mut judge);
     let total: u64 = lengths.values().sum();
     if total < 2000 {
-        return Err(format!("Only {total} usable reads. Training needs at least 2,000.").into());
+        return Err(Problem::new("Too few reads to learn from").file(bam).fact("Usable", format!("{total} reads")).fact("Needed", "2,000").advice("Use a BAM with more primary alignments.").into());
     }
     let mut supported: Vec<usize> = lengths.iter().filter(|(_, &n)| n * 100 >= total).map(|(&l, _)| l).collect();
     supported.sort_by(|a, b| b.cmp(a));
     if supported.is_empty() || supported[0] > CYCLES || supported.last().unwrap() * 10 < supported[0] * 9 {
-        return Err("Read lengths vary too much for untrimmed Illumina data. Train on reads that were not trimmed.".into());
+        return Err(Problem::new("These reads do not look like untrimmed Illumina reads").file(bam).cause("their lengths vary too much or are too long").advice("Train on reads that were not trimmed.").into());
     }
     let cycles = supported[0];
     let adapter = [0, 1].map(|m| consensus(&tails[m]).unwrap_or(ADAPTER[m].to_vec()));
@@ -150,7 +151,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     let mut run: Vec<u8> = Vec::new();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
-    scan(bam, reference, true, |r| {
+    scan(bam, reference, true, |x| report("Collecting read statistics", x), |r| {
         if r.hard || !supported.contains(&r.seq.len()) {
             return Ok(());
         }
@@ -269,17 +270,16 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         Ok(())
     })?;
     if chance.iter().sum::<f64>() < 1e6 {
-        return Err(format!(
-            "Too little sequence is covered at {MIN_DEPTH}x or more to separate errors from variants. Use a deeper BAM or region."
-        ).into());
+        return Err(Problem::new("Too little sequence is covered well enough").file(bam).fact("Needed", format!("{MIN_DEPTH}x, to tell errors from variants")).advice("Use a deeper BAM, or cut it down to a region that is covered well.").into());
     }
     if insert.iter().sum::<f32>() < 1000.0 {
-        return Err("Fewer than 1,000 pairs align facing each other. Fragment lengths cannot be learned.".into());
+        return Err(Problem::new("Too few read pairs to learn fragment lengths").file(bam).fact("Needed", "1,000 pairs that face each other").advice("Use a BAM of paired reads with more complete pairs.").into());
     }
 
     data.close();
-    let mut net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |round, loss| {
-        if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
+    let mut net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |share, loss| {
+        report("Training model", share);
+        if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
     // The last cycle taught nothing about errors, so it repeats the one before.
     for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
@@ -304,7 +304,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
         normalise(row);
     }
     if reads > 0 && pooled.iter().all(|&x| x == pooled[0]) {
-        return Err("No complete read pairs were found in the BAM.".into());
+        return Err(Problem::new("No complete read pairs").file(bam).advice("Use a BAM that holds both mates of each pair.").into());
     }
     let mut model = Illumina {
         reads,
@@ -330,11 +330,13 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Illumina> {
     };
     let real = Agreement::real(&data);
     for round in 0..CORRECTIONS {
+        report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
         let (written, counts) = agreement(&model, reference);
         // More steps would chase a target that bases of low quality, which are often wrong anyway, cannot reach.
         if round == 0 { real.correct(&written, 1.0, &mut model.site) }
         adjust(&mut model.lift, &mut model.tilt, &seen, &counts);
     }
+    report("Comparing with real reads", 1.0);
     Ok(model)
 }
 

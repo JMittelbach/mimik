@@ -1,3 +1,4 @@
+use crate::problem::Problem;
 use crate::Result;
 use flate2::read::MultiGzDecoder;
 use std::collections::HashSet;
@@ -78,9 +79,10 @@ fn note(known: &mut Vec<Range<usize>>, piece: &[u8], at: usize) {
 
 /// Plain or gzip FASTA, upper case, everything except ACGT stored as N.
 pub fn read(path: &Path) -> Result<Vec<Contig>> {
-    let mut file = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let mut file = File::open(path).map_err(|e| Problem::new("Cannot open the reference").file(path).cause(e).advice("Check the path given to --reference."))?;
     let mut magic = [0; 2];
-    let n = file.read(&mut magic)?;
+    let damaged = |e: std::io::Error| Problem::new("Cannot read the reference").file(path).cause(e).advice("The file seems damaged or cut short. Get a fresh copy.");
+    let n = file.read(&mut magic).map_err(damaged)?;
     let file = std::io::Cursor::new(magic[..n].to_vec()).chain(file);
     let mut input: Box<dyn BufRead> = if magic == [0x1f, 0x8b] {
         Box::new(BufReader::with_capacity(1 << 20, MultiGzDecoder::new(file)))
@@ -90,14 +92,15 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
     let mut contigs: Vec<Contig> = Vec::new();
     let mut names = HashSet::new();
     let mut line = Vec::new();
-    while { line.clear(); input.read_until(b'\n', &mut line)? > 0 } {
+    while { line.clear(); input.read_until(b'\n', &mut line).map_err(damaged)? > 0 } {
         while line.last().is_some_and(|b| b.is_ascii_whitespace()) {
             line.pop();
         }
         if line.first() == Some(&b'>') {
             let name = String::from_utf8_lossy(&line[1..]).split_whitespace().next().unwrap_or("").to_string();
             if name.is_empty() || !names.insert(name.clone()) {
-                return Err(format!("{}: empty or repeated sequence name '{name}'.", path.display()).into());
+                let (what, advice) = if name.is_empty() { ("A reference sequence has no name", "Write a name behind every '>'.") } else { ("A reference sequence occurs twice", "Give every sequence a name of its own. Pass haplotypes as separate files.") };
+                return Err(Problem::new(what).file(path).fact("Sequence", format!("number {}, '{name}'", contigs.len() + 1)).advice(advice).into());
             }
             // Growing leaves up to as much room again unused.
             if let Some(c) = contigs.last_mut() { c.seq.shrink_to_fit() }
@@ -105,11 +108,11 @@ pub fn read(path: &Path) -> Result<Vec<Contig>> {
         } else if let Some(c) = contigs.last_mut() {
             c.add(&line);
         } else if !line.is_empty() {
-            return Err(format!("{} is not FASTA. It must start with '>'.", path.display()).into());
+            return Err(Problem::new("The reference is not FASTA").file(path).cause("it does not start with '>'").advice("Use a FASTA file, plain or gzip.").into());
         }
     }
     if contigs.iter().all(|c| c.seq.is_empty()) {
-        return Err(format!("{} contains no sequence.", path.display()).into());
+        return Err(Problem::new("The reference holds no sequence").file(path).advice("Use a FASTA file with at least one sequence.").into());
     }
     if let Some(c) = contigs.last_mut() { c.seq.shrink_to_fit() }
     Ok(contigs)

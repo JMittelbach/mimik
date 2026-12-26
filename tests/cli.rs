@@ -2,7 +2,7 @@
 
 use mimik::fasta::complement;
 use mimik::illumina::{entries, simulate::SLOTS, Illumina, ADAPTER, CLEAN, EXTRAS, FALLS, LEVELS, RUN, SPANS};
-use mimik::model::{Model, Profile};
+use mimik::model::{About, Model, Profile};
 use mimik::net::Net;
 use mimik::rng::Rng;
 use std::fs;
@@ -59,7 +59,7 @@ fn perfect(lengths: Vec<usize>, sizes: std::ops::Range<usize>) -> Illumina {
     }
 }
 
-fn save(dir: &Dir, name: &str, m: Illumina) { Model::new(Profile::Illumina(m)).save(&dir.at(name)).unwrap() }
+fn save(dir: &Dir, name: &str, m: Illumina) { Model::new(Default::default(), Profile::Illumina(m)).save(&dir.at(name)).unwrap() }
 
 struct Record { name: String, start: usize, end: usize, plus: bool, seq: Vec<u8>, qual: Vec<u8> }
 
@@ -82,8 +82,8 @@ fn records(path: &Path) -> Vec<Record> {
 /// The depth that the tool states after a run.
 fn stated(o: &Output) -> f64 {
     let text = said(o);
-    let line = text.lines().find(|l| l.contains(" reads, ")).unwrap_or_else(|| panic!("{text}"));
-    line.split(", ").nth(1).unwrap().trim_end_matches('x').parse().unwrap()
+    let line = text.lines().rfind(|l| l.contains("Coverage")).unwrap_or_else(|| panic!("{text}"));
+    line.split_whitespace().last().unwrap().trim_end_matches(['x', '×']).parse().unwrap()
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn reads_have_the_requested_length_and_origin() {
         for m in ["R1", "R2"] { assert!(unzip(&d.at(&format!("r{length}-1_{m}.fastq.gz"))) == unzip(&d.at(&format!("r{length}-3_{m}.fastq.gz"))), "threads change the reads") }
     }
     let o = mimik(&d, "dna --reference g.fa --model m.mimik --coverage 1x --read-length 55 --output x");
-    assert!(!o.status.success() && said(&o).contains("does not support 55 bases"));
+    assert!(!o.status.success() && said(&o).contains("Unsupported read length"));
 }
 
 #[test]
@@ -366,10 +366,10 @@ fn broken_models_are_refused() {
     ];
     // Training must not save such a model either.
     let bad = Illumina { alphabet: vec![2, 23, 200], ..perfect(vec![50], 100..200) };
-    assert!(Model::new(Profile::Illumina(bad)).save(&d.at("never.mimik")).is_err() && !d.at("never.mimik").exists());
+    assert!(Model::new(Default::default(), Profile::Illumina(bad)).save(&d.at("never.mimik")).is_err() && !d.at("never.mimik").exists());
     for (i, change) in cases.iter().enumerate() {
         let o = changed(change);
-        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use model"), "case {i}: {:?} {}", o.status.code(), said(&o));
+        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use this model"), "case {i}: {:?} {}", o.status.code(), said(&o));
     }
     // Files that are no model at all. The last one is small and unpacks to more than a model can hold.
     let packed = |text: &mut dyn Read| {
@@ -390,6 +390,81 @@ fn broken_models_are_refused() {
     for (bytes, why) in files {
         fs::write(d.at("bad.mimik"), bytes).unwrap();
         let o = mimik(&d, "dna --reference g.fa --model bad.mimik --coverage 1x --output x --overwrite --seed 1");
-        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use model") && said(&o).contains(why), "{why}: {}", said(&o));
+        assert!(o.status.code() == Some(1) && said(&o).contains("Cannot use this model") && said(&o).contains(why), "{why}: {}", said(&o));
     }
+}
+
+#[test]
+fn models_are_listed_and_described() {
+    let d = Dir::new("catalog");
+    let list = |args: &str, folder: &Path| Command::new(env!("CARGO_BIN_EXE_mimik")).args(args.split_whitespace()).current_dir(&d.0).env("MIMIK_MODELS", folder).output().unwrap();
+    fs::create_dir(d.at("m")).unwrap();
+    save(&d, "m/short.mimik", perfect(vec![60, 59, 50], 200..300));
+    let about = About { instrument: Some("Test 1".into()), licence: Some("CC0".into()), ..Default::default() };
+    Model::new(about, Profile::Illumina(perfect(vec![70], 100..200))).save(&d.at("m/told.mimik")).unwrap();
+    fs::write(d.at("m/broken.mimik"), "x").unwrap();
+    fs::write(d.at("m/notes.txt"), "x").unwrap();
+    let out = |o: &Output| String::from_utf8(o.stdout.clone()).unwrap();
+    let rows = |o: &Output| out(o).lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    let o = list("models", &d.at("m"));
+    let seen = rows(&o);
+    assert!(o.status.success() && o.stderr.is_empty() && seen[0] == "MODEL PLATFORM READ LENGTH MODE", "{seen:?}");
+    for row in ["broken unreadable - -", "short Illumina 50–60 bp Paired", "told Illumina 70 bp Paired"] { assert!(seen.contains(&row.into()), "{row} {seen:?}") }
+    // By name and by path. What nobody recorded is said to be unknown.
+    let told = rows(&list("models --info told", &d.at("m")));
+    assert!(["Test 1", "Instrument Test 1", "Chemistry not recorded", "Licence CC0", "Read lengths 2 x 70 bp (choose with --read-length)", "Model format 20"].iter().all(|x| told.contains(&x.to_string())), "{told:?}");
+    assert!(rows(&list("models --info m/short.mimik", &d.at("none"))).contains(&"Instrument not recorded".to_string()));
+    let o = list("models --info nothing", &d.at("m"));
+    assert!(o.status.code() == Some(1) && said(&o).contains("Unknown model") && said(&o).contains("short, told"), "{}", said(&o));
+}
+
+#[test]
+fn errors_name_the_cause_and_a_remedy() {
+    let d = Dir::new("errors");
+    fs::write(d.at("g.fa"), fasta(&[("c", genome(20_000, 5))])).unwrap();
+    fs::write(d.at("twice.fa"), ">a\nACGT\n>a\nACGT\n").unwrap();
+    fs::write(d.at("text.fa"), "hello\n").unwrap();
+    fs::write(d.at("cut.fa.gz"), &[0x1f, 0x8b, 8, 0, 0][..]).unwrap();
+    fs::write(d.at("taken_R1.fastq.gz"), "mine").unwrap();
+    save(&d, "m.mimik", perfect(vec![50, 40], 100..200));
+    let cases = [
+        ("dna --reference g.fa --model m.mimik --coverage 1x --read-length 45 --output x", 1, "Error: Unsupported read length\n  Requested   45 bp\n  Model       m.mimik\n  Supported   40, 50 bp\n  Choose a supported length or omit --read-length to use the native 50 bp.\n"),
+        ("dna --reference no.fa --model m.mimik --coverage 1x --output x", 1, "Error: Cannot open the reference\n  File    no.fa\n  Cause   No such file or directory\n"),
+        ("dna --reference twice.fa --model m.mimik --coverage 1x --output x", 1, "occurs twice"),
+        ("dna --reference text.fa --model m.mimik --coverage 1x --output x", 1, "not FASTA"),
+        ("dna --reference cut.fa.gz --model m.mimik --coverage 1x --output x", 1, "damaged"),
+        ("dna --reference g.fa --model no.mimik --coverage 1x --output x", 1, "`mimik models`"),
+        ("dna --reference g.fa --model m.mimik --coverage 1x --output taken", 1, "replace it with --overwrite"),
+        ("dna --reference g.fa --model m.mimik --coverage 1x --output none/x", 1, "in a folder that exists"),
+        ("dna --reference g.fa --model m.mimik --coverage 1x --output x --memory 1M", 1, "Error: Not enough memory\n  Needed"),
+        ("train --reference g.fa --bam g.fa --output x.mimik", 1, "samtools quickcheck"),
+        ("train --reference g.fa --bam g.fa --output x.model", 1, "such as --output x.mimik"),
+        ("dna --reference g.fa --model m.mimik --coverage none --output x", 2, "use a positive depth such as 30x"),
+        ("dna --reference g.fa --model m.mimik --coverage 1x --output x --memory 12", 2, "such as 12G"),
+        ("dna --reference g.fa", 2, "--model"),
+    ];
+    let before = d.names();
+    for (args, code, text) in cases {
+        let o = mimik(&d, args);
+        assert!(o.status.code() == Some(code) && said(&o).contains(text) && !said(&o).contains("os error"), "{args}: {:?}\n{}", o.status.code(), said(&o));
+        assert_eq!(d.names(), before, "{args}");
+    }
+}
+
+#[test]
+fn output_suits_logs_and_scripts() {
+    let d = Dir::new("quiet");
+    fs::write(d.at("g.fa"), fasta(&[("c", genome(20_000, 5))])).unwrap();
+    save(&d, "m.mimik", perfect(vec![50], 100..200));
+    let run = "dna --reference g.fa --model m.mimik --coverage 5x --seed 1 --overwrite --output r";
+    let o = mimik(&d, run);
+    // No colours, no line that is drawn again, and nothing on standard output.
+    assert!(o.status.success() && o.stdout.is_empty() && !said(&o).contains(['\r', '\x1b']) && said(&o).lines().count() < 25, "{}", said(&o));
+    assert!(["Read pairs", "Total reads", "Mean identity", "Elapsed", "Seed"].iter().all(|x| said(&o).contains(x)), "{}", said(&o));
+    let reads = fs::read(d.at("r_R1.fastq.gz")).unwrap();
+    let o = mimik(&d, &format!("{run} --quiet"));
+    assert!(o.status.success() && o.stderr.is_empty() && o.stdout.is_empty(), "{}", said(&o));
+    // A tight limit may take threads away but changes no read.
+    let o = mimik(&d, &format!("{run} --memory 40M"));
+    assert!(o.status.success() && fs::read(d.at("r_R1.fastq.gz")).unwrap() == reads, "{}", said(&o));
 }

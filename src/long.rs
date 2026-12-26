@@ -13,7 +13,8 @@ use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
 use crate::uneven::{self, Middles};
-use crate::Result;
+use crate::problem::Problem;
+use crate::{Report, Result};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,17 @@ impl Long {
 
     /// A stretch of the reference that is shorter than this yields no read.
     pub fn needs(&self) -> usize { self.shortest.min(1000) }
+
+    /// Mean, median and N50 of the read lengths.
+    pub fn read_lengths(&self) -> [f64; 3] {
+        let bins: Vec<(f64, f64)> = self.lengths.iter().enumerate().map(|(i, &x)| (self.length((i as f64 + 0.5) / LENGTHS as f64), x as f64)).collect();
+        let half = |weight: &dyn Fn(&(f64, f64)) -> f64| {
+            let mut left = bins.iter().map(weight).sum::<f64>() / 2.0;
+            bins.iter().find(|x| { left -= weight(x); left <= 0.0 }).map_or(0.0, |x| x.0)
+        };
+        let mean = bins.iter().map(|x| x.0 * x.1).sum::<f64>() / bins.iter().map(|x| x.1).sum::<f64>();
+        [mean, half(&|x| x.1), half(&|x| x.0 * x.1)]
+    }
 
     fn length(&self, u: f64) -> f64 {
         self.shortest as f64 * (self.longest as f64 / self.shortest as f64).powf(u)
@@ -444,13 +456,13 @@ fn allele(s: &Step) -> Option<i64> {
     }
 }
 
-pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
+pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Long> {
     // Pass one finds read lengths, qualities and the read quality that marks the better 60%.
     let mut means = vec![0u64; 94 * 64];
     let mut lengths: Vec<u32> = Vec::new();
     let mut used = [false; 94];
     let mut aligned = 0f64;
-    scan(bam, reference, false, |r| {
+    scan(bam, reference, false, |x| report("Checking alignments", x), |r| {
         if r.hard { return Ok(()) }
         lengths.push(r.seq.len() as u32);
         if usable(r) {
@@ -462,11 +474,11 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     })?;
     let total: u64 = means.iter().sum();
     if total < 200 {
-        return Err(format!("Only {total} usable long reads. Training needs at least 200.").into());
+        return Err(Problem::new("Too few reads to learn from").file(bam).fact("Usable", format!("{total} long reads")).fact("Needed", 200).advice("Use a BAM with more primary alignments of mapping quality 20 or more.").into());
     }
     let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
     if alphabet.len() < 3 {
-        return Err("Base qualities carry no information. Reads such as PacBio CLR are not supported yet.".into());
+        return Err(Problem::new("The base qualities carry no information").file(bam).fact("Different values", alphabet.len()).advice("Use reads with real base qualities. PacBio CLR reads have none.").into());
     }
     let mut index = [0usize; 94];
     alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
@@ -492,7 +504,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         }
     };
     let (mut steps, mut bases) = (Vec::new(), Vec::new());
-    scan(bam, reference, false, |r| {
+    scan(bam, reference, false, |x| report("Identifying informative positions", x), |r| {
         if !usable(r) { return Ok(()) }
         let (good, strand) = (better(r), r.reverse as usize);
         let seq = &reference[r.contig].seq;
@@ -540,7 +552,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
     let mut middles = Middles::new(reference);
     let (mut identity, mut informative, mut reads, mut real) = (0.0, 0u64, 0u64, Counts::new(k));
-    scan(bam, reference, false, |r| {
+    scan(bam, reference, false, |x| report("Collecting read statistics", x), |r| {
         if !usable(r) { return Ok(()) }
         let seq = &reference[r.contig].seq;
         walk(r, seq, &mut steps, &mut bases);
@@ -619,7 +631,7 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         Ok(())
     })?;
     if data.ticks.iter().filter(|t| t.known).count() < 300_000 {
-        return Err("Too little sequence is covered at 8x or more to separate errors from variants. Use a deeper BAM or region.".into());
+        return Err(Problem::new("Too little sequence is covered well enough").file(bam).fact("Needed", "8x, to tell errors from variants").advice("Use a deeper BAM, or cut it down to a region that is covered 8x or more.").into());
     }
     // A row needs about 300 runs to be learned.
     let cap = lengths_seen.map(|n| (1..=RUN).rev().find(|&l| n[l..].iter().sum::<u64>() >= 300).unwrap_or(1));
@@ -628,8 +640,9 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         t.rows[5] = (OWN + own / (RUN + 1) * (RUN + 1) + (own % (RUN + 1)).min(cap[own / (RUN + 1)])) as u16;
     }
     data.close();
-    let net = Net::train(&data, QUALITY + k + 1, TAGS + k + 1, k, ROUNDS, |round, loss| {
-        if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("round {round} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
+    let net = Net::train(&data, QUALITY + k + 1, TAGS + k + 1, k, ROUNDS, |share, loss| {
+        report("Training model", share);
+        if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
     for row in size.chunks_mut(SIZES).chain([&mut foreign[..]]) {
         row.iter_mut().enumerate().for_each(|(i, x)| *x += 1.0 / (i + 1).pow(2) as f32);
@@ -658,7 +671,8 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
     };
     let agreement = Agreement::real(&data);
     let trials_at: Vec<u32> = trials.iter().scan(0, |at, x| { *at += x.0.len() as u32; Some(*at - x.0.len() as u32) }).collect();
-    for _ in 0..CORRECTIONS {
+    for round in 0..CORRECTIONS {
+        report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
         let t = Tables::new(&model);
         // Every piece is written twice, which shows how often two reads agree.
         let written = trials.par_chunks(BLOCK / 2).enumerate().map(|(i, trials)| {
@@ -679,19 +693,20 @@ pub fn train(bam: &Path, reference: &[Contig]) -> Result<Long> {
         correct(&mut model.odds, &mut model.tilt, &real, &written);
         agreement.correct(&Agreement::of(written.readings), 0.5, &mut model.site);
     }
+    report("Comparing with real reads", 1.0);
     Ok(model)
 }
 
 /// Reads written together. A read has its own random numbers and does not depend on the others.
 const BLOCK: usize = 128;
+/// Memory that a thread needs for every base of a block, measured with all platforms.
+const EACH: usize = 8;
 
 pub struct Job<'a> {
     pub model: &'a Long,
     pub genome: &'a Genome<'a>,
     pub coverage: f64,
     pub seed: u64,
-    /// Bytes of finished reads that may wait to be written.
-    pub room: usize,
 }
 
 struct Tables {
@@ -737,8 +752,11 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
         plan.push((place as u32, n as u32));
     }
     let ends = blocks(plan.iter().map(|x| x.1), sum);
-    engine::run(ends.len() as u64, job.room, out, progress, |b| {
-        let first = if b == 0 { 0 } else { ends[b as usize - 1] };
+    let starts = |b: usize| if b == 0 { 0 } else { ends[b - 1] };
+    let largest = (0..ends.len()).map(|b| plan[starts(b)..ends[b]].iter().map(|x| x.1 as usize).sum::<usize>()).max().unwrap_or(0);
+    let (threads, room) = memory::share(EACH * largest + (1 << 20))?;
+    engine::run(ends.len() as u64, threads, room, out, progress, |b| {
+        let first = starts(b as usize);
         block(m, &t, places, first, &plan[first..ends[b as usize]], job.seed)
     })
 }
@@ -769,7 +787,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
         let whole = &place.contig.seq;
         let start = engine::start(place.contig, n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2))
-            .ok_or_else(|| format!("Could not place a {n} base read on {}. It may contain too many unknown bases.", place.contig.name))?;
+            .ok_or_else(|| Problem::new("Found no place for a read").fact("Read", format!("{n} bases")).fact("Sequence", &place.contig.name).advice("Remove sequences that consist mostly of unknown bases."))?;
         let forward = rng.next() >> 63 == 0;
         let mut template = whole[start..start + n].to_vec();
         if !forward { flip(&mut template) }
@@ -795,6 +813,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
     for (pen, head) in write(m, t, pens).iter().zip(&heads) {
         for part in [head.as_bytes(), &pen.seq, b"\n+\n", &pen.qual, b"\n"] { text.extend_from_slice(part) }
         totals.read(pen.genomic, pen.right, pen.aligned);
+        totals.lengths.push(pen.seq.len() as u32);
     }
     Ok((vec![compress(text)], totals))
 }

@@ -1,0 +1,75 @@
+{
+  "hiseq-2500": {
+    "instrument": "HiSeq 2500",
+    "chemistry": "rapid run, 2 x 250, TruSeq PCR-free",
+    "reads_from": "GIAB HG005 (NIST), five flow cells: H2YGKBCXX, H2YHCBCXX, H2YVCBCXX, H2YVKBCXX, H2YVWBCXX",
+    "licence": "public GIAB reference data, acknowledge NIST",
+    "limits": "Too many errors compared with HG002 runs, whose fragments are shorter. Learned from one library."
+  },
+  "miseq": {
+    "instrument": "MiSeq",
+    "chemistry": "2 x 301, kit not stated",
+    "reads_from": "E. coli K-12, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "MiSeq runs differ a lot in error rate. The model writes their average."
+  },
+  "nextseq-2000": {
+    "instrument": "NextSeq 2000",
+    "reads_from": "yeast, SRR29767343 and SRR37349630",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "Learned from yeast only and not tested on human reads."
+  },
+  "novaseq-6000": {
+    "instrument": "NovaSeq 6000",
+    "chemistry": "PCR-free",
+    "reads_from": "human, Google brain-genomics-public and HG008, four flow cells: HV3C3DSXX, HWYJHDSXX, HWWK3DSXX, H3LLJDSXC",
+    "licence": "public data, terms of the sources apply",
+    "limits": "Errors cluster too little. Mates that overlap share no errors, while real ones share some."
+  },
+  "novaseq-x": {
+    "instrument": "NovaSeq X",
+    "reads_from": "E. coli, P. aeruginosa, M. tuberculosis and S. pombe, one run each: SRR33540975, SRR41893973, SRR31892396, SRR35259559",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "Learned from microbes only and not tested on human reads."
+  },
+  "ont-r10-hac": {
+    "instrument": "PromethION",
+    "chemistry": "R10.4.1, 400 bases per second",
+    "basecaller": "dna_r10.4.1_e8.2_400bps_hac@v5.0.0",
+    "reads_from": "Oxford Nanopore Open Data giab_2025.01, five flow cells: PAW87816, PAY87794, PAY87954, PAY77227, PBA16846",
+    "licence": "CC BY-NC 4.0, Oxford Nanopore Technologies. Not for commercial use",
+    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them."
+  },
+  "ont-r10-sup": {
+    "instrument": "PromethION",
+    "chemistry": "R10.4.1, 400 bases per second",
+    "basecaller": "dna_r10.4.1 sup, version not recorded",
+    "reads_from": "Oxford Nanopore Open Data giab_2025.01, five flow cells: PAW87816, PAY87794, PAY87954, PAY77227, PBA16846",
+    "licence": "CC BY-NC 4.0, Oxford Nanopore Technologies. Not for commercial use",
+    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them."
+  },
+  "revio-hifi": {
+    "instrument": "Revio",
+    "chemistry": "binding 102-739-100, sequencing 102-118-800",
+    "basecaller": "5.0",
+    "reads_from": "human, four SMRT cells: m84039_230928_220759_s4, m84039_231006_220627_s2, m84059_240304_183205_s3, m84059_240304_203144_s4",
+    "licence": "public GIAB reference data, acknowledge NIST",
+    "limits": "Lone, confident wrong bases are too common, so variant callers report more false indels than with real reads."
+  },
+  "sequel2-hifi": {
+    "instrument": "Sequel II",
+    "chemistry": "101-644-500, library of 11 kb",
+    "basecaller": "5.0.0",
+    "reads_from": "GIAB HG005, four SMRT cells: m64011_190322_203904, m64011_190324_024600, m64011_190410_223303, m64013_190327_045517",
+    "licence": "public GIAB reference data, acknowledge NIST",
+    "limits": "Lone, confident wrong bases are too common. For libraries of 15 to 20 kb use sequel2-hifi-20kb."
+  },
+  "sequel2-hifi-20kb": {
+    "instrument": "Sequel II",
+    "chemistry": "101-826-100, library of 15 to 20 kb",
+    "basecaller": "5.0.0",
+    "reads_from": "GIAB HG005, five SMRT cells: m64017_200730_190124, m64017_200801_011415, m64017_200802_073944, m64109_200304_195708, m64109_200309_192110",
+    "licence": "public GIAB reference data, acknowledge NIST",
+    "limits": "Lone, confident wrong bases are too common."
+  }
+}

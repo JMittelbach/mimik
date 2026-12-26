@@ -539,7 +539,7 @@ impl<const H: usize> Net<H> {
     }
 
     /// Fits a network by gradient descent with moment estimates (Adam) and a rate that falls to 2%.
-    pub fn train(data: &Data, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(usize, [f64; 2])) -> Self {
+    pub fn train(data: &Data, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(f64, Option<[f64; 2]>)) -> Self {
         let mut rng = Rng::new(1, 0);
         let mut net = Net::new(entries, extras, values, &mut rng);
         let size = net.weights.len();
@@ -565,6 +565,7 @@ impl<const H: usize> Net<H> {
                 let scale = scale / norm.max(1.0);
                 done += 1;
                 let progress = (done as f64 / steps).min(1.0);
+                report(progress, None);
                 let rate = 8e-3 * (done as f64 / 60.0).min(1.0) * (0.5 + 0.5 * (std::f64::consts::PI * progress).cos()).max(0.02);
                 let (keep_m, keep_v) = (0.9f32, 0.999f32);
                 let rate = (rate * (1.0 - 0.999f64.powi(done)).sqrt() / (1.0 - 0.9f64.powi(done))) as f32;
@@ -575,7 +576,7 @@ impl<const H: usize> Net<H> {
                     net.weights[i] -= rate * m[i] / (v[i].sqrt() + 1e-8);
                 }
             }
-            report(round, [sum[0] / sum[2].max(1.0), sum[1] / sum[2].max(1.0)]);
+            report((round + 1) as f64 / rounds as f64, Some([sum[0] / sum[2].max(1.0), sum[1] / sum[2].max(1.0)]));
         }
         net
     }

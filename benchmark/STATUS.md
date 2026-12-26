@@ -423,6 +423,26 @@ Step 3 above holds the speeds on the human genome. The later calibration costs I
 
 Single thread, in Mb per second: ART 11 to 13, Mimik about 3, InSilicoSeq 0.3. On HiFi, CycSim 2.2 to 2.5, Mimik 1.6. On ONT, Mimik 1.8, CycSim 0.9, Badread 0.3. The competitors were measured on the small panels before this round.
 
+### Version 0.2: speed, memory and use
+
+Measured on the same laptop, old and new build in turns. Medians of three to six runs, 8 threads unless stated. The laptop slows down when warm, so differences below about 5% mean nothing.
+
+| | Before | Now |
+|---|---:|---:|
+| Read the human genome (3.1 Gb) | 6.1 s | **2.8 s** |
+| Read 200,000 contigs of 300 bases | 126 s | **0.4 s** |
+| Load a model, processor time | 207 ms | **23 ms** |
+| Load a model, peak memory | 20 MiB | **12.5 MiB** |
+| NovaSeq X, 4.6 Mb at 1x | 0.54 s | **0.41 s** |
+| NovaSeq X, 4.6 Mb at 10x | 4.7 s, 93 MiB | 4.3 s, **29 MiB** |
+| ONT, 4.6 Mb at 2x | 2.3 s | **1.8 s** |
+| ONT, 4.6 Mb at 6x | 5.2 s, 128 MiB | 4.9 s, 74 MiB |
+
+- **Depth on fragmented references.** Contigs too short for a read counted for depth but gave no reads, so depth fell short. Short contigs and contigs with gaps also got less than their share. Both now follow one rule, in a test with gaps, short contigs and two haplotypes. On references with gaps, a seed therefore gives other Illumina reads than before. Without gaps the reads are the same.
+- **Pipeline.** Finished reads are written while others are made. Blocks are small in small jobs. Their size depends on the job and not on the number of threads, as the compressed files would differ otherwise. Smaller blocks than now were not faster for long reads, because reads are written side by side in groups of 16.
+- **More memory does not help.** Room for 16 MB or for 1 GB of finished reads took the same time within the noise. So Mimik keeps 64 MB at most, and `--memory` only sets a limit.
+- **Not done.** The number of reads that training learns from does not shrink with `--memory`. Training stops with a message instead, as a smaller sample would give another model.
+
 ### Every use of HG002
 
 [hg002.tsv](hg002.tsv) lists 22 scorings since the network was built, seven of them the final scores of this round and one the repeat of HiSeq 2500. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.

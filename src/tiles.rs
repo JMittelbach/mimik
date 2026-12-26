@@ -2,6 +2,8 @@
 //! In a sorted BAM a tile is judged and dropped as soon as no later read can reach it, which leaves one bit per base.
 
 use crate::fasta::Contig;
+use crate::memory;
+use crate::problem::Problem;
 use crate::Result;
 
 pub const TILE: usize = 1 << 16;
@@ -39,7 +41,7 @@ impl<T: Tile> Tiles<T> {
         if self.sorted {
             if let Some((c, s)) = self.last {
                 if c == contig && start < s || c != contig && self.next[contig] > 0 {
-                    return Err("The header says that the BAM is sorted by coordinate, but its reads are not in order. Sort it with samtools sort.".into());
+                    return Err(Problem::new("The BAM is not sorted, although its header says so").advice("Sort it with: samtools sort -o sorted.bam reads.bam").into());
                 }
                 if c != contig { self.close(c, usize::MAX, judge) }
             }
@@ -48,8 +50,8 @@ impl<T: Tile> Tiles<T> {
             self.last = Some((contig, start));
         }
         if self.spent > self.room {
-            return Err(format!("Counting bases needs more than the {:.1} GB of memory left for it. {}", self.room as f64 / 1e9,
-                if self.sorted { "Use fewer reads or a smaller region." } else { "Sort the BAM by coordinate, which needs far less, or use a smaller region." }).into());
+            return Err(Problem::new("Not enough memory to count bases").fact("Available", memory::show(self.room))
+                .advice(if self.sorted { "Use fewer reads or a smaller region." } else { "Sort the BAM by coordinate, which needs far less, or use a smaller region." }).into());
         }
         Ok(())
     }

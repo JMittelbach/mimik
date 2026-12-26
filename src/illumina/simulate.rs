@@ -2,6 +2,8 @@ use crate::fasta::{code, complement, gc_percent, runs, Contig};
 use super::{extend, extra, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
+use crate::memory;
+use crate::problem::Problem;
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors};
 use crate::uneven;
@@ -75,8 +77,6 @@ pub struct Job<'a> {
     pub coverage: f64,
     pub length: usize,
     pub seed: u64,
-    /// Bytes of finished reads that may wait to be written.
-    pub room: usize,
 }
 
 /// Genomic bases that a mate of `length` cycles shows on average. A shorter fragment leaves cycles to the adapter.
@@ -97,7 +97,9 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     // Small jobs need small blocks, or threads run out of work before the end. The size must not depend on the number of
     // threads, as the compressed files would.
     let size = (total / 256).clamp(BLOCK / 16, BLOCK);
-    engine::run(total.div_ceil(size), job.room, out, progress, |b| {
+    // Two mates with names, sequence and quality, as text and packed, in buffers that grow by doubling.
+    let (threads, room) = memory::share(size as usize * 2 * (2 * job.length + 80) * 3 + (1 << 20))?;
+    engine::run(total.div_ceil(size), threads, room, out, progress, |b| {
         let first = b * size;
         block(job, &tables, first, size.min(total - first))
     })
@@ -139,7 +141,7 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
     Ok((text.map(compress).into(), totals))
 }
 
-fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), String> {
+fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), Problem> {
     for _ in 0..100_000 {
         let place = job.genome.pick(rng);
         let contig = place.contig;
@@ -158,7 +160,7 @@ fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result
             return Ok((place, start, size));
         }
     }
-    Err("Could not place a fragment. The reference may be too fragmented or contain too many unknown bases.".into())
+    Err(Problem::new("Found no place for a fragment").cause("the reference is too fragmented, or its GC content too far from that of the training data").advice("Use another reference, or a model trained on a similar genome."))
 }
 
 /// One read while it is written.
