@@ -463,7 +463,7 @@ Measured on the same laptop, old and new build in turns. Medians of three to six
 - **Depth on fragmented references.** Contigs too short for a read counted for depth but gave no reads, so depth fell short. Short contigs and contigs with gaps also got less than their share. Both now follow one rule, in a test with gaps, short contigs and two haplotypes. On references with gaps, a seed therefore gives other Illumina reads than before. Without gaps the reads are the same.
 - **Pipeline.** Finished reads are written while others are made. Blocks are small in small jobs. Their size depends on the job and not on the number of threads, as the compressed files would differ otherwise. Smaller blocks than now were not faster for long reads, because reads are written side by side in groups of 16.
 - **More memory does not help.** Room for 16 MB or for 1 GB of finished reads took the same time within the noise. So Mimik keeps 64 MB at most, and `--memory` only sets a limit.
-- **Training memory.** HiSeq training now peaks at 0.76 GiB instead of 1.05, with the same model. The learning data is released before the comparison step.
+- **Training memory.** HiSeq training now peaks at 0.74 GiB instead of 1.05, with the same model. The learning data is released before the comparison step.
 - **Not done.** The number of reads that training learns from does not shrink with `--memory`. Training stops with a message instead, as a smaller sample would give another model.
 
 ### Every use of HG002
