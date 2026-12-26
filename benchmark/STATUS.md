@@ -306,6 +306,8 @@ Means over the three unseen cells. The classifier scores 0.5 when it cannot tell
 - **The average varies too little.** Five simulations spread 0.4 times as much as real cells, five single cells 0.8 times. Whoever tests how a pipeline copes with good and bad runs needs several cells. The rules do not make this the default, as the closest cell did not win on HAC.
 - **It does not make reads much harder to recognise.** Most of the distance between 0.68 and 0.50 remains, so it lies in how errors and qualities follow each other within a read and not in the level of the flow cell.
 
+**Is that better than training on the same reads?** The tool can already do this, and the test left it out. Rule, fixed before the result: each unseen cell also gets a model trained from nothing on the same half of its reads. Fitting is worth building only if it beats this model as defined above, on both measures, on SUP and on HAC, by more than the difference between seeds. If training from nothing is as good or better, users only need `mimik train`, and fitting could at most serve those with too few reads for it.
+
 The machine lost power after 30 of 76 sets. The tools were rebuilt, and two sets written again were identical, so all sets are comparable.
 
 ## Results, 26 December 2026

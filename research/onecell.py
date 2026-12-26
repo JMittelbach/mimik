@@ -1,4 +1,4 @@
-"""Average of all flow cells, or tables set to one cell? onecell.py split | fit | write | tell | show. Rules in STATUS.md.
+"""Average of all flow cells, or tables set to one cell? onecell.py split | fit | own | write | tell | show. Rules in STATUS.md.
 ONECELL is a build of the tool at 9ba7920 with onecell.patch, which takes the network of BASE and learns only the tables, EXPORT the read exporter."""
 import json, os, random, shutil, subprocess, sys, time; sys.path[:0] = ['benchmark', 'research']
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +28,8 @@ def split(k, c):
     print(k, c, 'fit', cut, 'test', len(reads) - cut, 'reads', round(half / 2e6), 'Mb each', flush=True)
 def cuts(k): run(f'{EXE} train --reference data/train/{SETS[k]}/masked.fa --bam data/train/{SETS[k]}/train.bam --output {HOME}/{k}/none.mimik --threads 2 --platform nanopore --overwrite', CUTS=f'{HOME}/{k}/cuts.json')
 def fit(k, c, name): run(f'{EXE} train --reference {CELLS}/masked.fa --bam {HOME}/{k}/{c}-{name}.bam --output {HOME}/{k}/{c}-{name}.mimik --threads 2 --platform nanopore --overwrite >{HOME}/{k}/{c}-{name}.log 2>&1', CUTS=f'{HOME}/{k}/cuts.json', BASE=f'data/models/{SETS[k]}.mimik')
-def models(k): return {'average': Path(f'data/models/{SETS[k]}.mimik').resolve(), **{f'{c}-fit': HOME/k/f'{c}-fit.mimik' for c in ALL}, **{f'{c}-few': HOME/k/f'{c}-few.mimik' for c in HELD}}
+def own(k, c): run(f'target/release/mimik train --reference {CELLS}/masked.fa --bam {HOME}/{k}/{c}-fit.bam --output {HOME}/{k}/{c}-own.mimik --threads 4 --overwrite >{HOME}/{k}/{c}-own.log 2>&1')
+def models(k): return {'average': Path(f'data/models/{SETS[k]}.mimik').resolve(), **{f'{c}-fit': HOME/k/f'{c}-fit.mimik' for c in ALL}, **{f'{c}-{n}': HOME/k/f'{c}-{n}.mimik' for c in HELD for n in ('few', 'own')}}
 def score(k, name, model=None, seed=None):
     from development import evaluate
     if (HOME/k/f'card-{name}').exists(): return
@@ -44,7 +45,7 @@ def arms(k, c, gap):
     """Simulated or real sets for one unseen cell, by arm. The closest cell is chosen on the first half."""
     near = min(TRAIN, key=lambda t: gap(f'{c}-fit', [f'{t}-fit-{s}' for s in SEEDS]))
     return {'average': [f'average-{s}' for s in SEEDS], **{f'cell {t}': [f'{t}-fit-{s}' for s in SEEDS] for t in TRAIN}, 'closest': [f'{near}-fit-{s}' for s in SEEDS],
-            'fitted': [f'{c}-fit-{s}' for s in SEEDS], 'fitted, 300 reads': [f'{c}-few-{s}' for s in SEEDS], 'real': [f'{c}-fit']}
+            'fitted': [f'{c}-fit-{s}' for s in SEEDS], 'fitted, 300 reads': [f'{c}-few-{s}' for s in SEEDS], 'trained anew': [f'{c}-own-{s}' for s in SEEDS], 'real': [f'{c}-fit']}
 def load(k, name): return json.loads((HOME/k/f'card-{name}'/'metrics.json').read_text())
 def compare(k):
     """Gaps of one set to others, divided by the usual gap between two training cells. The mean caps every measure at 3."""
@@ -91,12 +92,13 @@ def show():
 if __name__ == '__main__':
     a = sys.argv[1]
     if a != 'show' and not (os.access(EXE, os.X_OK) and os.access(os.environ.get('EXPORT', ''), os.X_OK)): sys.exit('ONECELL and EXPORT must name the two programs.')
-    if a in ('split1', 'fit1', 'score1', 'shape1', 'judge1'): {'split1': split, 'fit1': fit, 'score1': score, 'shape1': shape, 'judge1': judge}[a](*sys.argv[2:])
+    if a in ('split1', 'fit1', 'own1', 'score1', 'shape1', 'judge1'): {'split1': split, 'fit1': fit, 'own1': own, 'score1': score, 'shape1': shape, 'judge1': judge}[a](*sys.argv[2:])
     elif a == 'split':
         for k in SETS: (HOME/k).mkdir(parents=True, exist_ok=True); shutil.copy(CELLS/'ref.fa', HOME/k/'ref.fa')
         many('split1', [(k, c) for k in SETS for c in ALL], 3)
     elif a == 'fit':
         each(cuts, [(k,) for k in SETS if not (HOME/k/'cuts.json').exists()], 2); many('fit1', [(k, c, n) for k in SETS for c in ALL for n in (('fit', 'few') if c in HELD else ('fit',)) if not (HOME/k/f'{c}-{n}.mimik').exists()], 3)
+    elif a == 'own': many('own1', [(k, c) for k in SETS for c in HELD if not (HOME/k/f'{c}-own.mimik').exists()], 3)   # from nothing, by the released tool
     elif a == 'write': many('score1', [(k, n, *([models(k)[m], s] if (m := (j or [None])[0]) else [])) for k in SETS for _, n, *j in sets(k) for s in [j[1] if j else None]], 4)
     elif a == 'tell':
         many('shape1', [x[:2] for k in SETS for x in sets(k)], 3); jobs = []
