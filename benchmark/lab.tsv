@@ -1,0 +1,15 @@
+time	commit	panel	seeds	endpoints within real variation	note
+2026-12-25 06:21	d1bfac0-dirty	novaseq-6000-lab	11,23	art 15/25 mimik 20/25	other_labs
+2026-12-25 06:47	d1bfac0-dirty	novaseq-x-lab	11,23	art 9/25 iss 5/25 mimik 11/25	other_labs
+2026-12-25 06:57	d1bfac0-dirty	nextseq-2000-lab	11,23	art 11/26 iss 10/26 mimik 11/26	other_labs
+2026-12-25 07:26	1389032	novaseq-x-lab	11,23	art 7/25 iss 5/25 mimik 10/25	suitable_training_run_learned_adapter
+2026-12-25 07:41	1389032	miseq-lab	11,23	art 20/26 iss 19/26 mimik 21/26	suitable_training_run_learned_adapter
+2026-12-25 07:48	1389032	nextseq-2000-lab	11,23	art 11/26 iss 10/26 mimik 12/26	learned_adapter
+2026-12-25 07:49	1389032	novaseq-6000-lab	11,23	art 15/25 mimik 20/25	learned_adapter
+2026-12-25 22:26	d96170a	nextseq-2000-lab	11,23	art 11/26 iss 10/26 mimik 16/26	frozen-8cfef59
+2026-12-25 22:30	d96170a	sequel2-hifi-20kb-HG004	11,23	cycsim 11/25 mimik 18/25	frozen-8cfef59
+2026-12-25 22:37	d96170a	ont-r10-sup-HG004	11,23	badread 5/25 cycsim 6/25 mimik 15/25	frozen-8cfef59
+2026-12-26 01:19	c8fb029-dirty	novaseq-6000-lab	11,23	art 12/25 mimik 19/25	four-runs-c8fb029
+2026-12-26 01:21	c8fb029-dirty	novaseq-6000-HG004	11,23	art 0/0 mimik 0/0	four-runs-c8fb029
+2026-12-26 04:40	e25de3b-dirty	miseq-lab	11,23	art 19/26 iss 19/26 mimik 24/26	four-runs-e25de3b
+2026-12-26 05:26	68eac1c-dirty	novaseq-x-lab	11,23	art 9/25 iss 8/25 mimik 14/25	four-runs-68eac1c

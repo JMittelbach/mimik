@@ -1,0 +1,22 @@
+time	commit	panel	seeds	endpoints within real variation	note
+2026-12-25 01:51	f25cfd7	hiseq-2500	11,23	art 9/26 iss 10/26 mimik 6/26	phase1_network
+2026-12-25 03:19	db41e37	hiseq-2500-38	11,23	art 9/26 iss 3/26 mimik 12/26	phase1_final_design
+2026-12-25 03:33	a60ebe6	sequel2-hifi-38	11,23	cycsim 11/25 mimik 20/25	phase1_final_design
+2026-12-25 03:36	a60ebe6	ont-r10-sup-38	11,23	badread 1/25 cycsim 5/25 mimik 1/25	phase1_final_design
+2026-12-25 03:43	a60ebe6	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 12/26	repeat_after_fixing_competitor_input
+2026-12-25 06:00	a808501-dirty	ont-r10-sup-38	11,23	badread 1/25 cycsim 5/25 mimik 0/25	folds_and_aligned_calibration
+2026-12-25 06:02	a808501-dirty	sequel2-hifi-38	11,23	cycsim 11/25 mimik 19/25	folds_and_aligned_calibration
+2026-12-25 06:06	d1bfac0	ont-r10-hac-38	11,23	badread 1/25 cycsim 4/25 mimik 6/25	folds_and_aligned_calibration
+2026-12-25 06:09	d1bfac0	revio-hifi-38	11,23	cycsim 3/25 mimik 11/25	folds_and_aligned_calibration
+2026-12-25 06:12	d1bfac0	sequel2-hifi-20kb-38	11,23	cycsim 11/25 mimik 16/25	folds_and_aligned_calibration
+2026-12-25 06:15	d1bfac0	novaseq-6000-38	11,23	art 0/0 mimik 0/0	folds_and_aligned_calibration
+2026-12-25 07:49	1389032	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 11/26	learned_adapter
+2026-12-25 07:51	1389032	novaseq-6000-38	11,23	art 0/0 mimik 0/0	learned_adapter
+2026-12-25 08:16	1389032	ont-r10-hac-38	11,23	badread 1/25 cycsim 4/25 mimik 7/25	earlier_score_used_model_without_last_fix
+2026-12-25 22:12	d96170a	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 8/26	frozen-8cfef59
+2026-12-25 22:15	d96170a	sequel2-hifi-38	11,23	cycsim 11/25 mimik 21/25	frozen-8cfef59
+2026-12-25 22:18	d96170a	sequel2-hifi-20kb-38	11,23	cycsim 11/25 mimik 12/25	frozen-8cfef59
+2026-12-25 22:24	d96170a	ont-r10-sup-38	11,23	badread 1/25 cycsim 5/25 mimik 1/25	frozen-8cfef59
+2026-12-26 01:18	c8fb029-dirty	novaseq-6000-38	11,23	art 0/0 mimik 0/0	four-runs-c8fb029
+2026-12-26 02:01	d51a70f	ont-r10-hac-38	11,23	badread 4/25 cycsim 3/25 mimik 0/25	five-cells-c8fb029
+2026-12-26 04:52	889ac8e	revio-hifi-38	11,23	cycsim 2/25 mimik 12/25	four-cells-e25de3b

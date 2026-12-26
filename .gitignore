@@ -64,3 +64,7 @@ results/
 *.mimik
 art_modern-log.d/
 /target
+
+# The record of every use of the test samples
+!benchmark/hg002.tsv
+!benchmark/lab.tsv
