@@ -3,16 +3,17 @@ ONECELL is a build of the tool that takes the network of BASE and learns only th
 import json, os, random, shutil, subprocess, sys, time; sys.path[:0] = ['benchmark', 'research']
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import numpy as np, pysam
+import numpy as np, pysam; from steps import run, whole
 os.environ['PATH'] = os.path.abspath('.pixi/envs/default/bin') + ':' + os.environ['PATH']
 HOME, CELLS = Path('data/research/onecell').resolve(), Path('data/train/ont-cells').resolve()
 TRAIN, HELD = {'PAW87816': 'HG005', 'PAY87794': 'HG003', 'PAY87954': 'HG003', 'PAY77227': 'HG006', 'PBA16846': 'HG006'}, {'PAW88001': 'HG005', 'PAY12990': 'HG007', 'PBA20413': 'HG007'}
 ALL = TRAIN | HELD; SETS = {'sup': 'ont-r10-sup', 'hac': 'ont-r10-hac'}; SEEDS = (1, 2); FIVE = (1, 2, 3, 4, 5); EXE = os.environ.get('ONECELL', '')
-def run(cmd, **env): subprocess.run(cmd, shell=True, check=True, env=dict(os.environ, **env))
 def raw(k, c): p = Path(f'data/real/{ALL[c]}-{c}-{k}.bam'); return p if p.exists() else Path(f'data/pools/hac-{c}.bam')
 def each(f, jobs, n):   # independent jobs side by side
     with ThreadPoolExecutor(n) as pool: list(pool.map(lambda j: f(*j), jobs))
-def bam(d, name): run(f"minimap2 -t 2 -ax map-ont -R '@RG\\tID:1\\tSM:x\\tPL:ONT' {CELLS}/ref.fa {d}/{name}.fq 2>/dev/null | samtools sort -m 256M -o {d}/{name}.bam - 2>/dev/null && samtools index {d}/{name}.bam")
+def bam(d, name):
+    with whole(d/f'{name}.bam') as f: run(f"minimap2 -t 2 -ax map-ont -R '@RG\\tID:1\\tSM:x\\tPL:ONT' {CELLS}/ref.fa {d}/{name}.fq 2>{d}/{name}.log | samtools sort -m 256M -o {f} - 2>>{d}/{name}.log")
+    run(f'samtools index {d}/{name}.bam')
 def split(k, c):
     d = HOME/k; reads = {}
     with pysam.AlignmentFile(str(raw(k, c))) as f:
@@ -26,18 +27,19 @@ def split(k, c):
         if name != 'test' and not (name == 'few' and c in TRAIN): bam(d, f'{c}-{name}')
     print(k, c, 'fit', cut, 'test', len(reads) - cut, 'reads', round(half / 2e6), 'Mb each', flush=True)
 def cuts(k): run(f'{EXE} train --reference data/train/{SETS[k]}/masked.fa --bam data/train/{SETS[k]}/train.bam --output {HOME}/{k}/none.mimik --threads 2 --platform nanopore --overwrite', CUTS=f'{HOME}/{k}/cuts.json')
-def fit(k, c, name): run(f'{EXE} train --reference {CELLS}/masked.fa --bam {HOME}/{k}/{c}-{name}.bam --output {HOME}/{k}/{c}-{name}.mimik --threads 2 --platform nanopore --overwrite 2>&1 | grep -v "^$" | tail -1', CUTS=f'{HOME}/{k}/cuts.json', BASE=f'data/models/{SETS[k]}.mimik')
+def fit(k, c, name): run(f'{EXE} train --reference {CELLS}/masked.fa --bam {HOME}/{k}/{c}-{name}.bam --output {HOME}/{k}/{c}-{name}.mimik --threads 2 --platform nanopore --overwrite >{HOME}/{k}/{c}-{name}.log 2>&1', CUTS=f'{HOME}/{k}/cuts.json', BASE=f'data/models/{SETS[k]}.mimik')
 def models(k): return {'average': Path(f'data/models/{SETS[k]}.mimik').resolve(), **{f'{c}-fit': HOME/k/f'{c}-fit.mimik' for c in ALL}, **{f'{c}-few': HOME/k/f'{c}-few.mimik' for c in HELD}}
 def score(k, name, model=None, seed=None):
     from development import evaluate
-    d = HOME/k/f'card-{name}'; ref = {r.name: r.sequence for r in pysam.FastxFile(str(CELLS/'ref.fa'))}; data = (CELLS/'truth.bin').read_bytes(); mask = {}
-    if (d/'metrics.json').exists(): return
+    if (HOME/k/f'card-{name}').exists(): return
+    ref = {r.name: r.sequence for r in pysam.FastxFile(str(CELLS/'ref.fa'))}; data = (CELLS/'truth.bin').read_bytes(); mask = {}
     for n, s in ref.items(): mask[n], data = data[:len(s)], data[len(s):]
-    shutil.rmtree(d, ignore_errors=True); d.mkdir()
-    if model: run(f'{EXE} dna --reference {CELLS}/ref.fa --model {model} --coverage 12x --output {d}/r --seed {seed} --threads 2 --overwrite 2>/dev/null && gzip -dc {d}/r.fastq.gz > {d}/r.fq && rm {d}/r.fastq.gz')
+    with whole(HOME/k/f'card-{name}', folder=True) as d: fill(d, k, name, model, seed, evaluate, ref, mask)
+def fill(d, k, name, model, seed, evaluate, ref, mask):
+    if model: run(f'{EXE} dna --reference {CELLS}/ref.fa --model {model} --coverage 12x --output {d}/r --seed {seed} --threads 2 --overwrite 2>{d}/write.log && gzip -dc {d}/r.fastq.gz > {d}/r.fq && rm {d}/r.fastq.gz')
     else: shutil.copy(HOME/k/f'{name}.fq', d/'r.fq')
     evaluate(d, ['r.fq'], 'map-ont', ref, (), mask)
-    run(f"samtools view -b -F 2308 -o {d}/r.bam {d}/map.sam && {os.environ['EXPORT']} {d}/r.bam {CELLS}/ref.fa {CELLS}/truth.bin {d}/r >/dev/null 2>&1 && rm {d}/map.sam {d}/r.bam {d}/r.fq")
+    run(f"samtools view -b -F 2308 -o {d}/r.bam {d}/map.sam && {os.environ['EXPORT']} {d}/r.bam {CELLS}/ref.fa {CELLS}/truth.bin {d}/r >{d}/export.log 2>&1 && rm {d}/map.sam {d}/r.bam {d}/r.fq")
 def arms(k, c, gap):
     """Simulated or real sets for one unseen cell, by arm. The closest cell is chosen on the first half."""
     near = min(TRAIN, key=lambda t: gap(f'{c}-fit', [f'{t}-fit-{s}' for s in SEEDS]))
@@ -58,13 +60,15 @@ def compare(k):
 def shape(k, name):
     from tell import features
     f = HOME/k/f'card-{name}'/'features.npz'
-    if not f.exists(): X, G, Y = features(HOME/k/f'card-{name}'/'r'); np.savez(f, X=X, G=G, Y=Y)
+    if not f.exists(): 
+        X, G, Y = features(HOME/k/f'card-{name}'/'r')
+        with whole(f) as t: np.savez(t, X=X, G=G, Y=Y)
 def judge(k, c, name):
     from tell import auc
     f = HOME/k/f'auc-{c}-{name}.json'
     if f.exists(): return
     a, b = (np.load(HOME/k/f'card-{n}'/'features.npz') for n in (f'{c}-test', name))
-    f.write_text(json.dumps([auc(a['X'], b['X'], a['G'], b['G']), auc(a['Y'], b['Y'], np.arange(len(a['Y'])), np.arange(len(b['Y'])))]))
+    with whole(f) as t: t.write_text(json.dumps([auc(a['X'], b['X'], a['G'], b['G']), auc(a['Y'], b['Y'], np.arange(len(a['Y'])), np.arange(len(b['Y'])))]))
 def many(name, jobs, n):   # own processes, as scoring is plain Python
     t = time.time(); each(lambda *j: subprocess.run(['nice', sys.executable, __file__, name, *map(str, j)], check=True, stdout=subprocess.DEVNULL), jobs, n); print(name, len(jobs), 'jobs', round(time.time() - t), 's', flush=True)
 def sets(k): return [(k, f'{c}-test') for c in ALL] + [(k, f'{c}-fit') for c in HELD] + [(k, f'{n}-{s}', n, s) for n in models(k) for s in (FIVE if n == 'average' else SEEDS)]
@@ -86,6 +90,7 @@ def show():
         for m in ('identity %', 'substitutions /Mb', 'inserted bases /Mb', 'deleted bases /Mb', 'Q30 %'): print(m, 'real', {c: float(f'{x:.4g}') for c, x in zip(ALL, real[m])}, 'average', np.round(avg[m][:2], 1), 'single', np.round(one[m], 1), 'fitted', {c: float(f'{scalars(load(k, f"{c}-fit-1"))[m]:.4g}') for c in HELD}, 'few', {c: float(f'{scalars(load(k, f"{c}-few-1"))[m]:.4g}') for c in HELD})
 if __name__ == '__main__':
     a = sys.argv[1]
+    if a != 'show' and not (os.access(EXE, os.X_OK) and os.access(os.environ.get('EXPORT', ''), os.X_OK)): sys.exit('ONECELL and EXPORT must name the two programs.')
     if a in ('split1', 'fit1', 'score1', 'shape1', 'judge1'): {'split1': split, 'fit1': fit, 'score1': score, 'shape1': shape, 'judge1': judge}[a](*sys.argv[2:])
     elif a == 'split':
         for k in SETS: (HOME/k).mkdir(parents=True, exist_ok=True); shutil.copy(CELLS/'ref.fa', HOME/k/'ref.fa')
