@@ -185,6 +185,8 @@ All eight flow cells used for SUP also have public HAC reads, all from basecalle
 - **Result.** Five cells win with every seed, by 0.044 on windows where the seeds of one arm differ by at most 0.031. The two groups do not overlap. Real reads of the five training cells against the held-out cell score 0.520 and 0.558, so clear differences remain.
 - **What changed.** Quality calibration moves into the real range (0.24 to 0.40 against 0.52 to 0.59) and qualities are twice as close (0.48 against 0.96 Phred). Substitutions, insertions, deletions and long reads all come closer.
 - **Still outside.** Depth is too even, errors depend on neighbouring bases slightly differently, and a few reads do not map while all real ones do.
+- **Final score on HG002, once: a loss.** 0 of 25 measures are within real variation, before 7. CycSim has 3 and Badread 4, both retrained on the five cells. Mimik is closest on 10 measures, before 15, level with CycSim. The HG002 cells hold 9,462 substitutions per Mb. The former training cell happens to be similar with 10,280, while the five cells hold 5,992 to 10,280 and the model writes about 7,000. The earlier score was partly this lucky match. The two HG002 cells also share one library, so the limits are narrow. The rule was set before and the model stays.
+- **What it means.** One model of an average flow cell cannot match a cell that is better or worse than average. A user who wants to imitate a particular run should train on that run.
 
 ## Results, 25 December 2026
 
