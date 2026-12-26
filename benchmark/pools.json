@@ -189,7 +189,8 @@
     "donor": "HG008",
     "lab": "Baylor",
     "chemistry": "binding 102-739-100, sequencing 102-118-800",
-    "basecaller": "5.0"
+    "basecaller": "5.0",
+    "barcode": "TGCGACGTGCGAGTAT"
    },
    {
     "run": "m84059_240304_203144_s4",
@@ -197,7 +198,8 @@
     "donor": "HG008",
     "lab": "Baylor",
     "chemistry": "binding 102-739-100, sequencing 102-118-800",
-    "basecaller": "5.0"
+    "basecaller": "5.0",
+    "barcode": "TGCGACGTGCGAGTAT"
    }
   ],
   "valid": {

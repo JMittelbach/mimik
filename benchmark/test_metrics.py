@@ -479,6 +479,16 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(stalled("some avg10=77.50 avg60=1.00 avg300=0.10 total=9\nfull avg10=60.00 avg60=0 avg300=0 total=1\n"), 77.5)
 
 
+class PoolsTest(unittest.TestCase):
+    def test_barcodes_are_cut_at_both_ends(self):
+        from pools import uncoded
+        code, back, seq = "TGCGACGTGCGAGTAT", "ATACTCGCACGTCGCA", "GGATTACAGGCTTAACCGGTTTACCAGATTACAGCCA"
+        cut = lambda s: uncoded(f"@a\n{s}\n+\n{'I' * len(s)}\n", code).split("\n")
+        for front, tail in ((code, back), (code[1:], back[:-2]), (code[:5] + code[6:], back[:7] + "G" + back[7:]), ("", "")):
+            name, left, _, quality, _ = cut(front + seq + tail)
+            self.assertEqual((left, len(quality)), (seq, len(seq)))
+
+
 class HaploidTest(unittest.TestCase):
     def test_platform_presets(self):
         from regions import preset_of

@@ -38,10 +38,22 @@ def sets(profile, spec, W):
         for c in m: m[c] &= t[c]
     return m
 
+def uncoded(read, code):
+    """A read without the sample barcode of its library. It stands at the start and, reversed, at the end. Up to 4 of 16 bases may differ."""
+    name, seq, plus, qual, _ = read.split('\n'); flip = str.maketrans('ACGT', 'TGCA'); cut = []
+    for x in (seq, seq[::-1].translate(flip)):
+        row = list(range(len(code)+9))   # edit distance between the barcode so far and the first bases of the read
+        for i, a in enumerate(code, 1):
+            last, row = row, [i]
+            for j in range(1, len(last)): row.append(min(last[j]+1, row[-1]+1, last[j-1]+(x[j-1:j] != a)))
+        cut.append(row.index(min(row)) if min(row) <= len(code)//4 else 0)
+    keep = slice(cut[0], len(seq)-cut[1]); return f'{name}\n{seq[keep]}\n{plus}\n{qual[keep]}\n'
+
 def build(profile, spec):
     W = windows(); m = sets(profile, spec, W); key = 'hiseq' if preset_of(profile) == 'sr' else profile; paired = key == 'hiseq'; reads = {}
     for x in [*spec['train'], spec['valid'], *spec.get('more', [])]:   # reads of one run by window
         found = molecules(x['file'], dict(flowcell=x['run'], sample=''), key); reads[x['run']] = {c: v for (r, c), v in sorted(found.items()) if r == x['run']}
+        if 'barcode' in x: reads[x['run']] = {c: [(uncoded(r[0], x['barcode']),) for r in v] for c, v in reads[x['run']].items()}
         for v in reads[x['run']].values(): random.Random(42).shuffle(v)
     size = lambda v: len(v) if paired else sum(len(r[0].split('\n')[1]) for r in v)
     def take(v, n):
@@ -115,9 +127,13 @@ def strains(profile, spec, limit=225_000):
         (root/'runs.json').write_text(json.dumps(table, indent=1)); (root/'cells.json').write_text(json.dumps(cells))
         print(profile, name, 'usable', {n: round(float(mask[n].mean()), 3) for n in all_}, table, 'cycles', {r: cycles[r] for w in split.values() for r in w}, flush=True)
 
-def panel(profile):
+def panel(profile, first):
     """Real datasets only. Competitors follow once the set is chosen."""
     import windows as w; w.compete = lambda *a, **k: ([], [], [0, 0]); regions.panel(profile)
+    file = regions.PANELS/f'{profile}-train'/'panel.json'; info = json.loads(file.read_text())
+    if info['cycles']:   # both models write reads as long as the one run they share, also where the validation run is a base shorter
+        with pysam.FastxFile(str(first/'train_1.fq')) as f: info['cycles'] = len(next(f).sequence)
+        file.write_text(json.dumps(info, indent=1))
 
 if __name__ == '__main__':
     p = sys.argv[1]; known = json.loads(Path(__file__).with_name('pools.json').read_text()); spec = known[p]; own = 'reference' in spec['valid']
@@ -125,4 +141,4 @@ if __name__ == '__main__':
         shutil.copytree(ROOT/f'{p}-many', ROOT/p); raise SystemExit
     for f in {x['file'] for x in [*spec['train'], spec['valid']] if 'file' in x}:
         if digest(Path(f)) != known['files'][f]['sha256']: raise ValueError(f'corrupt {f}')
-    (strains if own else build)(p, spec); panel(f"{p}-{'judge' if own else 'many'}")
+    (strains if own else build)(p, spec); panel(f"{p}-{'judge' if own else 'many'}", ROOT/f'{p}-one')

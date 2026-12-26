@@ -10,7 +10,8 @@ hg002.candidate = candidate
 if not p.startswith(('hiseq', 'novaseq', 'nextseq', 'miseq')): subprocess.run([sys.executable, 'research/real.py', q], check=True)
 for s in seeds:
     for arm in ('one', 'many'):
-        subprocess.run([sys.executable, 'research/rust.py', f'{p}-{arm}'], check=True, env=dict(os.environ, MIMIK=exe, TRAINSEED=s, TAGGED=f'-{s}'))
-        os.replace(f'data/models/{p}-{arm}-{s}.mimik', f'data/models/{q}-{arm}{s}.mimik')
+        if not os.path.exists(f'data/models/{q}-{arm}{s}.mimik'):   # a trained model is only judged again
+            subprocess.run([sys.executable, 'research/rust.py', f'{p}-{arm}'], check=True, env=dict(os.environ, MIMIK=exe, TRAINSEED=s, TAGGED=f'-{s}'))
+            os.replace(f'data/models/{p}-{arm}-{s}.mimik', f'data/models/{q}-{arm}{s}.mimik')
         subprocess.run([sys.executable, 'research/tool.py', q, f'{arm}{s}', shim, 'skip'], check=True)
         print('CARD', arm, s, flush=True); hg002.main(f'{q}-train', f'data/models/{q}-{arm}{s}.mimik'); shutil.copy(f'data/panel/{q}-train/mimik.md', f'data/research/pool-{p}-{arm}{s}.md')
