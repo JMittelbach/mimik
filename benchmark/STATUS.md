@@ -188,42 +188,99 @@ All eight flow cells used for SUP also have public HAC reads, all from basecalle
 - **Final score on HG002, once: a loss.** 0 of 25 measures are within real variation, before 7. CycSim has 3 and Badread 4, both retrained on the five cells. Mimik is closest on 10 measures, before 15, level with CycSim. The HG002 cells hold 9,462 substitutions per Mb. The former training cell happens to be similar with 10,280, while the five cells hold 5,992 to 10,280 and the model writes about 7,000. The earlier score was partly this lucky match. The two HG002 cells also share one library, so the limits are narrow. The rule was set before and the model stays.
 - **What it means.** One model of an average flow cell cannot match a cell that is better or worse than average. A user who wants to imitate a particular run should train on that run.
 
-## Results, 25 December 2026
+**Revio HiFi: the classifier ties, the scorecard prefers four cells**
 
-Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Closest* was added after the first scores were known.
+All cells have the same chemistry (binding 102-739-100, sequencing 102-118-800) and basecaller 5.0, read from the files. HG008 has no known variants and is masked as above.
+
+| SMRT cell | Sample, lab | Role |
+|---|---|---|
+| m84039_230928_220759_s4 | HG003, PacBio | one-cell set, and a quarter of the other |
+| m84039_231006_220627_s2 | HG003, PacBio | a quarter |
+| m84059_240304_183205_s3 and 203144_s4 | HG008, normal duodenum, Baylor | a quarter each |
+| m84039_240114_032308_s2 | HG008, normal pancreas, PacBio | validation only |
+
+| Seed | One cell | Four cells |
+|---|---:|---:|
+| Classifier, window of 200 steps | 0.633, 0.604, 0.607 | 0.600, 0.602, 0.561 |
+| Classifier, whole read | 0.853, 0.804, 0.808 | 0.810, 0.798, 0.747 |
+| Measures within real variation, of 25 | 20, 19, 21 | **23, 22, 23** |
+
+- **Result.** On the classifier the arms differ by 0.027 on windows, less than the 0.041 between seeds. That is a tie. The scorecard is better with every seed. Real reads of the four training cells against the held-out cell score 0.554 and 0.525.
+- **What changed.** Substitutions fall from about 240 to 170 per Mb (held-out cell 110), and calibration and qualities come closer.
+- **Fault found on the way.** Every read of the Baylor cells still held the 16-base sample barcode TGCGACGTGCGAGTAT at both ends. The first four-cell models copied it and clipped 79% of reads. The barcodes are now cut before training. The numbers above are from the repeated trainings.
+- **Still outside.** Depth is too even, and GC affects it slightly differently.
+
+**MiSeq: four runs are better**
+
+All five runs are *E. coli* K-12 strains, 2 x 301, untrimmed, with original qualities. Species is the same in both sets, so it plays no part. 2 x 300 exists only as the v3 kit with 600 cycles, but no record states the kit.
+
+| Run | Strain | Machine and flow cell, lab | Role |
+|---|---|---|---|
+| DRR398230 | MDS42 | names not kept, RIKEN | one-run set, and a quarter of the other |
+| SRR28521145 | BW25113 | M00385, J3BLL | a quarter |
+| ERR1473739 | MG1655 | MISEQ01, AF8K7, Manchester | a quarter |
+| DRR198805 | MG1655 | names not kept, Tokyo Institute of Technology | a quarter |
+| SRR27106981 | BW25113 | M04654, K8YTT | validation only |
+
+| Seed | One run | Four runs |
+|---|---:|---:|
+| Classifier on the held-out run | 0.999, 0.999, 0.999 | **0.951, 0.951, 0.945** |
+| Measures within real variation, of 26 | 24, 24, 24 | 25, 25, 25 |
+
+- **Result.** Four runs win with every seed, by far more than the noise. Real reads of the four training runs against the held-out run score 0.889, so MiSeq runs are very different from each other.
+- **What changed.** The one-run model has far too few errors for most runs (about 4,000 substitutions per Mb, while real runs have 4,125 to 15,120). The four-run model writes about 9,800, errors cluster nearly as in real reads, and qualities are closer (1.1 against 2.8 Phred).
+- **Limits.** 24 of 26 is easy to reach because real runs differ so much. Both models clip too little: the held-out run has many fragments shorter than its reads.
+- **Final score** on the runs from other labs, once: 24 of 26 within real variation, before 21, and closest on 22, before 12. ART and InSilicoSeq, retrained on the four runs, have 19 each.
+- **Rejected** for fragments mostly shorter than the reads: SRR28783769 (68%), DRR075949 (55%).
+
+## Results, 26 December 2026
+
+Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
 
 **HG002, a sample never used for training**
 
+| Platform | Real runs | Mimik within / closest | Before | Competitors within / closest |
+|---|---:|---:|---:|---|
+| HiSeq 2500 | 5 | 8 / **15** | 11 / 14 | **ART 9** / 9, **InSilicoSeq 9** / 7 |
+| NovaSeq 6000 | 1 | – / **22** | – / 22 | ART – / 6, InSilicoSeq failed |
+| Sequel II HiFi, 11 kb | 6 | **21 / 20** | 19 / 19 | CycSim 11 / 8 |
+| Sequel II HiFi, 15 to 20 kb | 6 | **12 / 20** | 16 / 18 | CycSim 11 / 7 |
+| Revio HiFi | 2 | @REVIO | 11 / 21 | @REVIOC |
+| ONT R10.4.1 HAC | 2 | 0 / **10** | 7 / 15 | CycSim 3 / **10**, **Badread 4** / 5 |
+| ONT R10.4.1 SUP | 2 | 1 / **11** | 0 / 10 | **CycSim 5** / 8, Badread 1 / 7 |
+
+**HG004, scored for the first time, never used for training**
+
 | Platform | Real runs | Mimik within / closest | Competitors within / closest |
 |---|---:|---:|---|
-| HiSeq 2500 | 5 | **11 / 14** | ART 9 / 11, InSilicoSeq 9 / 8 |
-| NovaSeq 6000 | 1 | – / **22** | ART – / 6, InSilicoSeq failed |
-| Sequel II HiFi, 11 kb | 6 | **19 / 19** | CycSim 11 / 9 |
-| Sequel II HiFi, 15 to 20 kb | 6 | **16 / 18** | CycSim 11 / 8 |
-| Revio HiFi | 2 | **11 / 21** | CycSim 3 / 6 |
-| ONT R10.4.1 HAC | 2 | **7 / 15** | CycSim 4 / 6, Badread 1 / 4 |
-| ONT R10.4.1 SUP | 2 | 0 / 10 | **CycSim 5 / 11**, Badread 1 / 4 |
+| NovaSeq 6000 | 1 | – / **23** | ART – / 5, InSilicoSeq failed |
+| Sequel II HiFi, 15 to 20 kb | 6 | **18 / 22** | CycSim 11 / 6 |
+| ONT R10.4.1 SUP | 2 | **15 / 22** | CycSim 6 / 4, Badread 5 / 3 |
+
+HG004 is the mother of HG002, and its NovaSeq reads share flow cell HV3C3DSXX with part of the training data.
 
 **Runs from other labs, *E. coli* and yeast**
 
-| Platform | Trained on | Mimik within / closest | Competitors within / closest |
-|---|---|---:|---|
-| NovaSeq 6000 | human HG005 | **20 / 24** | ART 15 / 10, InSilicoSeq failed |
-| NovaSeq X | *E. coli*, one run | **10 / 17** | ART 7 / 8, InSilicoSeq 5 / 7 |
-| NextSeq 2000 | yeast, two runs | **12 / 15** | ART 11 / 8, InSilicoSeq 10 / 9 |
-| MiSeq 2 x 301 | *E. coli*, one run | 21 / 12 | ART 20 / 9, InSilicoSeq 19 / **13** |
+| Platform | Trained on | Mimik within / closest | Before | Competitors within / closest |
+|---|---|---:|---:|---|
+| NovaSeq 6000 | human, four runs | **19 / 24** | 20 / 24 | ART 12 / 9, InSilicoSeq failed |
+| NovaSeq X | @X | @XM | 10 / 17 | @XC |
+| NextSeq 2000 | yeast, two runs | **16 / 20** | 12 / 15 | ART 11 / 8, InSilicoSeq 10 / 6 |
+| MiSeq 2 x 301 | *E. coli*, four runs | **24 / 22** | 21 / 12 | ART 19 / 9, InSilicoSeq 19 / 8 |
+
+**Held-out runs of the training samples**, which guided the development: HiSeq 19 of 26 (before 15), NovaSeq 6000 9 (10), Sequel II 11 kb 22 of 25 (21) and 20 kb 23 (23), ONT SUP 21 (10). Limits differ between panels, so these numbers cannot be compared across platforms.
 
 `pixi run --locked summary` prints these with the error rates. Each panel folder holds all measures in `mimik.md`.
 
 ### What does not work well
 
-- **ONT SUP on HG002.** No measure is within real variation, which is narrow because both flow cells hold one library. Mimik writes 3,859 substitutions per Mb for 5,084 real ones. On held-out HG005 it gets 4,168 for 4,778, and its own training flow cell has 4,307. Much of the gap is therefore a difference between flow cells, which CycSim shows too at 4,191. Mimik adds a few percent of its own. Runs of 6 to 8 equal bases shorten too rarely.
-- **HiSeq 2500 on HG002.** 5,183 substitutions per Mb for 3,387. The HG005 runs it learned from have 5,158. Their fragments are longer and their qualities lower.
-- **Reads can still be recognised.** A classifier given a whole long read tells real from simulated with a score of 0.80 to 0.92, against 0.48 to 0.73 between real runs. NovaSeq 6000 comes closest, with 0.59 against 0.52.
-- **High qualities.** On ONT, bases above Q40 are wrong about three times too often. They hold about 1% of all errors.
-- **Read ends.** HiSeq reads with a collapsed end are half as common as in reality. Clipped bases are 0.6% for 1.5%.
-- **Coverage.** Mimik spreads reads evenly except for GC. Real coverage varies more on the HG005 windows.
-- **Weak tests.** The two MiSeq runs have about 5,600 and 14,600 substitutions per Mb, so every tool passes. NovaSeq 6000 has one HG002 run and its HG005 and HG003 training data share one flow cell. With two seeds, ONT error rates move by about 10% because a few very poor reads hold many errors.
+- **A new flow cell can lie outside what the model writes.** On HG002, ONT SUP reaches 1 of 25 measures and HAC 0. Mimik writes 3,227 (SUP) and 7,007 (HAC) substitutions per Mb for 5,084 and 9,462 real ones. The training flow cells vary by a factor of 1.7 among themselves, and a model writes their average. On HG004, whose cells are close to that average, SUP reaches 15. Both HG002 cells also hold one library, which makes the limits narrow.
+- **HiSeq 2500 on HG002** got worse on *within*, from 11 to 8, below ART and InSilicoSeq. Mimik writes 5,380 substitutions per Mb for 3,387. The HG005 runs it learned from have 5,158, with longer fragments and lower qualities.
+- **Sequel II HiFi of 15 to 20 kb on HG002** got worse on *within*, from 16 to 12. Mimik inserts 2,076 bases per Mb for 1,093, as its training runs do (1,785 to 2,281).
+- **Reads can still be recognised.** On held-out runs a classifier scores 0.58 to 0.63 on short windows and 0.76 to 0.88 on whole long reads, and 0.61 to 0.95 on Illumina pairs. Real runs against each other score 0.50 to 0.68, and 0.89 on MiSeq.
+- **Coverage.** Mimik spreads reads evenly except for GC. Real coverage varies more.
+- **Errors cluster too little** on NovaSeq 6000 (22% for 28%), and mates that overlap share no errors, while real ones share about 60 confident wrong bases per Mb.
+- **Weak tests.** HG002 and HG004 have one NovaSeq 6000 run each. The MiSeq runs differ so much that nearly every tool passes. With two seeds, ONT error rates move by about 10%, because a few very poor reads hold many errors.
 
 ### What each model covers
 
@@ -233,30 +290,19 @@ Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads j
 
 ### Checks
 
-- The same seed gives identical reads with 1 and 3 threads on all ten platforms.
-- Confident alignments fall inside the origin stated in the header for 100% of HiFi, at least 99.97% of Illumina and 99% (HAC, 106 alignments) to 99.8% (SUP) of ONT reads. The misses are repeats, or a few extra bases matching by chance.
-- After the last change to the Illumina model all Illumina panels were scored again. The four current long-read models write exactly the same reads as before. ONT HAC had been scored with a model that lacked the last long-read fix, so it was scored again.
-- 41 Python and 32 Rust tests pass from a clean clone.
+- The same seed gives identical reads with 1 and 3 threads on all ten platforms, checked again for each model replaced today.
+- Reads that map with confidence lie inside the origin stated in their header. The exceptions are clipped alignments at the right place and perfect copies elsewhere. A read that folds back lists both parts.
+- @TESTS
 
 ### Speed and memory
 
-Mimik on the human genome, 60 Mb of reads, gzip output included. `research/scale.py` measures this.
+Step 3 above holds the speeds on the human genome. The later calibration costs Illumina about 3%. NovaSeq X and NextSeq 2000 are as fast as NovaSeq 6000, MiSeq as HiSeq, and Revio and HAC slightly faster than Sequel II and SUP. The genome needs its own size in memory, 3 GB for human, so two haplotypes should need about 6 GB. At 3 Mb/s, 30x of a human genome from long reads takes about 9 hours on two threads.
 
-| Platform | Mb/s, 1 thread | Mb/s, 2 threads | Peak memory |
-|---|---:|---:|---:|
-| HiSeq 2500, MiSeq | 1.3 to 1.4 | 2.7 | 3.0 GB |
-| NovaSeq 6000 and X, NextSeq 2000 | 1.6 | 3.1 to 3.3 | 3.0 GB |
-| Sequel II HiFi | 0.7 | 1.3 | 3.0 GB |
-| Revio HiFi | 0.9 | 1.7 | 3.0 GB |
-| ONT R10 SUP, HAC | 0.8 to 0.9 | 1.5 to 1.6 | 3.0 GB |
-
-Speed is the same on a 3 Mb genome, where memory is 20 to 60 MB. The human genome adds 6 seconds to read and its own size in memory, so two haplotypes should need about 6 GB. More than two threads were not measured. At 1.5 Mb/s, 30x of a human genome from long reads takes about 17 hours on two threads.
-
-Against competitors, in Mb per CPU second on the same panels: ART 11 to 13, Mimik 1.3 to 1.6, InSilicoSeq 0.3. On HiFi, CycSim 2.2 to 2.5, Mimik 0.7 to 0.9. On ONT, CycSim 0.9, Mimik 0.8, Badread 0.3.
+Single thread, in Mb per second: ART 11 to 13, Mimik about 3, InSilicoSeq 0.3. On HiFi, CycSim 2.2 to 2.5, Mimik 1.6. On ONT, Mimik 1.8, CycSim 0.9, Badread 0.3. The competitors were measured on the small panels before this round.
 
 ### Every use of HG002
 
-[hg002.tsv](hg002.tsv) lists 14 scorings since the network was built. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
+[hg002.tsv](hg002.tsv) lists @N scorings since the network was built, seven of them the final scores of this round. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
 
 - The first HiSeq score of the network was 6 of 26. Competitors had learned from an older, cleaner set of reads. All tools now share one set.
 - InSilicoSeq once scored 3 of 26 because this benchmark fed it shortened reads. The fair figure is 9.
@@ -266,6 +312,10 @@ Against competitors, in Mb per CPU second on the same panels: ART 11 to 13, Mimi
 - Nanopore error rates were first reported as nearly right by the trainer's own count. After alignment they were 12% too low. That is fixed.
 - The first NovaSeq 6000 training set was mapped with the HiFi settings. Training refused it, so no result was affected. It was rebuilt.
 - Two public runs chosen for NovaSeq X and MiSeq training had fragments of about 100 and 160 bases, so most of their reads end in adapter. They were replaced after the first NovaSeq X score showed 31% adapter reads. That score stays in [lab.tsv](lab.tsv). It also showed that Mimik always wrote TruSeq adapters. It now learns them.
+- The seven-measure score of HAC on HG002 was partly luck. Its single training cell was as error-rich as the HG002 cells. Five cells are better on a held-out cell and score 0 on HG002.
+- I had first given 2,250 wrong bases per Mb for the original NovaSeq 6000 flow cell beside about 3,300 for two others. Counted the same way it is about 2,500.
+- Two Revio runs from Baylor still held a 16-base sample barcode at both ends of every read. The first several-run models learned it. It was found before HG002 was scored, the barcodes were cut and those models trained again.
+- The step 4 table for NovaSeq 6000 first showed the one-run model. It now shows the final one.
 - Archive labels are unreliable. Several runs listed as NextSeq 2000 or NovaSeq X have read names of a NovaSeq 6000. Instruments here were checked by read name.
 
 ## The model, chosen 25 December 2026

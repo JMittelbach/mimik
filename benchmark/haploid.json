@@ -49,9 +49,7 @@
     },
     "miseq": {
       "reference": "ecoli",
-      "train": [
-        "DRR398230"
-      ],
+      "train": [],
       "test": [
         "DRR171213",
         "SRR30616035"
