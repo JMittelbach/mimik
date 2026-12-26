@@ -93,16 +93,18 @@ Million bases per second on the human genome, compressed output, laptop with fou
 
 Real reads of HG003 from two regions of 5 Mb each, far from all training windows, were split into two halves of 15x. Simulated reads of the same depth came from a genome with the known variants of HG003. All sets were mapped and called alike with bcftools and Clair3. Both seeds and both halves are shown. Confident sequence is 9.6 Mb, so these are small numbers: 1.0 per Mb is about ten calls.
 
-| NovaSeq 6000 | Real | Mimik, before | Mimik, now | ART |
+| NovaSeq 6000 | Real | Mimik, before | Mimik, final | ART |
 |---|---:|---:|---:|---:|
-| bcftools, missed SNVs % | 3.9 / 4.0 | 2.9 / 3.0 | 3.0 / 3.0 | 2.5 / 2.4 |
-| bcftools, missed indels % | 8.5 / 8.6 | 5.3 / 4.9 | 4.8 / 4.8 | 5.0 / 5.2 |
-| bcftools, false SNVs per Mb | 12.7 / 13.3 | 3.6 / 3.0 | 3.1 / 3.4 | 1.8 / 3.2 |
-| bcftools, false indels per Mb | 8.3 / 7.6 | 3.3 / 3.4 | 3.6 / 2.7 | 3.2 / 3.5 |
-| Clair3, missed SNVs % | 2.6 / 2.6 | 1.7 / 1.8 | 2.0 / 2.0 | 1.8 / 1.7 |
-| Clair3, missed indels % | 6.3 / 5.6 | 4.9 / 4.2 | 4.8 / 4.0 | 4.8 / 4.9 |
-| Clair3, false SNVs per Mb | 19.9 / 19.4 | 6.6 / 5.8 | 8.1 / 9.1 | 12.7 / 14.0 |
-| Clair3, false indels per Mb | 9.4 / 7.7 | 6.9 / 5.9 | 5.8 / 4.9 | 6.0 / 5.3 |
+| bcftools, missed SNVs % | 3.9 / 4.0 | 2.9 / 3.0 | 2.9 / 2.8 | 2.4 / 2.6 |
+| bcftools, missed indels % | 8.5 / 8.6 | 5.3 / 4.9 | 5.0 / 4.2 | 5.4 / 5.3 |
+| bcftools, false SNVs per Mb | 12.7 / 13.3 | 3.6 / 3.0 | 2.3 / 3.1 | 3.2 / 2.2 |
+| bcftools, false indels per Mb | 8.3 / 7.6 | 3.3 / 3.4 | 3.7 / 2.6 | 3.2 / 3.3 |
+| Clair3, missed SNVs % | 2.6 / 2.6 | 1.7 / 1.8 | 1.8 / 1.8 | 1.7 / 1.7 |
+| Clair3, missed indels % | 6.3 / 5.6 | 4.9 / 4.2 | 5.0 / 3.3 | 5.0 / 5.2 |
+| Clair3, false SNVs per Mb | 19.9 / 19.4 | 6.6 / 5.8 | 10.7 / 10.8 | 14.4 / 17.4 |
+| Clair3, false indels per Mb | 9.4 / 7.7 | 6.9 / 5.9 | 7.5 / 5.7 | 5.4 / 5.7 |
+
+*Final* is the model trained on four flow cells, with ART retrained on the same reads.
 
 | Sequel II HiFi, 20 kb | Real | Mimik, before | Mimik, now | CycSim |
 |---|---:|---:|---:|---:|
@@ -118,7 +120,7 @@ Real reads of HG003 from two regions of 5 Mb each, far from all training windows
 - **HiFi:** missed variants now agree with real reads for both callers. CycSim misses five times too many SNVs with bcftools and gives Clair3 200 times too many false ones.
 - **HiFi false indels** are too many. The model copies its training runs, which insert 1,785 to 2,281 bases per Mb. HG003 was sequenced months earlier, with about half as many insertions and twice as many deletions. This is a difference between real runs.
 - **HiFi false SNVs** from Clair3 are four times too many. They are single confident wrong bases, see step 5.
-- **NovaSeq:** Mimik and ART are both easier than real reads, and neither is clearly better. Most false SNVs of real reads are not sequencing errors: 76 to 87% are seen on both strands, in about half of all reads and at high quality. They look like real differences missing from the truth, or reads of similar sequence elsewhere. No error model should imitate them. Of calls seen on one strand only, Clair3 makes about 5 per Mb with real reads, 3 with Mimik and 6 to 7 with ART.
+- **NovaSeq:** Mimik and ART are both easier than real reads, and neither is clearly better. Most false SNVs of real reads are not sequencing errors: 76 to 87% are seen on both strands, in about half of all reads and at high quality. They look like real differences missing from the truth, or reads of similar sequence elsewhere. No error model should imitate them. Of calls seen on one strand only, Clair3 makes about 5 per Mb with real reads, 3 with Mimik and 6 to 7 with ART. This split was counted with the one-run models.
 - **Not simulated:** where the two mates of a NovaSeq pair overlap, real ones share about 60 confident wrong bases per Mb. These are errors of the molecule. Mimik draws the errors of each mate on its own.
 
 ### Step 5: realism
@@ -167,7 +169,22 @@ All five runs are human, PCR-free, 2 x 150 or 151, with original qualities (2, 1
 - **Masks.** HG008 has no known variants, so places were masked where at least a fifth of the reads on each strand disagree with the reference. On HG006 and HG007 this gives the same error rates as the known variants (3,355 against 3,350 and 3,262 against 3,258 per Mb).
 - **Same flow cell.** HG002 and HG004 of this platform were sequenced on HV3C3DSXX, the cell of the original training data. Their scores are therefore no test of a new run.
 - **Rejected.** SEQC2 sets on a NovaSeq (early quality codes no present machine writes), and all sets with recalibrated qualities (1000 Genomes, the New York BAM of HG008, for which the original FASTQ files were used).
+- **Final scores**, each once. HG002: Mimik is closest on 22 of 26 measures, ART on 6, the same as before this round. There is one real run, so *within* cannot be counted. HG004, not used for training: 23 against 5. *E. coli* runs of other labs: 19 of 26 within real variation against 12 for ART, before 20 of 25 against 15. All ART figures come from ART retrained on the four runs. InSilicoSeq cannot learn these qualities.
 - **Next steps for the model**, not done here: errors that both mates share where they overlap, stronger clustering of errors, and uneven coverage.
+
+**ONT R10.4.1 HAC: five flow cells are better**
+
+All eight flow cells used for SUP also have public HAC reads, all from basecaller `dna_r10.4.1_e8.2_400bps_hac@v5.0.0`, checked in the read groups. The one-cell set is PAW87816 (HG005), as before. The other set takes a fifth each from PAW87816, PAY87794 and PAY87954 (HG003), and PAY77227 and PBA16846 (HG006). PAY12990 (HG007) serves validation only. All were sequenced by Oxford Nanopore, so other laboratories are not covered.
+
+| Seed | One cell | Five cells |
+|---|---:|---:|
+| Classifier, window of 200 steps | 0.658, 0.676, 0.652 | **0.629, 0.626, 0.598** |
+| Classifier, whole read | 0.892, 0.895, 0.871 | **0.866, 0.870, 0.814** |
+| Measures within real variation, of 25 | 19, 19, 19 | 20, 19, 21 |
+
+- **Result.** Five cells win with every seed, by 0.044 on windows where the seeds of one arm differ by at most 0.031. The two groups do not overlap. Real reads of the five training cells against the held-out cell score 0.520 and 0.558, so clear differences remain.
+- **What changed.** Quality calibration moves into the real range (0.24 to 0.40 against 0.52 to 0.59) and qualities are twice as close (0.48 against 0.96 Phred). Substitutions, insertions, deletions and long reads all come closer.
+- **Still outside.** Depth is too even, errors depend on neighbouring bases slightly differently, and a few reads do not map while all real ones do.
 
 ## Results, 25 December 2026
 
