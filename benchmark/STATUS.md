@@ -330,6 +330,24 @@ The machine lost power after 30 of the first 76 sets. The tools were rebuilt, an
 
 Rule, written before any result. At most four ideas are tried, on ONT SUP first. Each one is trained on the first half of the reads of an unseen flow cell (PAW88001, PAY12990, PBA20413) and judged on the second half, so differences between flow cells play no part. Screening uses PAY12990 alone. An idea that lowers the whole-read classifier by more than 0.03, which is what retraining alone can do, goes on to all three cells with two seeds for writing. It is adopted if the mean over the cells falls by more than 0.03 for whole reads, does not rise for windows, writing slows by less than 10%, and a final model trained as before does not lose more than one measure on the held-out panel. Otherwise nothing changes.
 
+**Result: two ideas nearly pass, none is adopted.** Means of two writing seeds. 0.5 means that written reads cannot be told from real ones.
+
+| Idea | Whole reads: PAW88001 | PAY12990 | PBA20413 | Mean | Windows, mean |
+|---|---:|---:|---:|---:|---:|
+| As released | 0.887 | 0.863 | 0.841 | 0.8636 | 0.661 |
+| Quality levels every 150 bases instead of 500 | | 0.838 | | | |
+| Each quality sees the last two instead of one | | 0.871 | | | |
+| Dip clock: how long the quality has been low or high | 0.891 | 0.818 | 0.854 | 0.8543 | 0.656 |
+| Quality levels copied from the course of a real read, every 150 bases | 0.885 | 0.817 | 0.799 | **0.8337** | 0.649 |
+| Clock and real courses together | 0.892 | 0.805 | 0.806 | 0.8340 | **0.646** |
+
+- **What gave reads away** at the start: neighbouring windows were too alike in quality, slow drift over thousands of bases was too weak, and dips in quality had the wrong lengths.
+- **Real courses** are better by 0.0299 and the rule asked for more than 0.03. They are not worse on any cell and remove the likeness of neighbouring windows. This is the best candidate for later. `research/paths.patch` holds it. It would need models that keep their own stretch length, so that released ones go on as before.
+- **The clock** looked good on the screening cell (0.045 better) and failed on the other two. One cell is not enough to judge an idea.
+- **Limits.** Every variant was trained once per cell, and retraining alone can move a result by about 0.03. So a gain of this size is not proven either way. The combination was no idea of its own and was judged by the same rule.
+- **Still visible:** qualities in long homopolymers are too high relative to the rest, on all three cells.
+- An earlier reading of single features named qualities stuck at the maximum as a giveaway. That came from the way ties were ranked and was wrong.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
@@ -445,6 +463,7 @@ Measured on the same laptop, old and new build in turns. Medians of three to six
 - **Depth on fragmented references.** Contigs too short for a read counted for depth but gave no reads, so depth fell short. Short contigs and contigs with gaps also got less than their share. Both now follow one rule, in a test with gaps, short contigs and two haplotypes. On references with gaps, a seed therefore gives other Illumina reads than before. Without gaps the reads are the same.
 - **Pipeline.** Finished reads are written while others are made. Blocks are small in small jobs. Their size depends on the job and not on the number of threads, as the compressed files would differ otherwise. Smaller blocks than now were not faster for long reads, because reads are written side by side in groups of 16.
 - **More memory does not help.** Room for 16 MB or for 1 GB of finished reads took the same time within the noise. So Mimik keeps 64 MB at most, and `--memory` only sets a limit.
+- **Training memory.** HiSeq training now peaks at 0.76 GiB instead of 1.05, with the same model. The learning data is released before the comparison step.
 - **Not done.** The number of reads that training learns from does not shrink with `--memory`. Training stops with a message instead, as a smaller sample would give another model.
 
 ### Every use of HG002
