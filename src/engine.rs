@@ -4,8 +4,9 @@ use crate::fasta::Contig;
 use crate::rng::Rng;
 use crate::Result;
 use flate2::{write::GzEncoder, Compression};
-use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 pub type Out = Box<dyn Write>;
 /// Compressed records per output file with their totals.
@@ -129,28 +130,87 @@ pub fn compress(text: Vec<u8>) -> Vec<u8> {
     z.finish().unwrap()
 }
 
-/// Runs independently seeded blocks in parallel and writes them in order.
-pub fn run(blocks: u64, seed: u64, out: &mut [Out], mut progress: impl FnMut(f64),
-           work: impl Fn(u64, &mut Rng) -> Block + Sync) -> Result<Totals> {
-    let batch = rayon::current_num_threads() as u64 * 4;
-    let mut totals = Totals::default();
-    let mut at = 0;
-    while at < blocks {
-        let end = (at + batch).min(blocks);
-        // Finished blocks wait only for their own batch, which bounds memory.
-        let done: Vec<_> = (at..end).into_par_iter().map(|b| work(b, &mut Rng::new(seed, b))).collect();
-        for r in done {
-            let (text, t) = r?;
-            totals.add(&t);
-            for (o, x) in out.iter_mut().zip(&text) {
-                o.write_all(x)?;
-            }
-        }
-        at = end;
-        progress(at as f64 / blocks as f64);
-    }
-    Ok(totals)
+/// Finished blocks that wait for an earlier one.
+struct Queue {
+    done: BTreeMap<u64, Block>,
+    /// Their size, the next block to start and the next to write.
+    held: usize,
+    next: u64,
+    written: u64,
+    stop: bool,
 }
+
+struct Line { queue: Mutex<Queue>, changed: Condvar }
+
+impl Line {
+    fn lock(&self) -> MutexGuard<'_, Queue> { self.queue.lock().unwrap_or_else(|e| e.into_inner()) }
+}
+
+/// Ends the other workers when one leaves early.
+struct Leave<'a>(&'a Line);
+impl Drop for Leave<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() { self.0.lock().stop = true }
+        self.0.changed.notify_all();
+    }
+}
+
+/// Makes blocks in parallel while the calling thread writes them in order. Nobody waits for a whole round to end. No block
+/// starts while `room` bytes wait for a slow one, except the one that everybody waits for.
+pub fn run(blocks: u64, room: usize, out: &mut [Out], mut progress: impl FnMut(f64), work: impl Fn(u64) -> Block + Sync) -> Result<Totals> {
+    let threads = rayon::current_num_threads();
+    let line = Line { queue: Mutex::new(Queue { done: BTreeMap::new(), held: 0, next: 0, written: 0, stop: false }), changed: Condvar::new() };
+    let worker = || {
+        let _leave = Leave(&line);
+        loop {
+            let mut q = line.lock();
+            while !q.stop && q.next < blocks && q.next > q.written && q.held >= room { q = line.changed.wait(q).unwrap_or_else(|e| e.into_inner()) }
+            if q.stop || q.next >= blocks { return }
+            let b = q.next;
+            q.next += 1;
+            drop(q);
+            let made = work(b);
+            let mut q = line.lock();
+            q.held += size(&made);
+            q.done.insert(b, made);
+            if b == q.written { line.changed.notify_all() }
+        }
+    };
+    // Threads of their own, as a caller that is itself a worker of the pool would wait for its own place in it.
+    std::thread::scope(|s| {
+        for _ in 0..threads.min(blocks as usize) { s.spawn(&worker); }
+        let mut write = || {
+            let mut totals = Totals::default();
+            for b in 0..blocks {
+                let mut q = line.lock();
+                let made = loop {
+                    if let Some(x) = q.done.remove(&b) { break x }
+                    if q.stop { return Ok(totals) } // a worker panicked, which the scope passes on
+                    q = line.changed.wait(q).unwrap_or_else(|e| e.into_inner());
+                };
+                drop(q);
+                let n = size(&made);
+                let (text, t) = made?;
+                totals.add(&t);
+                for (o, x) in out.iter_mut().zip(&text) { o.write_all(x)? }
+                drop(text);
+                let mut q = line.lock();
+                q.held -= n;
+                q.written = b + 1;
+                line.changed.notify_all();
+                drop(q);
+                progress((b + 1) as f64 / blocks as f64);
+            }
+            Ok(totals)
+        };
+        let end = write();
+        line.lock().stop = true;
+        line.changed.notify_all();
+        end
+    })
+}
+
+fn size(b: &Block) -> usize { b.as_ref().map_or(0, |x| x.0.iter().map(Vec::len).sum()) }
 
 #[cfg(test)]
 mod tests {
@@ -164,6 +224,49 @@ mod tests {
         let contig = Contig::new("x".into(), seq);
         for _ in 0..3 { assert!((50_000..=50_002).contains(&start(&contig, 8, &mut rng, |_| 0.0).unwrap())) }
         assert_eq!(start(&contig, 11, &mut rng, |_| 1.0), None);
+    }
+
+    /// Collects what is written.
+    #[derive(Clone, Default)]
+    struct Shared(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl Write for Shared {
+        fn write(&mut self, x: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(x); Ok(x.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn blocks_are_written_in_order_whoever_ends_first() {
+        for (threads, room) in [(1, 0), (3, 0), (8, 20), (8, 1 << 20)] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let (file, mut seen) = (Shared::default(), Vec::new());
+            let made = std::sync::atomic::AtomicU64::new(0);
+            let totals = pool.install(|| run(100, room, &mut [Box::new(file.clone()) as Out], |f| seen.push(f), |b| {
+                // Early blocks take longest.
+                std::thread::sleep(std::time::Duration::from_micros(if b % 7 == 0 { 3000 } else { 10 }));
+                made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok((vec![format!("{b} ").into_bytes()], Totals { reads: b, ..Default::default() }))
+            })).unwrap();
+            let want: String = (0..100).map(|b| format!("{b} ")).collect();
+            assert_eq!((String::from_utf8(file.0.lock().unwrap().clone()).unwrap(), totals.reads, made.into_inner()), (want, 4950, 100));
+            assert!(seen.len() == 100 && seen[99] == 1.0 && seen.windows(2).all(|x| x[0] < x[1]));
+        }
+    }
+
+    #[test]
+    fn a_failure_ends_all_workers() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> { Err(std::io::Error::other("full")) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let good = |b: u64| -> Block { Ok((vec![vec![b as u8; 10]], Totals::default())) };
+        for room in [0, 1 << 20] {
+            let sink = || [Box::new(std::io::sink()) as Out];
+            assert_eq!(run(1 << 40, room, &mut [Box::new(Full) as Out], |_| {}, good).err().unwrap().to_string(), "full");
+            assert_eq!(run(1 << 40, room, &mut sink(), |_| {}, |b| if b == 50 { Err("no place".into()) } else { good(b) }).err().unwrap().to_string(), "no place");
+            let panicked = std::panic::catch_unwind(|| run(1 << 40, room, &mut sink(), |_| {}, |b| if b == 50 { panic!("bug") } else { good(b) }).is_ok());
+            assert!(panicked.is_err());
+        }
     }
 
     #[test]

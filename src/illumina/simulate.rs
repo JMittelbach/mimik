@@ -75,6 +75,8 @@ pub struct Job<'a> {
     pub coverage: f64,
     pub length: usize,
     pub seed: u64,
+    /// Bytes of finished reads that may wait to be written.
+    pub room: usize,
 }
 
 /// Genomic bases that a mate of `length` cycles shows on average. A shorter fragment leaves cycles to the adapter.
@@ -92,9 +94,12 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     let m = job.model;
     let tables = Tables::new(m);
     let total = pairs(job.genome.size, job.coverage, yields(&m.insert, job.length));
-    engine::run(total.div_ceil(BLOCK), job.seed, out, progress, |b, _| {
-        let first = b * BLOCK;
-        block(job, &tables, first, BLOCK.min(total - first))
+    // Small jobs need small blocks, or threads run out of work before the end. The size must not depend on the number of
+    // threads, as the compressed files would.
+    let size = (total / 256).clamp(BLOCK / 16, BLOCK);
+    engine::run(total.div_ceil(size), job.room, out, progress, |b| {
+        let first = b * size;
+        block(job, &tables, first, size.min(total - first))
     })
 }
 

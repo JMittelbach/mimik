@@ -237,11 +237,12 @@ fn run(cli: Cli) -> Result<()> {
                     shown = Instant::now();
                 }
             };
+            let room = 64 << 20;
             let totals: Totals = match &profile {
                 Profile::Illumina(model) => {
-                    illumina::simulate::run(&illumina::simulate::Job { model, genome, coverage, length, seed }, &mut out, progress)?
+                    illumina::simulate::run(&illumina::simulate::Job { model, genome, coverage, length, seed, room }, &mut out, progress)?
                 }
-                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, genome, coverage, seed }, &mut out, progress)?,
+                Profile::Pacbio(model) | Profile::Nanopore(model) => long::run(&long::Job { model, genome, coverage, seed, room }, &mut out, progress)?,
             };
             for o in &mut out {
                 o.flush()?;

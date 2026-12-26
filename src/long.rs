@@ -690,6 +690,8 @@ pub struct Job<'a> {
     pub genome: &'a Genome<'a>,
     pub coverage: f64,
     pub seed: u64,
+    /// Bytes of finished reads that may wait to be written.
+    pub room: usize,
 }
 
 struct Tables {
@@ -734,10 +736,28 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
         sum += n as u64;
         plan.push((place as u32, n as u32));
     }
-    engine::run(plan.len().div_ceil(BLOCK) as u64, job.seed, out, progress, |b, _| {
-        let first = b as usize * BLOCK;
-        block(m, &t, places, first, &plan[first..(first + BLOCK).min(plan.len())], job.seed)
+    let ends = blocks(plan.iter().map(|x| x.1), sum);
+    engine::run(ends.len() as u64, job.room, out, progress, |b| {
+        let first = if b == 0 { 0 } else { ends[b as usize - 1] };
+        block(m, &t, places, first, &plan[first..ends[b as usize]], job.seed)
     })
+}
+
+/// Where blocks of reads end. Small jobs get small blocks, or threads run out of work before the end. A block has some reads
+/// at least, as they are written side by side. The sizes must not depend on the number of threads, as the compressed file would.
+fn blocks(reads: impl Iterator<Item = u32>, bases: u64) -> Vec<usize> {
+    let (mut ends, mut n, mut sum) = (Vec::new(), 0, 0);
+    let mut last = 0;
+    for x in reads {
+        n += 1;
+        sum += x as u64;
+        if n - last == BLOCK || n - last >= BLOCK / 2 && sum >= bases / 256 {
+            ends.push(n);
+            (last, sum) = (n, 0);
+        }
+    }
+    if last < n { ends.push(n) }
+    ends
 }
 
 fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)], seed: u64) -> Block {
@@ -1086,6 +1106,17 @@ mod tests {
         };
         assert!(role(b"CGGAATC") == Role::Slip && role(b"CGAATTC") == Role::Slip);
         assert!(role(b"CGAGATC") == Role::Sub && role(b"CGTAATC") == Role::Sub && role(b"CGAACTC") == Role::Sub);
+    }
+
+    #[test]
+    fn small_jobs_get_small_blocks() {
+        let ends = |n: usize, size: u32| blocks(std::iter::repeat_n(size, n), n as u64 * size as u64);
+        assert_eq!(ends(1, 100), [1]);
+        assert_eq!(ends(200, 100), [64, 128, 192, 200]);
+        assert_eq!(ends(128 * 300, 100)[..2], [128, 256]); // more would only fill memory
+        // One very long read ends its block as soon as there are enough others.
+        let mixed: Vec<u32> = (0..300).map(|i| if i == 3 { 1_000_000 } else { 10 }).collect();
+        assert_eq!(blocks(mixed.iter().copied(), mixed.iter().map(|&x| x as u64).sum()), [64, 192, 300]);
     }
 
     #[test]
