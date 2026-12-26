@@ -17,3 +17,7 @@ Build the tool with `pixi run --locked -e build build`. Then train on a BAM and 
 target/release/mimik train --reference ref.fa --bam reads.bam --output my.mimik
 target/release/mimik dna --reference genome.fa --model my.mimik --coverage 30x --output sample
 ```
+
+## Licence
+
+The code is under the [MIT licence](LICENSE). Sequencing data and models trained on them keep the terms of the data. The Oxford Nanopore benchmark reads are CC BY-NC 4.0: credit them and do not use them commercially.
