@@ -275,6 +275,17 @@ All five runs are *E. coli* K-12 strains, 2 x 301, untrimmed, with original qual
 - **Final score** on the runs from other labs, once: 24 of 26 within real variation, before 21, and closest on 22, before 12. ART and InSilicoSeq, retrained on the four runs, have 19 each.
 - **Rejected** for fragments mostly shorter than the reads: SRR28783769 (68%), DRR075949 (55%).
 
+### Average of all flow cells, or one flow cell per simulation?
+
+Rules, fixed before the first result:
+
+- **Question.** A model writes the average of its flow cells. Does it match an unseen flow cell better when only its small tables (quality levels, error and quality factors, lengths, clips, folds) are set to one flow cell, while the network stays shared?
+- **Data.** ONT SUP and HAC reads of the same eight flow cells of HG003, HG005, HG006 and HG007, on the ten training windows. The network saw five of them. PAW88001, PAY12990 and PBA20413 are unseen. The reads of each cell are split at random into a half to fit and a half to compare. HG002 and HG004 are not used.
+- **Arms**, each compared with the second half of an unseen cell: *average*, today's model. *Random*, each of the five training cells. *Closest*, the training cell nearest to the first half. *Fitted*, tables set to the first half. *Fitted, 300 reads*. *Real*, the first half itself, which shows the best possible result.
+- **Measures.** First the classifier on short windows, then the mean gap over all scorecard measures, each divided by the median gap between two real training cells and capped at 3. Two simulation seeds per arm.
+- **Variety.** The spread of five simulations of the average model and of the five single cells, against the spread of the eight real cells.
+- **Decision.** An arm is better only if it wins on both measures, on SUP and on HAC, by more than the difference between seeds. *Fitted* decides whether users should be able to fit a model to their own reads. *Closest* and the variety decide whether a model should hold several cells. If neither wins, the design stays as it is.
+
 ## Results, 26 December 2026
 
 Every simulator learned from the same reads and ran with seeds 11 and 23. Each panel has 25 or 26 measures. *Within* counts measures whose gap to real reads is no larger than the largest gap between two real runs. *Closest* counts measures on which a tool is nearest to the real reads, ties included. *Before* is the state at the start of this round. Each panel was scored once with the final model.
