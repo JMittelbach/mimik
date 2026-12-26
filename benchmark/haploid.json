@@ -28,9 +28,7 @@
   "profiles": {
     "novaseq-x": {
       "reference": "ecoli",
-      "train": [
-        "SRR33540975"
-      ],
+      "train": [],
       "test": [
         "SRR32314267",
         "SRR33285751"

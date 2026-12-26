@@ -71,6 +71,8 @@ def molecules(path, item, profile):
 
 def build(profile, limit=6000):
     """At most `limit` pairs per run and window for Illumina. Long reads are all kept."""
+    if profile in json.loads(Path(__file__).with_name("pools.json").read_text()):
+        raise SystemExit(f"{profile} learns from several runs. Use pools.py {profile}, then pools.py {profile} keep")
     items = [i for i in json.loads(REGISTRY.read_text())["training"] if i.get("profile") == profile]
     windows = [dict(i, dna=json.loads((DATA / i["file"]).read_text())["dna"])
                for i in json.loads(REGISTRY.read_text())["training"] if i["file"].startswith("window-")]

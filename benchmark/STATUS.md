@@ -2,9 +2,16 @@
 
 Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
 
-## Second round, 25 December 2026
+## Second round, 25 and 26 December 2026
 
-This round worked on ONT accuracy, speed, variant calling and realism. Development used HG003, HG005, HG006 and HG007.
+In short:
+
+- **Better:** speed (2.0 to 2.3 times), variants missed with HiFi reads (now as with real ones), MiSeq, NovaSeq X, NextSeq 2000, Sequel II 11 kb, and ONT on held-out flow cells and on HG004.
+- **Not better:** ONT on HG002, HiSeq 2500 on HG002, Sequel II 15 to 20 kb on HG002, false indel calls with HiFi reads (now twice too many), and variant calling with NovaSeq reads, where Mimik and ART are both easier than real reads.
+- **More runs** helped clearly on three of five platforms and never hurt on a held-out run. They cost nothing in training time. More reads of the same run and a larger network help little.
+- **Weakest point now:** a model writes the average of its runs. A flow cell that is better or worse than average is not matched.
+
+This round worked on ONT accuracy, speed, variant calling and realism. Development used HG003, HG005, HG006, HG007 and the normal tissue of HG008, and bacteria and yeasts for NovaSeq X, NextSeq 2000 and MiSeq.
 
 ### Step 1: would more data or a larger network help?
 
@@ -146,6 +153,16 @@ These rules were written down before any result. One model learns from one run, 
 
 NovaSeq X and MiSeq were added to the test under the same rules, also before any result. The noise is the spread between the three seeds of one arm. Where the several-run model is kept, the released one is the training with the default seed, not the best of three.
 
+| Platform | Classifier, one run | Several runs | Real against real | Decision |
+|---|---:|---:|---:|---|
+| NovaSeq 6000 | 0.712 | 0.696 | 0.626 | tie, several kept |
+| ONT HAC, windows | 0.662 | 0.618 | 0.520 | several better |
+| Revio, windows | 0.615 | 0.588 | 0.554 | tie, scorecard better, several kept |
+| MiSeq | 0.999 | 0.949 | 0.889 | several better |
+| NovaSeq X | 0.846 | 0.749 | 0.677 | several better, species differ too |
+
+Means of three seeds on a held-out run, 0.5 is best. Step 1 had found no gain from five ONT SUP cells in the *likelihood* of held-out reads. The classifier was not asked there, so the two findings do not contradict each other, but they show that the likelihood alone can miss such a gain.
+
 **NovaSeq 6000: a tie, the several-run model is kept**
 
 All five runs are human, PCR-free, 2 x 150 or 151, with original qualities (2, 11, 25, 37). Machine and flow cell come from the read names.
@@ -211,6 +228,30 @@ All cells have the same chemistry (binding 102-739-100, sequencing 102-118-800) 
 - **Fault found on the way.** Every read of the Baylor cells still held the 16-base sample barcode TGCGACGTGCGAGTAT at both ends. The first four-cell models copied it and clipped 79% of reads. The barcodes are now cut before training. The numbers above are from the repeated trainings.
 - **Still outside.** Depth is too even, and GC affects it slightly differently.
 
+**NovaSeq X: four runs are better, but they are also four species**
+
+The machine was checked in the read names (LH…). Only runs with the same quality codes as the present one (2, 12, 24, 40) were used, as the newer software writes others. No further *E. coli* K-12 run fitted: they had other codes, were trimmed, or came from a flow cell of the test panel. The runs therefore differ in species too, and **the effects of runs and species cannot be separated**.
+
+| Run | Species | Machine and flow cell | Role |
+|---|---|---|---|
+| SRR33540975 | *E. coli* K-12 | LH00269, 22C3JNLT4 | one-run set, and a quarter of the other |
+| SRR41893973 | *P. aeruginosa* PAO1 | LH00305, 2252MCLT1 | a quarter |
+| SRR31892396 | *M. tuberculosis* H37Rv | LH00190, 22FKJMLT4 | a quarter |
+| SRR35259559 | *S. pombe* 972h- | LH00600, 22HN5KLT4 | a quarter |
+| SRR39853573 | *E. coli* Nissle 1917 | LH00169, 22FKJJLT4 | validation only |
+| SRR39858473 | *E. coli* Nissle 1917 | LH00169, 22LFGNLT4 | real against real only |
+
+| Seed | One run | Four runs |
+|---|---:|---:|
+| Classifier on the held-out run | 0.847, 0.847, 0.843 | **0.752, 0.747, 0.747** |
+| Measures within real variation, of 26 | 1, 1, 1 | 3, 3, 3 |
+
+- **Result.** Four runs win with every seed, by far more than the noise. The validation run is *E. coli*, as is the one-run set, so species should rather have helped the one-run model. The two Nissle runs, from one lab, score 0.677 against each other.
+- **Final score** on the *E. coli* runs from other labs, once: 14 of 25 within real variation, before 10, and closest on 19, before 17. ART and InSilicoSeq, retrained on the four runs, have 9 and 8.
+- **Few measures pass on the validation run**, because only two real runs from one lab set narrow limits. Both have very few errors: about 950 substitutions per Mb. The one-run set holds 3,100, the other three runs 5,173, 2,318 and 1,097, so both models write about 3,000.
+- **Equal depth.** The trainer expects one depth over the whole reference. Each genome was cut to 4.4 Mb so that equal numbers of reads give equal depth.
+- **Read length.** Two training runs and the validation run have 150 bases, the others 151. Both models wrote 151, so both lose the two length measures.
+
 **MiSeq: four runs are better**
 
 All five runs are *E. coli* K-12 strains, 2 x 301, untrimmed, with original qualities. Species is the same in both sets, so it plays no part. 2 x 300 exists only as the v3 kit with 600 cycles, but no record states the kit.
@@ -265,11 +306,11 @@ HG004 is the mother of HG002, and its NovaSeq reads share flow cell HV3C3DSXX wi
 | Platform | Trained on | Mimik within / closest | Before | Competitors within / closest |
 |---|---|---:|---:|---|
 | NovaSeq 6000 | human, four runs | **19 / 24** | 20 / 24 | ART 12 / 9, InSilicoSeq failed |
-| NovaSeq X | @X | @XM | 10 / 17 | @XC |
+| NovaSeq X | four species, one run each | **14 / 19** | 10 / 17 | ART 9 / 8, InSilicoSeq 8 / 7 |
 | NextSeq 2000 | yeast, two runs | **16 / 20** | 12 / 15 | ART 11 / 8, InSilicoSeq 10 / 6 |
 | MiSeq 2 x 301 | *E. coli*, four runs | **24 / 22** | 21 / 12 | ART 19 / 9, InSilicoSeq 19 / 8 |
 
-**Held-out runs of the training samples**, which guided the development: HiSeq 19 of 26 (before 15), NovaSeq 6000 9 (10), Sequel II 11 kb 22 of 25 (21) and 20 kb 23 (23), ONT SUP 21 (10). Limits differ between panels, so these numbers cannot be compared across platforms.
+**Held-out runs of the training samples**, which guided the development: HiSeq 19 of 26 (before 15), NovaSeq 6000 9 (10, both with the one-run model), Sequel II 11 kb 22 of 25 (21) and 20 kb 23 (23), ONT SUP 21 (10). Limits differ between panels, so these numbers cannot be compared across platforms.
 
 `pixi run --locked summary` prints these with the error rates. Each panel folder holds all measures in `mimik.md`.
 
@@ -285,7 +326,7 @@ HG004 is the mother of HG002, and its NovaSeq reads share flow cell HV3C3DSXX wi
 
 ### What each model covers
 
-A model imitates the runs it learned from: instrument, chemistry, basecaller, library type and fragment length. HiFi libraries of 11 kb and 20 kb need separate models. Short-fragment Illumina libraries give short-fragment models. NovaSeq 6000 is the only case tested across species, and there it held up.
+A model imitates the runs it learned from: instrument, chemistry, basecaller, library type and fragment length. HiFi libraries of 11 kb and 20 kb need separate models. Short-fragment Illumina libraries give short-fragment models. NovaSeq 6000 learned from human reads and held up on *E. coli*. No other platform was tested that far from its training species.
 
 Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads joining two unrelated molecules. ONT R9 is missing because the public HG005 and HG002 reads used different basecallers.
 
@@ -293,7 +334,7 @@ Not covered: ONT R9, single-end reads, RNA, CLR, circular sequences, and reads j
 
 - The same seed gives identical reads with 1 and 3 threads on all ten platforms, checked again for each model replaced today.
 - Reads that map with confidence lie inside the origin stated in their header. The exceptions are clipped alignments at the right place and perfect copies elsewhere. A read that folds back lists both parts.
-- @TESTS
+- 43 Rust and 45 Python tests pass from a clean clone.
 
 ### Speed and memory
 
@@ -303,7 +344,7 @@ Single thread, in Mb per second: ART 11 to 13, Mimik about 3, InSilicoSeq 0.3. O
 
 ### Every use of HG002
 
-[hg002.tsv](hg002.tsv) lists @N scorings since the network was built, seven of them the final scores of this round. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
+[hg002.tsv](hg002.tsv) lists 21 scorings since the network was built, seven of them the final scores of this round. [lab.tsv](lab.tsv) lists those of HG004 and of runs from other labs. Before that, HiSeq 2500 was scored about five times (12 and 11 of 26), Sequel II twice (21 and 21 of 25). HG002 scores were seen between model versions, so they are not an untouched test. Every change was chosen for a reason found on HG005.
 
 - The first HiSeq score of the network was 6 of 26. Competitors had learned from an older, cleaner set of reads. All tools now share one set.
 - InSilicoSeq once scored 3 of 26 because this benchmark fed it shortened reads. The fair figure is 9.

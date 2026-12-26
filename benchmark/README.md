@@ -6,6 +6,8 @@ The [status and analysis contract](STATUS.md) records the acceptance audit and l
 
 ```bash
 pixi run --locked regions PROFILE              # training and validation runs, HG005 or HG003
+pixi run --locked pools PROFILE                # the same for platforms in pools.json: one run and several, one held out
+pixi run --locked pools PROFILE keep           # makes the several-run set the training set
 pixi run --locked regions panel=PROFILE        # scorecard on those runs, for development
 pixi run --locked windows PROFILE              # HG002 test panel with trained competitors
 pixi run --locked haploid PROFILE              # E. coli or yeast runs from other labs
