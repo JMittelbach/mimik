@@ -207,6 +207,7 @@ All cells have the same chemistry (binding 102-739-100, sequencing 102-118-800) 
 
 - **Result.** On the classifier the arms differ by 0.027 on windows, less than the 0.041 between seeds. That is a tie. The scorecard is better with every seed. Real reads of the four training cells against the held-out cell score 0.554 and 0.525.
 - **What changed.** Substitutions fall from about 240 to 170 per Mb (held-out cell 110), and calibration and qualities come closer.
+- **Final score on HG002**, once: 12 of 25 within real variation, before 11, and closest on 21, as before. CycSim, retrained on the four cells, has 2 and 5. Substitutions are now right (176 for 174 per Mb).
 - **Fault found on the way.** Every read of the Baylor cells still held the 16-base sample barcode TGCGACGTGCGAGTAT at both ends. The first four-cell models copied it and clipped 79% of reads. The barcodes are now cut before training. The numbers above are from the repeated trainings.
 - **Still outside.** Depth is too even, and GC affects it slightly differently.
 
@@ -245,7 +246,7 @@ Every simulator learned from the same reads and ran with seeds 11 and 23. Each p
 | NovaSeq 6000 | 1 | – / **22** | – / 22 | ART – / 6, InSilicoSeq failed |
 | Sequel II HiFi, 11 kb | 6 | **21 / 20** | 19 / 19 | CycSim 11 / 8 |
 | Sequel II HiFi, 15 to 20 kb | 6 | **12 / 20** | 16 / 18 | CycSim 11 / 7 |
-| Revio HiFi | 2 | @REVIO | 11 / 21 | @REVIOC |
+| Revio HiFi | 2 | **12 / 21** | 11 / 21 | CycSim 2 / 5 |
 | ONT R10.4.1 HAC | 2 | 0 / **10** | 7 / 15 | CycSim 3 / **10**, **Badread 4** / 5 |
 | ONT R10.4.1 SUP | 2 | 1 / **11** | 0 / 10 | **CycSim 5** / 8, Badread 1 / 7 |
 
