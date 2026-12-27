@@ -4,6 +4,7 @@ python benchmark/portrait.py spread PROFILE [LABEL]    how much runs differ, rea
 python benchmark/portrait.py tails PROFILE [LABEL]     rare and extreme reads, run by run
 python benchmark/portrait.py ties PROFILE [LABEL]      relationships between properties, largest discrepancy first
 python benchmark/portrait.py gaps PROFILE [LABEL]      long insertions and deletions by size
+python benchmark/portrait.py told PROFILE LABEL ...    how well a classifier tells sets from runs that no model saw
 python benchmark/portrait.py plots PROFILE [LABEL]     figures of both, in data/anatomy/PROFILE
 
 Runs are the units everywhere. A discrepancy is given in units of the usual distance between two real runs: 1 means that
@@ -13,6 +14,7 @@ simulated reads differ from a real run as much as another real run does.
 import json
 import sys
 import warnings
+from functools import lru_cache
 from itertools import combinations
 
 import numpy as np
@@ -24,14 +26,34 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 BEYOND = (0.01, 0.05, 0.95, 0.99)
 
 
+@lru_cache(maxsize=None)
+def judged(profile):
+    """For every piece of the reference how many bases up to each place can be judged."""
+    _, mask = anatomy.reference(anatomy.Path("data") / anatomy.BASE[profile])
+    return [np.concatenate([[0], np.cumsum(m)]) for m in mask.values()]
+
+
+def inside(profile, contig, start, end):
+    """Whether at least half of the bases under a read can be judged. Pieces of reference are cut with margins where no real read
+    lies and nothing counts. Simulated reads lie there too and would all seem free of errors."""
+    out = np.zeros(len(contig), bool)
+    for c, sums in enumerate(judged(profile)):
+        k = contig == c
+        a, b = start[k].astype(int), end[k].astype(int)
+        out[k] = sums[b] - sums[a] >= 0.5 * (b - a)
+    return out
+
+
 class Set:
     """One run or one simulation, with named columns."""
 
     def __init__(self, profile, name):
         r = anatomy.load(profile, name)
         self.name, self.tables, self.depth = name, {k: r[k] for k in anatomy.TABLES}, r["depth"]
-        for i, f in enumerate(r["fields"]):
-            setattr(self, str(f), r["data"][:, i])
+        fields = [str(f) for f in r["fields"]]
+        data = r["data"][inside(profile, *(r["data"][:, fields.index(f)] for f in ("contig", "start", "end")))]
+        for i, f in enumerate(fields):
+            setattr(self, f, data[:, i])
         self.errors = self.subs + self.ins + self.dels
         enough = self.known >= np.minimum(50, 0.5 * self.length)
         self.rate = np.where(enough, self.errors / np.maximum(1, self.known), np.nan)
@@ -185,6 +207,42 @@ def gaps(profile, label="mimik"):
             events = [e[2] for e in found[n][0][op] if n in ours or next(single)]
             out.setdefault(title, {})[n] = [1e6 * sum(x >= k for x in events) / found[n][1] for k in SIZES]
     return dict(profile=profile, label=label, sizes=SIZES, rows=out)
+
+
+def compared(job):
+    import realism
+    profile, a, b, group = job
+    ref, mask = anatomy.reference(anatomy.Path("data") / anatomy.BASE[profile])
+    sets = [realism.load(HOME / profile / n, ref, mask, paired(profile)) for n in (a, b)]
+    return b, group, realism.tell(*sets, [len(x) for x in ref.values()], group)["auc"]
+
+
+def told(profile, *labels, cores=4):
+    """Area under the curve against every unseen run, for the training runs and for each way to simulate. A training run shows
+    what another real run would get."""
+    from concurrent.futures import ProcessPoolExecutor
+    import realism
+    real, _ = names(profile, labels[0])
+    new = [n for n in real if n.startswith("new-")]
+    sets = {"other real runs": [n for n in real if n not in new], **{x: names(profile, x)[1][:4] for x in labels}}
+    kind = {n: k for k, v in sets.items() for n in v}
+    # Features are measured once, before several comparisons ask for them.
+    with ProcessPoolExecutor(cores) as pool:
+        list(pool.map(ready, [(profile, n) for n in [*new, *kind]]))
+        found = list(pool.map(compared, [(profile, a, b, g) for a in new for b in kind for g in realism.GROUPS]))
+    out = {k: {g: [x for b, h, x in found if kind[b] == k and h == g] for g in realism.GROUPS} for k in sets}
+    return dict(profile=profile, label="-".join(labels), runs=new, rows=out)
+
+
+def paired(profile):
+    from regions import preset_of
+    return preset_of(profile) == "sr"
+
+
+def ready(job):
+    import realism
+    profile, n = job
+    realism.load(HOME / profile / n, *anatomy.reference(anatomy.Path("data") / anatomy.BASE[profile]), paired(profile))
 
 
 def curve(x, y, edges, weight=None, log=False, least=100):
@@ -348,6 +406,9 @@ def show(what, d):
     if what == "ties":
         lines = ["| Relationship | Real against real | Simulated against real | Ratio |", "|---|---:|---:|---:|"]
         return "\n".join([*lines, *(f"| {k} | {f(r['real'])} | {f(r['ours'])} | {f(r['ratio'])} |" for k, r in sorted(d["rows"].items(), key=lambda x: -(x[1]["ratio"] or 0)))])
+    if what == "told":
+        lines = [f"| {d['profile']}, against {', '.join(d['runs'])} | sequence | quality | alignment | all |", "|---|---:|---:|---:|---:|"]
+        return "\n".join([*lines, *(f"| {k} | " + " | ".join(f"{np.mean(v):.3f} ({min(v):.3f} to {max(v):.3f})" for v in x.values()) + " |" for k, x in d["rows"].items())])
     if what == "gaps":
         lines = [f"| Per million bases, of at least | {' | '.join(map(str, d['sizes']))} |", "|---|" + "---:|" * len(d["sizes"])]
         return "\n".join([*lines, *(f"| {title}, {n} | " + " | ".join(f"{x:.2f}" if x < 10 else f"{x:,.0f}" for x in v) + " |" for title, sets in d["rows"].items() for n, v in sets.items())])
@@ -364,6 +425,6 @@ if __name__ == "__main__":
     what, profile, *rest = sys.argv[1:]
     if what == "plots":
         sys.exit(plots(profile, *rest))
-    result = dict(spread=spread, tails=tails, ties=ties, gaps=gaps)[what](profile, *rest)
+    result = dict(spread=spread, tails=tails, ties=ties, gaps=gaps, told=told)[what](profile, *rest)
     (HOME / profile / f"{what}-{result['label']}.json").write_text(json.dumps(result))
     print(show(what, result))

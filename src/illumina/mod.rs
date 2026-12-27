@@ -4,7 +4,8 @@ pub mod train;
 
 use crate::fasta::code;
 use crate::model::{alphabet, chances, drawable};
-use crate::net::{Net, EXTRA, ROWS};
+use crate::net::{draw, Net, EXTRA, ROWS};
+use crate::rng::Rng;
 use crate::site::SPREADS;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,24 @@ pub const LEVELS: usize = 32;
 pub const CLEAN: usize = 10;
 pub fn clean(errors: usize) -> usize {
     if errors < 3 { errors } else { ((errors - 1).ilog2() as usize + 2).min(CLEAN - 1) }
+}
+
+/// Most errors that are told apart in one read.
+pub const MOST: usize = 256;
+
+/// Draws the number of errors of a read of this class. `number` weighs reads by their errors.
+pub fn number(number: &[f32], class: usize, rng: &mut Rng) -> usize {
+    if class < 3 { return class }
+    let low = (1 << (class - 2)) + 1;
+    let part = number.get(low..number.len().min(if class + 1 < CLEAN { 2 * low - 1 } else { usize::MAX })).unwrap_or(&[]);
+    if part.iter().any(|&x| x > 0.0) { low + draw(part, rng) } else { low }
+}
+
+/// Errors still to come at each cycle, with that of the cycle itself. `wrong` lists the cycles with an error.
+pub fn ahead(wrong: &[usize], cycles: usize) -> Vec<usize> {
+    let mut left = vec![0; cycles];
+    for &w in wrong { left[..=w].iter_mut().for_each(|x| *x += 1) }
+    left
 }
 
 /// Fragment length groups of 100 bases. Long fragments sequence worse.
@@ -71,6 +90,10 @@ pub struct Illumina {
     /// models made before 27 December 2026.
     #[serde(default)]
     pub flaws: Vec<f32>,
+    /// Weight of reads by their number of errors. With it a class means the errors still to come at a cycle. Without it, as in
+    /// models made before 27 December 2026, it means those of the whole read, which then often got one more or less.
+    #[serde(default)]
+    pub number: Vec<f32>,
 }
 
 pub fn span(fragment: usize) -> usize {
@@ -158,6 +181,9 @@ impl Illumina {
         if ![&self.no_call, &self.ins, &self.del].iter().all(|t| chances(t)) || self.ins.iter().zip(&self.del).any(|(a, b)| a + b > 1.0) {
             return Err("chances are invalid");
         }
+        if !self.number.is_empty() && (self.number.len() > MOST + 1 || !drawable(&self.number, self.number.len())) {
+            return Err("numbers of errors are invalid");
+        }
         if !flaws::check(&self.flaws) {
             return Err("flaws of molecules are invalid");
         }
@@ -179,6 +205,22 @@ impl Illumina {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_gets_as_many_errors_as_its_class_says() {
+        assert_eq!(ahead(&[1, 3], 5), [2, 2, 1, 1, 0]);
+        assert_eq!(ahead(&[], 3), [0; 3]);
+        let (weights, mut rng) = (vec![1.0; MOST + 1], Rng::new(4, 0));
+        for class in 0..CLEAN {
+            let drawn: Vec<usize> = (0..3000).map(|_| number(&weights, class, &mut rng)).collect();
+            assert!(drawn.iter().all(|&n| clean(n) == class), "{class}");
+            // Every number of the class occurs.
+            let all = (0..=MOST).filter(|&n| clean(n) == class).count();
+            assert_eq!(drawn.iter().collect::<std::collections::HashSet<_>>().len(), all, "{class}");
+        }
+        // A class that no read showed gives its lowest number.
+        assert_eq!([number(&[1.0, 1.0], 4, &mut rng), number(&[0.0; 9], 3, &mut rng)], [5, 3]);
+    }
 
     #[test]
     fn rows_stay_inside_their_tables() {

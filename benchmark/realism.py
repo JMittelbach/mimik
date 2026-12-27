@@ -2,7 +2,9 @@
 
 Every set went through the same mapping. Molecules are described by their sequence, their qualities, their alignment, or all of
 it together. A classifier learns on some stretches of the genome and is judged on others, so it never meets the same molecule,
-nor one that overlaps it. Names, order and file format are never seen. Controls tell what the numbers mean:
+nor one that overlaps it. Only places count where both sets have molecules and most bases can be judged. Otherwise a simulator
+that covers a reference evenly would be found out by where its reads lie: pieces of a genome are cut with margins in which no
+real read lies. Names, order and file format are never seen. Controls tell what the numbers mean:
 
 real/real      two real runs. No simulator can be asked to do better than this
 halves         two random halves of one real run. Must be 0.5, otherwise the test itself is unfair
@@ -129,7 +131,7 @@ def measure(source, ref, mask, paired):
                 ends = min(mate[3], r.reference_start), max(mate[4], r.reference_end)
                 extra = [ends[1] - ends[0]]
             rows.append([np.concatenate([g[k] for g in group] + ([extra] if k == 2 else [])) for k in range(4)])
-            place.append((names.index(r.reference_name), *ends))
+            place.append((names.index(r.reference_name), *ends, int(100 * mask[r.reference_name][ends[0]:ends[1]].mean())))
     return [np.nan_to_num(np.array([x[k] for x in rows], np.float32)) for k in range(4)], np.array(place)
 
 
@@ -161,6 +163,18 @@ def area(score, label, weight=None):
     return float(((below + zero / 2) * one).sum() / max(1e-12, zero.sum() * one.sum()))
 
 
+def alike(a, b, least=50):
+    """Which molecules of two sets lie where both have some and at least half of the bases can be judged."""
+    keep = [np.zeros(len(p), bool) for p in (a, b)]
+    for c in np.intersect1d(a[:, 0], b[:, 0]):
+        middle = [p[:, 1:3].mean(1) for p in (a, b)]
+        ends = [np.quantile(m[p[:, 0] == c], (0.01, 0.99)) for m, p in zip(middle, (a, b))]
+        low, high = max(e[0] for e in ends), min(e[1] for e in ends)
+        for k, m, p in zip(keep, middle, (a, b)):
+            k |= (p[:, 0] == c) & (m >= low) & (m <= high) & (p[:, 3] >= least)
+    return keep
+
+
 def pick(set_, group):
     return np.concatenate(set_, 1) if group == "all" else set_[GROUPS.index(group)]
 
@@ -169,7 +183,7 @@ def tell(a, b, sizes, group="all", seed=1, shuffled=False, repeats=200, judge=No
     """Area under the curve for two sets, the better of two kinds of classifier chosen without looking at the judged part, and
     its 95% interval from drawing whole blocks of the genome again. Every fifth of the genome is judged in turn, or, if `judge`
     marks contigs, only those, and the classifier learns from the others."""
-    (xa, pa), (xb, pb) = a, b
+    (xa, pa), (xb, pb) = [([g[k] for g in x], p[k]) for (x, p), k in zip((a, b), alike(a[1], b[1]))]
     rng = np.random.default_rng(seed)
     n = min(len(pa), len(pb), MOST)
     keep = [np.sort(rng.permutation(len(p))[:n]) for p in (pa, pb)]
