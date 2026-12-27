@@ -205,7 +205,9 @@
     "SRR38946124_1.fastq": "61f432eb71d7616705fc4decaaeed9adc08b2e60bf80ed7494da541dc582e3b6",
     "SRR38946124_2.fastq": "43e8aac13259a6cfbba44f7b96f3afacecf0d7b17ce15cf24078477cd7b0e06a",
     "SRR5280227_1.fastq": "647cc84687b88c3388e2bc7c6c9037a5e0fbaaffe4601ac1b3cbe3e7aed9b548",
-    "SRR5280227_2.fastq": "24d6a73ea5da31cf1c932f9446309d524f58e6978a4c901e6b3aa92be2f15861"
+    "SRR5280227_2.fastq": "24d6a73ea5da31cf1c932f9446309d524f58e6978a4c901e6b3aa92be2f15861",
+    "SRR5713464_1.fastq": "d1c658ed3670312a880ebf14466d57d41474be19e00452b4ba851e61940f24a3",
+    "SRR5713464_2.fastq": "d7c150835d4d1aee6a09587276202971aa189a94a24e49392a114b1acb93b0c1"
   },
   "unsuitable": {
     "SRR39865434": "Fragments of about 98 bases, 73% of reads contain adapter",

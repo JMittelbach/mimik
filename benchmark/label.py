@@ -15,8 +15,20 @@ HERE = Path(__file__).resolve().parent
 
 def label(text, about):
     """Put the description before the tables and replace an older one. What training recorded about itself stays."""
-    head, tables = re.match(r'(\{"format":\d+,"mimik":"[^"]*",)(?:"about":\{[^{}]*\},)?((?:"made":\{[^{}]*\},)?"profile":\{.*)', text, re.S).groups()
+    head, tables = re.match(r'(\{"format":\d+,"mimik":"[^"]*",)(?:"about":\{[^{}]*\},)?((?:"made":\{[^{}]*\},)?(?:"runs":\[[^"]*\],)?"profile":\{.*)', text, re.S).groups()
     return head + '"about":' + json.dumps(about, ensure_ascii=False) + "," + tables
+
+
+def know(text, runs):
+    """Put the characters of the training runs (character.py) before the tables, for --vary-run. Empty takes them away."""
+    head, tables = re.match(r'(\{"format":.*?)(?:"runs":\[[^"]*\],)?("profile":\{.*)', text, re.S).groups()
+    return head + (f'"runs":{json.dumps(runs, separators=(",", ":"))},' if runs else "") + tables
+
+
+def store(path, new):
+    temp = path.with_suffix(".partial")
+    temp.write_bytes(gzip.compress(new.encode(), 6, mtime=0))
+    os.replace(temp, path)
 
 
 def main():
@@ -29,9 +41,7 @@ def main():
         old = gzip.decompress(path.read_bytes()).decode()
         new = label(old, about)
         assert json.loads(new)["profile"] == json.loads(old)["profile"]
-        temp = path.with_suffix(".partial")
-        temp.write_bytes(gzip.compress(new.encode(), 6, mtime=0))
-        os.replace(temp, path)
+        store(path, new)
         print(f"{name}: labelled")
 
 

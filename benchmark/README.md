@@ -20,7 +20,7 @@ How real single reads are, and how much runs differ, is measured on development 
 python benchmark/anatomy.py real PROFILE                 # all real runs, cut to one amount and mapped alike
 python benchmark/anatomy.py simulate PROFILE LABEL MODEL SEED ...
 python benchmark/portrait.py ties|tails|spread|plots PROFILE LABEL   # relationships, extreme reads, differences between runs, figures
-python benchmark/character.py draw PROFILE MODEL LABEL COUNT         # prototype: every simulation is a run of its own
+python benchmark/character.py draw PROFILE MODEL LABEL COUNT         # every simulation is a run of its own
 python benchmark/character.py loo|judge PROFILE [LABEL ...]          # does it foresee runs left out, and unseen ones?
 python benchmark/stability.py PROFILE                    # what other data, another training seed and another simulation seed change
 python benchmark/stability.py change PROFILE OLD NEW     # was a change more than luck?
@@ -133,7 +133,8 @@ python benchmark/portrait.py ties|spread|tails|gaps|plots PROFILE LABEL
 python benchmark/portrait.py told PROFILE LABEL ...            # classifier against runs that no model saw
 python benchmark/stability.py PROFILE                          # what other data, training seeds and simulation seeds change
 python benchmark/stability.py change PROFILE OLD NEW           # is a change more than luck?
-python benchmark/character.py draw PROFILE MODEL LABEL 8       # prototype: every simulated run gets a character of its own
+python benchmark/character.py draw PROFILE MODEL LABEL 8       # every simulated run gets a character of its own
+python benchmark/character.py store PROFILE MODEL              # write them into a model, for `mimik dna --vary-run`
 python benchmark/character.py judge PROFILE LABEL ...
 ```
 

@@ -30,13 +30,24 @@ Depth and sampling count the same bases: known ones in stretches that hold the s
 
 The same seed gives the same files at any number of threads.
 
+## An average run, or a run of its own
+
+Real sequencing runs differ, and `mimik dna` offers two ways to deal with that:
+
+- **By default every simulation is the average of the runs that the model learned from.** Another seed gives other reads of the same typical run. Use this for a single dataset, for teaching and for comparing tools.
+- **`--vary-run` makes every seed a sequencing run of its own.** Its share of good and poor reads, its errors, its fragments or read lengths and how coverage follows GC are drawn together, so a run of poor quality also has more errors, as in the training runs. Use it when you simulate many datasets and their variation matters, such as when you ask how much a result changes from run to run.
+
+The option is not better at everything. With the default, seeds differed by 3 to 49% of what real runs do on seven platforms (on Sequel II of 11 kb chance alone gives as much as between real runs), with the option by 73 to 145%, and it foresaw each of 53 training and test runs better when that run was left out. But inside a single dataset, relationships such as that between read quality and errors were less realistic on seven of eight platforms. And on runs of flow cells that the model had not seen, one to three for each platform, the average was closer for HiSeq 2500, ONT SUP and Sequel II of 11 kb, the option for MiSeq, Revio and Sequel II of 20 kb, and there was no real difference for NovaSeq 6000 and ONT HAC.
+
+The option needs a model that knows at least four comparable runs. NextSeq 2000 and NovaSeq X have too few, and so has a model that you train on one run. Mimik then stops and says so. `mimik models --info` tells which models can do it.
+
 Models trained from 27 December 2026 on also write what happens rarely, as often as the training reads showed it: errors of the molecule that both Illumina mates share, reads of two molecules joined by accident, adapters left at the ends of long reads, long insertions of short repeats and long deletions. Long reads cover regions of high GC less often, as they do in the training reads. None of it comes from the genome, so a variant caller should not report it. A read in two parts, joined or folded back, lists both origins in the order in which they were read: `ref=chr1:101-900,chr7:51-450 strand=+,-`. Variants that all reads of the training sample share are left out.
 
 ## Models
 
 `mimik models` lists the models at hand, and `mimik models --info novaseq-6000` tells where one comes from: instrument, chemistry, basecaller, read lengths, origin and licence of the reads, and known limits. `--info` also takes the path of a `.mimik` file. What nobody recorded is shown as such. Mimik looks into the folders named in `MIMIK_MODELS`, into `models` beside the program and into `data/models` of this project.
 
-`mimik train` fills in what the read groups of the BAM tell. `python benchmark/label.py` adds the entries of `benchmark/models.json` to the models of this project.
+`mimik train` fills in what the read groups of the BAM tell. `python benchmark/label.py` adds the entries of `benchmark/models.json` to the models of this project, and `python benchmark/character.py store PROFILE MODEL` the characteristics of its training runs, which `--vary-run` needs.
 
 ## Memory, messages and exit codes
 

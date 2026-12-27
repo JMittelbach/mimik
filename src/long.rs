@@ -40,7 +40,7 @@ const TRIES: u64 = 20;
 const COURSES: usize = 300;
 /// Stretches fall into levels of mean quality, whole reads into groups, see `split`.
 const LEVELS: usize = 32;
-const READS: usize = 16;
+pub const READS: usize = 16;
 /// Equally large groups of read lengths. Longer HiFi molecules get fewer passes, short nanopore reads are worse.
 const SPANS: usize = 8;
 /// Longest run with a table row of its own.

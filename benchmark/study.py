@@ -143,7 +143,7 @@ def main(old, new, *more):
     short, long = [p for p in done if read(p, f"ties-{new}")["rows"].get("insert size and quality")], []
     long = [p for p in done if p not in short]
     lines = ["# Development study: whole reads", "", f"Written by `python benchmark/study.py {' '.join(labels)}` from development and validation runs only. `{old}` is the model before this round and `{new}` the one after it."
-             + (f" `{more[0]}` is the prototype whose every simulation is a run of its own." if more else ""), "",
+             + (f" `{more[0]}` is `mimik dna --vary-run`, whose every simulation is a run of its own." if more else ""), "",
              "Runs are the units. Figures and every run by itself are in `results/study/` after a run of the script.", "", "## Relationships between properties", "",
              f"Distance to real runs, `{old}` → `{new}`. 1 is the distance between two real runs, so values up to about 1 cannot be told from a real run.", ""]
     for some in (short, long):

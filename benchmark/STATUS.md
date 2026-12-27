@@ -41,7 +41,7 @@ The trainer takes a fixed number of steps from all reads, so more reads mean sho
 
 ### Which runs may be used for what
 
-`manifest.json` now lists all 123 runs that were considered, with part, origin and the reasons against them. `python benchmark/catalogue.py` checks the rules.
+`manifest.json` now lists all 130 runs that were considered, with part, origin and the reasons against them. `python benchmark/catalogue.py` checks the rules.
 
 - **Hidden ties found.** The NovaSeq 6000 reads of HG002 and HG004 come from flow cell HV3C3DSXX, which also trained the model. The held-out runs of HiSeq 2500 and Sequel II share the library of the training runs. All are marked as dependent and cannot count as a test of a new run.
 - **Runs for the final test were drawn at random** from the public archive, from its records alone. The first draw took one run per study. Half of its NovaSeq 6000 runs were one institute, which files every library as a study of its own. It was drawn again before any read was seen, with one run per laboratory and day of release. Of 263 NovaSeq 6000 studies, only 89 are independent by this rule.
@@ -92,7 +92,7 @@ Errors of the caller with simulated reads, divided by those with real reads. *Ea
 
 ### How real are the reads, one by one? (four questions asked before the final test)
 
-`benchmark/anatomy.py` cuts every real run of a platform to one amount, maps it like simulated reads and measures every read. `portrait.py` compares the sets, `character.py` holds the prototype for runs that differ, `stability.py` measures what chance alone changes. Only development and validation runs were read.
+`benchmark/anatomy.py` cuts every real run of a platform to one amount, maps it like simulated reads and measures every read. `portrait.py` compares the sets, `character.py` measures how runs differ, for `mimik dna --vary-run`, `stability.py` measures what chance alone changes. Only development and validation runs were read.
 
 **Two faults of the measurement were found first.**
 
@@ -146,7 +146,7 @@ All ten models were trained again. *Unseen runs* is the mean score over all char
 |---|---:|---:|---:|---:|---|---|---|
 | novaseq-6000 | 0.95 | 0.95 | 0.93 | 1 | 3 / 2 / 8 | 6 / 5 / 12 | none |
 | novaseq-x | 21.89 | 18.68 | 19.34 | 2 | 11 / 1 / 1 | 14 / 8 / 2 | insert size and adapter 5.5; insert size and errors 5.4; read position and errors 5.1 |
-| miseq | 0.99 | 0.79 | 1.00 | 1 | 2 / 1 / 10 | 14 / 3 / 7 | none |
+| miseq | 0.88 | 0.81 | 0.70 | 1 | 2 / 0 / 11 | 9 / 7 / 8 | none |
 | nextseq-2000 | 1.52 | 1.55 | 2.10 | 2 | 5 / 2 / 6 | 11 / 5 / 8 | insert size and errors 1.9; quality of mate 1 and mate 2 1.6 |
 | hiseq-2500 | 2.92 | 2.59 | 2.64 | 2 | 5 / 2 / 6 | 13 / 6 / 5 | insert size and adapter 14.6; sequence context and errors 2.1; read quality and errors 1.9 |
 | ont-r10-sup | 0.93 | 0.88 | 0.94 | 3 | 2 / 0 / 8 | 3 / 1 / 18 | sequence context and errors 3.4; GC and coverage 1.7; reported quality and errors 1.6 |
@@ -162,7 +162,7 @@ All ten models were trained again. *Unseen runs* is the mean score over all char
 - **Errors now rise too little along HiSeq and NextSeq reads.** From the first to the last third they grow 6.7-fold in real HiSeq reads, 6.1-fold before this round and 5.3-fold now. For NextSeq it is 3.1, 2.8 and 2.0. Errors of the molecule are spread evenly over the read, and the network learned the rise from all errors together. NextSeq mates also agree less in quality (0.56 real, 0.54 before, 0.47 now).
 - **Qualities of nanopore reads fall too little towards the end** (SUP by 0.62 in real reads, 0.34 in Mimik, 0.26 before), and poor reads and errors go together too tightly (-0.69 real, -0.76).
 - **NovaSeq X looks bad for a reason outside the model.** Its two comparison runs come from one laboratory, machine and strain and are nearly alike, so the unit of measurement is tiny. Its five training runs differ 13-fold in confident errors (59 to 760 per Mb), each with a pattern of its own.
-- **One of the seven MiSeq libraries was oxidised.** SRR33838381 has 1,270 confident errors per Mb, nearly all G to T or C to A, against 140 to 235 in the other six. This was found after training, by looking at the figures. A run is never refused for its errors, so it stays. The MiSeq model writes about twice as many confident errors as a typical run.
+- **One MiSeq library was oxidised and has been replaced**, see below. That explains only a small part of the errors that Mimik writes at high quality for MiSeq: 565 per Mb at quality 30 and above before, 515 now, against 203 to 484 in the training runs.
 - **Extreme reads.** Nanopore: dense clusters were 20 times too rare on SUP and are now 1.25% of reads against 0.84 to 0.97%. Reads with extremely many errors are still too rare (0.69 against 1.0%). Revio: clusters remain five times too rare.
 
 **Classifier, NovaSeq 6000, 0.5 is best.**
@@ -249,19 +249,38 @@ A tie by the numbers, so the model of more runs is released.
 
 **ONT HAC, one to five flow cells** at a fifth of the usual training and the same number of reads. From two flow cells on, more of them bring nothing: from 4 to 5 the loss on errors changes by -1.2% (-3.1 to 0.8), which rules out a gain of 1%. All cells come from one study with one protocol. More cells of the same kind are not worth collecting. Whether cells of other laboratories help was not tested.
 
+### Does an oxidised library belong into a model? (MiSeq)
+
+After training, one of the seven MiSeq runs turned out to come from oxidised DNA (SRR33838381, *E. coli* BL21). The question whether to keep it was the user's.
+
+- **How it is told.** Oxidised G is read as T. The damage sits on one strand of the molecule, so mate 1 shows G to T and mate 2 shows C to A. The machine does not know which mate it reads, so its own errors show no such side. The pattern and its cause, the shearing of DNA in the presence of contaminants, were described by Costello et al. 2013 (doi 10.1093/nar/gks1443).
+- **What was found.** 66% of the confident errors of this run are such an excess. In 26 other training and validation runs of all five Illumina platforms it is 0 to 19%.
+- **Why it does not belong there.** The damage comes from the preparation of one library, not from the MiSeq. Mimik cannot write it either: it does not know sides, so it spread the errors over both mates (excess -11 per Mb of G and C instead of 3,548). Its reads looked like neither a clean nor an oxidised run.
+- **The new rule.** A run does not train a model if more than half of its confident errors are damage. It was made after seeing this run, but any limit between 19 and 66% gives the same answer, and it looks at the side of errors, not at their number. Calibration and final runs are not refused for it, as users have such libraries too.
+- **The replacement.** All independent MiSeq studies of the first draw were given out, 24 of them to the sealed test. Among further strains seven studies fit. They were taken in the random order of the draw, and the first one passed every rule: SRR5713464, *E. coli* W3110, 3% damage. Two of the next were refused for adapter in 60 and 62% of the reads, one because its cells mutate their own DNA.
+
+Judged by SRR27106981 with the same number of reads:
+
+| Seeds 1 to 3 | With the oxidised run | Without it | With the replacement |
+|---|---:|---:|---:|
+| Loss on errors | 0.0524, 0.0529, 0.0531 | 0.0555, 0.0533, 0.0542 | **0.0517, 0.0525, 0.0528** |
+| Loss on qualities | 1.231, 1.218, 1.232 | 1.254, 1.240, 1.236 | 1.244, 1.227, 1.246 |
+
+The replacement ties with the oxidised run: errors fall by 0.9% (-1.1 to 3.0), of which 0.3% may come from slightly easier places, and qualities rise by 0.9% (-0.7 to 2.6). Leaving the run out without a replacement costs 2.9% on errors (-0.7 to 6.5). The table under "Do more independent runs help?" was made with the oxidised run.
+
 ### Every proposed change, and what became of it
 
 | Change | Evidence on development runs | Recommendation |
 |---|---|---|
-| Errors of the molecule, shared by both mates | Distance to real runs falls on all five short-read platforms (novaseq-6000 4.9 to 0.7; novaseq-x 9.0 to 2.5; miseq 1.4 to 0.7; nextseq-2000 2.0 to 0.8; hiseq-2500 9.6 to 1.7) | **Taken** |
+| Errors of the molecule, shared by both mates | Distance to real runs falls on all five short-read platforms (novaseq-6000 4.9 to 0.7; novaseq-x 9.0 to 2.5; miseq 1.2 to 0.6; nextseq-2000 2.0 to 0.8; hiseq-2500 9.6 to 1.7) | **Taken** |
 | Indels in long runs of one base follow a trend over lengths | NovaSeq 6000: misfit of insertions 55 to 9, of deletions 19 to 7. HiSeq: 38 to 19, 24 to 9 | **Taken** |
 | Garbled stretches, loops and jumps, joined molecules, real adapters in long reads | Error clusters of nanopore reads: ont-r10-sup 2.5 to 1.3; ont-r10-hac 2.5 to 1.3 | **Taken** |
 | HiFi reads that promise more than 1% errors are written again | The machine never gives them out, Mimik wrote 2 to 3% | **Taken** |
 | GC content under whole long reads | Better on all five platforms, by 0.4 to 2.3% | **Taken** |
 | More independent runs, MiSeq 7 and NovaSeq X 5 instead of 4 | Loss lower with every seed for errors, within chance by the rule set beforehand | **Taken**, by the tie rule |
 | Best of three seeds for long reads | A bad seed costs up to a tenth in realism on SUP and more on Revio | **Taken** for the models here. `mimik train` still trains one |
-| A run of its own for every simulation | Foresees every one of 52 runs left out better than the average does, on eight platforms. On unseen runs of other laboratories it is no better | **Prototype only.** Worth an option for users who need several different runs. Not for NextSeq 2000 and NovaSeq X, where two or fewer comparable runs exist |
-| Keeping the characteristics of a run together, such as low quality and many errors | Judged jointly, runs left out are foreseen better than by characteristics drawn apart in only 19 of 52 cases. The first version of this test could not have seen a difference, as it judged each characteristic alone | **Cannot be shown** with 5 to 8 runs. The prototype keeps them together, which costs next to nothing (joint score up to 2% worse) |
+| A run of its own for every simulation | Foresees every one of 53 runs left out better than the average does, on eight platforms. On unseen runs closer than the average for three platforms, further for three and the same for two. Relationships inside a single dataset get less realistic on seven of eight | **Added as `--vary-run`, off by default.** Not for NextSeq 2000 and NovaSeq X, where fewer than four comparable runs exist |
+| Keeping the characteristics of a run together, such as low quality and many errors | Judged jointly, runs left out are foreseen better than by characteristics drawn apart in only 19 of 52 cases. The first version of this test could not have seen a difference, as it judged each characteristic alone | **Cannot be shown** with 5 to 8 runs. The option keeps them together, which costs next to nothing (joint score up to 2% worse) |
 | Errors counted down within a read, in full or simply | No gain in realism | **Rejected** |
 | Longer training pieces | No difference from 50 steps on | **Rejected** |
 | Sharper sequence context for nanopore | The network blurs rates of rare contexts. Better than before, still 3.4 and 4.9 times as far as two real runs | **Open**, needs another network input |

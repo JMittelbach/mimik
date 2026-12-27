@@ -37,13 +37,18 @@ impl Rng {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// Normal with mean zero and variance one (Box and Muller).
+    pub fn normal(&mut self) -> f64 {
+        let (a, b) = (1.0 - self.unit(), self.unit());
+        (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+    }
+
     /// Gamma with mean one (Marsaglia and Tsang, boosted for shapes below one).
     pub fn gamma(&mut self, shape: f64) -> f64 {
         let d = shape.max(1.0 + shape * (shape < 1.0) as u8 as f64) - 1.0 / 3.0;
         let c = 1.0 / (9.0 * d).sqrt();
         loop {
-            let (a, b) = (1.0 - self.unit(), self.unit());
-            let x = (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos();
+            let x = self.normal();
             let v = (1.0 + c * x).powi(3);
             if v > 0.0 && (1.0 - self.unit()).ln() < 0.5 * x * x + d - d * v + d * v.ln() {
                 let boost = if shape < 1.0 { (1.0 - self.unit()).powf(1.0 / shape) } else { 1.0 };

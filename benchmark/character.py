@@ -1,4 +1,4 @@
-"""A prototype: every simulated experiment gets a run character of its own, instead of the average of all runs.
+"""Every simulated experiment gets a run character of its own, instead of the average of all runs.
 
 Sequencing runs differ, and what differs hangs together: a run with poorer reads also has more errors. The character of a run is
 a handful of numbers, measured against all training runs together: how the share of good and poor reads is tilted, how lengths or
@@ -7,6 +7,7 @@ blend of the distances of the training runs from it. The blend is drawn once for
 as it does between real runs, with the same variances and correlations. The network is shared and nothing is trained.
 
 python benchmark/character.py measure PROFILE MODEL              the characters of the training runs
+python benchmark/character.py store PROFILE MODEL                write them into a model, for `mimik dna --vary-run`
 python benchmark/character.py draw PROFILE MODEL LABEL N         N experiments, each with its own character and seed
 python benchmark/character.py copy PROFILE MODEL                 experiments with the character of every run, to test the idea
 python benchmark/character.py judge PROFILE LABEL OTHER          which of two ways predicts unseen runs better
@@ -199,6 +200,21 @@ def draw(profile, source, label, n, runs=None):
         print(profile, label, i, len(anatomy.load(profile, f"{label}-{i}")["data"]), "reads", flush=True)
 
 
+FEWEST = 4  # runs, see src/character.rs
+
+
+def store(profile, path):
+    """Writes the characters of the training runs into a model. They must be runs that can be compared, so of one genome."""
+    from pathlib import Path
+    from label import know, store as put
+    runs = [r for r in names(profile, "mimik")[0] if r.startswith("train-")]
+    if len(runs) < FEWEST:
+        raise SystemExit(f"{profile}: {len(runs)} comparable training runs do not tell how runs differ")
+    path, found = Path(path), [[round(float(x), 6) for x in c] for c in characters(profile, runs).values()]
+    put(path, know(gzip.decompress(path.read_bytes()).decode(), found))
+    print(f"{profile}: {len(found)} runs known")
+
+
 def copy(profile, source):
     """Every run once, imitated by nothing but its character."""
     from pathlib import Path
@@ -279,4 +295,4 @@ if __name__ == "__main__":
                 print(f"{label:10s} {n:32s} {np.mean(list(x.values())):.3f}")
         (HOME / profile / "judge.json").write_text(json.dumps(found))
     else:
-        dict(draw=draw, copy=copy)[what](profile, *rest)
+        dict(draw=draw, copy=copy, store=store)[what](profile, *rest)

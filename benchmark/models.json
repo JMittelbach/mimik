@@ -9,9 +9,9 @@
   "miseq": {
     "instrument": "MiSeq",
     "chemistry": "2 x 301, kit not stated",
-    "reads_from": "E. coli K-12, E. coli BL21 and Caulobacter, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805, SRR33838381, SRR9962839, SRR14561568",
+    "reads_from": "E. coli K-12 and Caulobacter, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805, SRR9962839, SRR14561568, SRR5713464",
     "licence": "public in the Sequence Read Archive",
-    "limits": "MiSeq runs differ a lot in error rate and fragment length. The model writes their average. In two of the seven runs a third of the fragments are shorter than the read. One of the seven libraries was oxidised, so confident G to T errors are about twice as frequent as in a typical run."
+    "limits": "MiSeq runs differ a lot in error rate and fragment length. The model writes their average. In one of the seven runs a third of the fragments are shorter than the read. Errors at quality 30 and above are about 1.8 times as frequent as in the training runs."
   },
   "nextseq-2000": {
     "instrument": "NextSeq 2000",

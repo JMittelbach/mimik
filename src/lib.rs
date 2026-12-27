@@ -1,6 +1,7 @@
 pub mod adapter;
 pub mod align;
 pub mod bam;
+pub mod character;
 pub mod engine;
 pub mod fasta;
 pub mod illumina;

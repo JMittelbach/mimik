@@ -244,6 +244,18 @@ class Stability(unittest.TestCase):
         self.assertLess(np.median(none), 0.15)
 
 
+class Stored(unittest.TestCase):
+    def test_a_model_learns_its_runs_and_keeps_everything_else(self):
+        from label import know, label
+        text = '{"format":21,"mimik":"0.2.0","about":{"limits":"a [b]"},"made":{"seed":1,"lengths":[1,2,3]},"profile":{"platform":"illumina","runs":[[9]],"x":0.1}}'
+        told = know(text, [[0.5, -1.0], [0.0, 2.0]])
+        self.assertEqual({**json.loads(text), "runs": [[0.5, -1.0], [0.0, 2.0]]}, json.loads(told))
+        self.assertEqual(json.loads(know(told, [[1.0]]))["runs"], [[1.0]])  # replaced, not added
+        self.assertEqual(know(told, []), text)
+        new = json.loads(label(told, dict(limits="c")))
+        self.assertEqual((new["about"], new["runs"], new["profile"]), (dict(limits="c"), [[0.5, -1.0], [0.0, 2.0]], json.loads(text)["profile"]))
+
+
 class Study(unittest.TestCase):
     def test_runs_are_tied_by_what_they_share(self):
         from study import kinship, tied

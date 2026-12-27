@@ -1,6 +1,6 @@
 # Development study: whole reads
 
-Written by `python benchmark/study.py mimik final char` from development and validation runs only. `mimik` is the model before this round and `final` the one after it. `char` is the prototype whose every simulation is a run of its own.
+Written by `python benchmark/study.py mimik final char` from development and validation runs only. `mimik` is the model before this round and `final` the one after it. `char` is `mimik dna --vary-run`, whose every simulation is a run of its own.
 
 Runs are the units. Figures and every run by itself are in `results/study/` after a run of the script.
 
@@ -10,19 +10,19 @@ Distance to real runs, `mimik` → `final`. 1 is the distance between two real r
 
 | Relationship | hiseq-2500 | miseq | novaseq-6000 | novaseq-x | nextseq-2000 |
 |---|---:|---:|---:|---:|---:|
-| read position and errors | 0.744 → 0.948 | 0.661 → 0.703 | 0.669 → 0.745 | 5.45 → 5.13 | 0.59 → 0.848 |
-| read position and quality | 0.86 → 0.852 | 0.639 → 0.667 | 0.747 → 0.797 | 3.8 → 3.33 | 1.66 → 1.5 |
-| reported quality and errors | 1.2 → 1.56 | 0.838 → 1.3 | 0.662 → 0.678 | 3.34 → 3.43 | 0.656 → 0.748 |
-| sequence context and errors | 2.15 → 2.12 | 0.733 → 0.695 | 0.751 → 0.702 | 1.96 → 1.44 | 0.744 → 0.77 |
-| homopolymer length and indels | 1.34 → 1.07 | 0.977 → 0.939 | 0.767 → 0.864 | 6.23 → 4.16 | 1.18 → 1.03 |
-| GC and coverage | 1.55 → 1.57 | 0.671 → 0.711 | 0.738 → 0.75 | 0.812 → 1.34 | 0.801 → 0.79 |
-| read quality and errors | 2.48 → 1.92 | 0.68 → 0.788 | 0.746 → 0.786 | 1.32 → 0.859 | 0.588 → 0.604 |
-| errors in the worst 100 bases | 2.21 → 1.66 | 0.715 → 0.7 | 1.1 → 0.945 | 2.07 → 1.97 | 1.15 → 0.997 |
-| insert size and quality | 0.902 → 0.892 | 0.632 → 0.641 | 0.895 → 0.933 | 3.9 → 3.43 | 0.758 → 0.729 |
-| insert size and adapter | 16 → 14.6 | 0.935 → 0.75 | 0.664 → 0.608 | 8.98 → 5.53 | 0.57 → 0.511 |
-| insert size and errors | 0.817 → 0.819 | 0.698 → 0.681 | 0.763 → 0.743 | 6.02 → 5.39 | 1.76 → 1.88 |
-| quality of mate 1 and mate 2 | 1.01 → 1.06 | 0.618 → 0.64 | 0.69 → 0.675 | 2.39 → 2.11 | 1.62 → 1.58 |
-| errors in overlapping mates (shared, single) | 9.6 → 1.71 | 1.37 → 0.684 | 4.9 → 0.664 | 8.97 → 2.48 | 1.96 → 0.81 |
+| read position and errors | 0.744 → 0.948 | 0.64 → 0.741 | 0.669 → 0.745 | 5.45 → 5.13 | 0.59 → 0.848 |
+| read position and quality | 0.86 → 0.852 | 0.669 → 0.679 | 0.747 → 0.797 | 3.8 → 3.33 | 1.66 → 1.5 |
+| reported quality and errors | 1.2 → 1.56 | 0.718 → 0.953 | 0.662 → 0.678 | 3.34 → 3.43 | 0.656 → 0.748 |
+| sequence context and errors | 2.15 → 2.12 | 0.749 → 0.71 | 0.751 → 0.702 | 1.96 → 1.44 | 0.744 → 0.77 |
+| homopolymer length and indels | 1.34 → 1.07 | 0.902 → 0.912 | 0.767 → 0.864 | 6.23 → 4.16 | 1.18 → 1.03 |
+| GC and coverage | 1.55 → 1.57 | 0.679 → 0.718 | 0.738 → 0.75 | 0.812 → 1.34 | 0.801 → 0.79 |
+| read quality and errors | 2.48 → 1.92 | 0.623 → 0.685 | 0.746 → 0.786 | 1.32 → 0.859 | 0.588 → 0.604 |
+| errors in the worst 100 bases | 2.21 → 1.66 | 0.701 → 0.706 | 1.1 → 0.945 | 2.07 → 1.97 | 1.15 → 0.997 |
+| insert size and quality | 0.902 → 0.892 | 0.704 → 0.684 | 0.895 → 0.933 | 3.9 → 3.43 | 0.758 → 0.729 |
+| insert size and adapter | 16 → 14.6 | 2.09 → 1.38 | 0.664 → 0.608 | 8.98 → 5.53 | 0.57 → 0.511 |
+| insert size and errors | 0.817 → 0.819 | 0.714 → 0.693 | 0.763 → 0.743 | 6.02 → 5.39 | 1.76 → 1.88 |
+| quality of mate 1 and mate 2 | 1.01 → 1.06 | 0.638 → 0.669 | 0.69 → 0.675 | 2.39 → 2.11 | 1.62 → 1.58 |
+| errors in overlapping mates (shared, single) | 9.6 → 1.71 | 1.2 → 0.636 | 4.9 → 0.664 | 8.97 → 2.48 | 1.96 → 0.81 |
 
 | Relationship | ont-r10-hac | ont-r10-sup | revio-hifi | sequel2-hifi | sequel2-hifi-20kb |
 |---|---:|---:|---:|---:|---:|
@@ -44,7 +44,7 @@ A change counts if it is larger than two standard errors of what another trainin
 | Profile | Relationships better | worse | luck | Run properties better | worse | luck | Largest losses |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | hiseq-2500 | 5 | 2 | 6 | 13 | 6 | 5 | errors late / early 2.05 → 4.96; coverage CV 1 kb 1.15 → 1.73; deleted bases /Mb 0.45 → 0.89 |
-| miseq | 2 | 1 | 10 | 14 | 3 | 7 | spread of insert 0.61 → 1.76; reported quality and errors 0.84 → 1.30; quality late - early 0.06 → 0.21 |
+| miseq | 2 | 0 | 11 | 9 | 7 | 8 | spread of insert 0.58 → 1.78; spread of read quality 0.72 → 1.40; deleted bases /Mb 0.43 → 0.93 |
 | novaseq-6000 | 3 | 2 | 8 | 6 | 5 | 12 | mean quality 0.80 → 0.97; errors in the worst 5% of reads % 0.08 → 0.26; Q30 % 0.74 → 0.89 |
 | novaseq-x | 11 | 1 | 1 | 14 | 8 | 2 | quality late - early 291.67 → 329.59; error-free reads % 10.61 → 18.60; errors in the worst 5% of reads % 0.03 → 1.97 |
 | nextseq-2000 | 5 | 2 | 6 | 11 | 5 | 8 | quality of both mates, r 1.80 → 8.58; indel in runs of 4 to 6 % 0.10 → 4.79; substitutions /Mb 2.78 → 5.68 |
@@ -65,11 +65,11 @@ Limits hold 1% of the reads of the training runs. Shares in percent. Real is the
 | hiseq-2500 | errors in the worst 100 bases | 12 | 3297 | 0.72 to 1 | 0.59 | 0.62 | 12 to 13 | 9 | 9.7 |
 | hiseq-2500 | clipped share | 0.301 | 3873 | 0.92 to 1.1 | 1.2 | 1.2 | 2.7 to 3.1 | 3.3 | 3.3 |
 | hiseq-2500 | quality promised minus kept | 14.2 | 4213 | 0.85 to 1.3 | 0.61 | 0.88 | 0.97 to 1.9 | 0.81 | 0.9 |
-| miseq | mean quality | 20.4 | 2220 | 0.33 to 1.9 | 1 | 1.2 | 3.1 to 9.4 | 5.5 | 6.3 |
-| miseq | observed error rate | 0.0755 | 2132 | 0.43 to 1.6 | 0.84 | 0.79 | 4.9 to 11 | 6.6 | 7 |
-| miseq | errors in the worst 100 bases | 14 | 1891 | 0.29 to 1.5 | 0.66 | 0.66 | 5 to 8.4 | 5.1 | 5.8 |
-| miseq | clipped share | 0.571 | 3679 | 0.063 to 4.6 | 0.1 | 0.96 | 0.087 to 0.39 | 0.068 | 0.28 |
-| miseq | quality promised minus kept | 10.2 | 2174 | 0.0077 to 2.7 | 1 | 1.6 | 0.002 to 2.2 | 0.41 | 0.61 |
+| miseq | mean quality | 20 | 2091 | 0.27 to 2 | 0.84 | 1.3 | 2.2 to 8.1 | 4.4 | 5.4 |
+| miseq | observed error rate | 0.078 | 2052 | 0.38 to 1.6 | 0.74 | 0.96 | 4.4 to 10 | 5.9 | 6.6 |
+| miseq | errors in the worst 100 bases | 15 | 1353 | 0.18 to 1.3 | 0.39 | 0.65 | 3.2 to 5.9 | 3.2 | 4.7 |
+| miseq | clipped share | 0.568 | 3328 | 0.066 to 4.5 | 0.11 | 0.82 | 0.1 to 0.66 | 0.072 | 0.21 |
+| miseq | quality promised minus kept | 10.3 | 2100 | 0.0094 to 3.5 | 1.2 | 1.4 | 0.0026 to 2.2 | 0.39 | 0.37 |
 | novaseq-6000 | mean quality | 27.8 | 1358 | 0.77 to 1.1 | 1.1 | 1.2 | 17 to 25 | 19 | 20 |
 | novaseq-6000 | observed error rate | 0.053 | 1247 | 0.61 to 1.3 | 0.7 | 0.8 | 20 to 30 | 20 | 23 |
 | novaseq-6000 | errors in the worst 100 bases | 7 | 991 | 0.48 to 1.1 | 0.55 | 0.65 | 17 to 26 | 17 | 20 |
@@ -128,9 +128,8 @@ Properties whose simulated mean lies outside the range of all real runs.
 | hiseq-2500 | insert and quality, r | -0.325 (-0.358 to -0.297) | -0.259 | -0.263 |
 | hiseq-2500 | quality of both mates, r | 0.685 (0.67 to 0.691) | 0.655 | 0.655 |
 | hiseq-2500 | errors shared by both mates /Mb | 317 (268 to 366) | 25.9 | 225 |
-| miseq | spread of read quality | 3.81 (3.19 to 4.05) | 4.11 | 4.17 |
-| miseq | indel in runs from 7 on % | 0.298 (0.0684 to 0.559) | 0.0971 | 0.0646 |
-| miseq | spread of insert | 142 (108 to 180) | 160 | 194 |
+| miseq | spread of read quality | 3.87 (3.2 to 4.29) | 4.12 | 4.35 |
+| miseq | spread of insert | 144 (108 to 179) | 160 | 192 |
 | novaseq-6000 | mean quality | 35.8 (35.7 to 35.9) | 35.8 | 35.7 |
 | novaseq-x | substitutions /Mb | 972 (877 to 1,067) | 2,885 | 2,705 |
 | novaseq-x | deleted bases /Mb | 21.2 (17.3 to 25.1) | 8.95 | 13.1 |
@@ -191,7 +190,7 @@ Runs of one library differ less than runs of different studies, so a ratio of 1 
 | Profile | Runs | Libraries | Donors or strains | Studies | Same library | Same donor | Same study | Study differs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | hiseq-2500 | 7 | 1 | 1 | 1 | 1.14 (21) | - | - | - |
-| miseq | 6 | 6 | 6 | 6 | - | - | - | 1.16 (15) |
+| miseq | 7 | 7 | 7 | 7 | - | - | - | 1.14 (21) |
 | novaseq-6000 | 5 | 5 | 4 | 2 | - | 0.86 (1) | 0.94 (3) | 1.36 (6) |
 | novaseq-x | 2 | 2 | 1 | 1 | - | 1.41 (1) | - | - |
 | nextseq-2000 | 2 | 2 | 2 | 2 | - | - | - | 1.41 (1) |
@@ -208,7 +207,7 @@ Spread: median over properties of simulated / real spread, 1 is right. Unseen: m
 | Profile | Real runs | Spread mimik | Spread final | Spread char | Unseen mimik | Unseen final | Unseen char | Left out: average | Left out: character |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | hiseq-2500 | 7 | 0.27 | 0.212 | 0.731 | 2.923 (2) | 2.593 (2) | 2.643 (2) | 0.899 | 0.652 |
-| miseq | 6 | 0.0234 | 0.0309 | 0.272 | 0.990 (1) | 0.787 (1) | 1.004 (1) | 0.900 | 0.680 |
+| miseq | 7 | 0.0272 | 0.0328 | 0.85 | 0.885 (1) | 0.811 (1) | 0.696 (1) | 0.880 | 0.665 |
 | novaseq-6000 | 5 | 0.175 | 0.16 | 0.829 | 0.947 (1) | 0.954 (1) | 0.926 (1) | 0.967 | 0.697 |
 | novaseq-x | 2 | 0.156 | 0.16 | 0.818 | 21.890 (2) | 18.682 (2) | 19.336 (2) | too few runs | too few runs |
 | nextseq-2000 | 2 | 0.12 | 0.158 | 0.283 | 1.521 (2) | 1.546 (2) | 2.100 (2) | too few runs | too few runs |

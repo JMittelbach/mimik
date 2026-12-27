@@ -48,6 +48,35 @@ class Catalogue(unittest.TestCase):
         self.assertRegex(verdict(self.row("a", "training", profile="novaseq-6000", seen=dict(names="A00001", values=[2, 12, 24, 40])))[0][0], "quality values")
         self.assertRegex(check([self.row("a", "none")])[0], "without a reason")
 
+    def test_damage_is_told_from_errors_of_the_machine(self):
+        import pysam
+        from catalogue import check, damage, verdict
+        ref, head = {"c": "ACGT" * 500}, pysam.AlignmentHeader.from_dict(dict(SQ=[dict(SN="c", LN=2000)]))
+        def reads(first, second):
+            """Pairs on both strands. `first` and `second` say which letter of a mate, as the machine reads it, shows as which other."""
+            for i in range(400):
+                for mate, change in ((0x40, first), (0x80, second)):
+                    r = pysam.AlignedSegment(head)
+                    back = (i % 2 == 1) != (mate == 0x80)
+                    seq, at = list(ref["c"][:100]), 4 * (i % 25)
+                    if change:
+                        a, b = (x.translate(str.maketrans("ACGT", "TGCA")) for x in change) if back else change
+                        seq[at + "ACGT".index(a)] = b
+                    r.query_name, r.flag, r.reference_id, r.reference_start, r.mapping_quality = str(i), 1 | mate | 0x10 * back, 0, 0, 60
+                    r.cigarstring, r.query_sequence = "100M", "".join(seq)
+                    r.query_qualities = pysam.qualitystring_to_array("I" * 100)
+                    yield r
+        self.assertAlmostEqual(damage(reads("GT", "CA"), ref), 1)  # oxidised
+        self.assertAlmostEqual(damage(reads("CT", "GA"), ref), 1)  # deaminated
+        self.assertAlmostEqual(damage(reads("GT", "GT"), ref), 0)  # the machine takes G for T in either mate
+        self.assertAlmostEqual(damage(reads("GT", None), ref), 1)
+        self.assertAlmostEqual(damage(reads("CA", "GT"), ref), 0)  # the wrong way round
+        self.assertAlmostEqual(damage(reads("AG", "AG"), ref), 0)
+        self.assertEqual(damage([], ref), 0)
+        spoilt = dict(seen=dict(names="M00001", damage=0.6))
+        self.assertRegex(verdict(self.row("a", "training", **spoilt))[0][0], "damage")
+        self.assertEqual(check([self.row("a", "none", **spoilt), self.row("b", "final", **spoilt), self.row("c", "training", seen=dict(names="M00001", damage=0.2))]), [])
+
     def test_draws_are_random_but_repeatable(self):
         from catalogue import check_draws, order, share
         rows = [dict(run_accession=f"R{i}", study_accession=f"S{i // 3}", tax_id=("511145", "208964")[i // 3 % 2], strain="", read_count="9") for i in range(180)]

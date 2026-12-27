@@ -553,3 +553,51 @@ fn output_suits_logs_and_scripts() {
     let o = mimik(&d, &format!("{run} --memory 40M"));
     assert!(o.status.success() && fs::read(d.at("r_R1.fastq.gz")).unwrap() == reads, "{}", said(&o));
 }
+
+#[test]
+fn every_seed_can_be_a_run_of_its_own() {
+    let d = Dir::new("vary");
+    fs::write(d.at("g.fa"), fasta(&[("c", genome(60_000, 1))])).unwrap();
+    // Runs differ in the length of their fragments and in nothing else.
+    let runs: Vec<Vec<f32>> = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|x| { let mut c = vec![0.0; 10]; c[4] = x; c }).into();
+    let write = |name: &str, runs: Vec<Vec<f32>>| Model { runs, ..Model::new(Default::default(), Profile::Illumina(perfect(vec![50], 60..600))) }.save(&d.at(name));
+    write("old.mimik", Vec::new()).unwrap();
+    write("runs.mimik", runs.clone()).unwrap();
+    let reads = |args: &str| {
+        let o = mimik(&d, &format!("dna --reference g.fa --coverage 12 --output x --overwrite {args}"));
+        assert!(o.status.success(), "{}", said(&o));
+        (unzip(&d.at("x_R1.fastq.gz")) + &unzip(&d.at("x_R2.fastq.gz")), said(&o))
+    };
+    // Mean length of the fragments of the last simulation.
+    let fragment = || {
+        let (one, two) = (records(&d.at("x_R1.fastq.gz")), records(&d.at("x_R2.fastq.gz")));
+        one.iter().zip(&two).map(|(a, b)| (a.end.max(b.end) - a.start.min(b.start)) as f64).sum::<f64>() / one.len() as f64
+    };
+    // Without the option a model that knows its runs writes what it always did.
+    let (usual, text) = reads("--model old.mimik --seed 5");
+    assert_eq!(usual, reads("--model runs.mimik --seed 5").0);
+    assert!(!text.contains("one of its own"));
+    let (own, text) = reads("--model runs.mimik --seed 5 --vary-run --threads 1");
+    assert!(own != usual && text.contains("one of its own"), "{text}");
+    assert_eq!(own, reads("--model runs.mimik --seed 5 --vary-run --threads 4").0);
+    // Average runs are alike and own ones are not.
+    let spread = |more: &str| {
+        let x: Vec<f64> = (1..9).map(|seed| { reads(&format!("--model runs.mimik --seed {seed} {more}")); fragment() }).collect();
+        x.iter().cloned().fold(0.0, f64::max) - x.iter().cloned().fold(f64::INFINITY, f64::min)
+    };
+    let (average, own) = (spread(""), spread("--vary-run"));
+    assert!(own > 5.0 * average, "{own} {average}");
+    // Too few runs, or none, are named with a remedy.
+    write("few.mimik", runs[..3].to_vec()).unwrap();
+    for (model, known) in [("few.mimik", "3"), ("old.mimik", "0")] {
+        let o = mimik(&d, &format!("dna --reference g.fa --model {model} --coverage 1 --output y --vary-run"));
+        let e = said(&o);
+        assert!(!o.status.success() && e.contains("cannot vary the run") && e.contains("too few comparable runs") && e.contains("Leave out --vary-run"), "{e}");
+        assert!(e.lines().any(|l| l.contains("Runs known") && l.trim_end().ends_with(known)), "{e}");
+    }
+    assert!(!d.names().iter().any(|n| n.starts_with('y')));
+    // Numbers that no run has are refused when the model is read or written.
+    assert!(write("bad.mimik", vec![vec![0.0; 7]; 4]).is_err() && write("bad.mimik", vec![vec![f32::NAN; 10]; 4]).is_err());
+    let info = |model: &str| String::from_utf8_lossy(&mimik(&d, &format!("models --info {model}")).stdout).into_owned();
+    assert!(info("runs.mimik").contains("5 known") && info("few.mimik").contains("average run only"));
+}

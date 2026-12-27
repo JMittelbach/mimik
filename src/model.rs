@@ -1,4 +1,5 @@
 use crate::bam::MAX_PHRED;
+use crate::character::{dress, fresh, numbers, FEWEST};
 use crate::engine::unwritten;
 use crate::illumina::Illumina;
 use crate::long::Long;
@@ -28,6 +29,9 @@ pub struct Model {
     pub about: About,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<Made>,
+    /// Characters of the training runs, see `character`. Without them a model only writes average runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<Vec<f32>>,
     pub profile: Profile,
 }
 
@@ -95,10 +99,18 @@ pub enum Profile {
 
 impl Model {
     pub fn new(about: About, profile: Profile) -> Self {
-        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), about, made: None, profile }
+        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), about, made: None, runs: Vec::new(), profile }
+    }
+
+    /// The same model as a sequencing run of its own, another one for each seed.
+    pub fn vary(&mut self, seed: u64) -> std::result::Result<(), &'static str> {
+        if self.runs.len() < FEWEST { return Err("it learned from too few comparable runs to tell how runs differ") }
+        dress(&mut self.profile, &fresh(&self.runs, seed));
+        self.check()
     }
 
     fn check(&self) -> std::result::Result<(), &'static str> {
+        if self.runs.iter().any(|r| r.len() != numbers(&self.profile) || !r.iter().all(|x| x.abs() < 10.0)) { return Err("the characters of its runs are invalid") }
         match &self.profile {
             Profile::Illumina(p) => p.check(),
             Profile::Pacbio(p) | Profile::Nanopore(p) => p.check(),
@@ -148,7 +160,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("a model") }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Model, A::Error> {
-        let (mut format, mut mimik, mut about, mut made, mut profile) = (None, None, None, None, None);
+        let (mut format, mut mimik, mut about, mut made, mut runs, mut profile) = (None, None, None, None, Vec::new(), None);
         while let Some(key) = map.next_key::<String>()? {
             match &key[..] {
                 "format" => {
@@ -163,6 +175,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
                 "mimik" => mimik = Some(map.next_value()?),
                 "about" => about = Some(map.next_value()?),
                 "made" => made = map.next_value()?,
+                "runs" => runs = map.next_value()?,
                 "profile" => profile = Some(map.next_value()?),
                 _ => { map.next_value::<IgnoredAny>()?; }
             }
@@ -171,7 +184,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
             format: format.ok_or_else(|| A::Error::missing_field("format"))?,
             mimik: mimik.ok_or_else(|| A::Error::missing_field("mimik"))?,
             about: about.unwrap_or_default(),
-            made,
+            made, runs,
             profile: profile.ok_or_else(|| A::Error::missing_field("profile"))?,
         })
     }

@@ -1,6 +1,7 @@
 //! Lists the models at hand and shows what one of them knows about itself.
 
 use crate::screen::{bases, count};
+use mimik::character::FEWEST;
 use mimik::illumina::Illumina;
 use mimik::long::Long;
 use mimik::model::{Made, Model, Profile};
@@ -123,6 +124,7 @@ fn describe(path: &Path, m: &Model) -> String {
         ("Mean identity", format!("{:.2}%", 100.0 * identity)),
         ("Learned from", format!("{} reads", count(reads))),
         ("Network saw", m.made.as_ref().map_or_else(|| UNKNOWN.into(), made)),
+        ("Runs", if m.runs.len() < FEWEST { "writes an average run only".into() } else { format!("{} known, so --vary-run gives every seed a run of its own", m.runs.len()) }),
         ("Origin of reads", told(&m.about.reads_from)),
         ("Licence", told(&m.about.licence)),
         ("Limitations", told(&m.about.limits)),

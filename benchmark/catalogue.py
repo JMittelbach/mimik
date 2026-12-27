@@ -3,8 +3,10 @@ reasons against it. The rules below are the only way to be refused, and none of 
 
 python benchmark/catalogue.py                 check the manifest and show how each platform is covered
 python benchmark/catalogue.py measure RUN ..  read platform, amounts and adapters from the files of a run
+python benchmark/catalogue.py damage FOLDER   damage of the DNA in every run of a set of read pairs
 python benchmark/catalogue.py draw PROFILE N  draw N further runs at random from the public archive, one per study. With
-                                              `keep` they enter the manifest, which can be done once
+                                              `keep` they enter the manifest, which can be done once. With `further`
+                                              it looks among strains that the first draws did not ask for
 """
 
 import csv
@@ -38,6 +40,8 @@ NEEDED = ("run", "profile", "donor", "source", "licence", "part")
 WISHED = ("library", "lab", "machine", "chemistry", "study", "history")
 UNKNOWN = (None, "", "unknown")
 LEAST = dict(pairs=20_000, bases=20_000_000)
+# Letters that damage changes in the first mate, and so their complements in the second: oxidised G, and C that lost its amine.
+DAMAGE = {"oxidised": ("G", "T"), "deaminated": ("C", "T")}
 
 
 def verdict(row):
@@ -56,6 +60,8 @@ def verdict(row):
         remarks.append("platform taken from the archive, reads kept no names")
     if seen.get("adapter", 0) >= 0.5:
         against.append(f"{seen['adapter']:.0%} of reads run into the adapter")
+    if seen.get("damage", 0) >= 0.5 and row.get("part") not in ("calibration", "final"):  # the final test takes runs as they come
+        against.append(f"{seen['damage']:.0%} of the confident errors are damage of the DNA, not of the machine")
     if seen.get("lengths", 1) > 1 and platform and platform["instrument"].split()[0] in ("MiSeq", "NovaSeq", "NextSeq", "HiSeq"):
         remarks.append(f"reads of {seen['lengths']} lengths, so adapters were cut before deposit")
     for key, least in LEAST.items():
@@ -148,11 +154,39 @@ def measure(run):
     return dict(pairs=n, names=name or None, values=sorted(values) if len(values) < 12 else None, lengths=len(lengths), cycles=max(lengths), adapter=round(adapter / sum(lengths.values()), 3))
 
 
+def damage(reads, ref, least=30):
+    """Share of the confident errors that come from damaged DNA. Damage sits on one strand of a molecule, so the first mate shows
+    G as T and the second C as A. The machine does not know which mate it reads, so its errors show the opposite as often. Only
+    the excess counts, however many errors there are."""
+    flip, letters, errors = str.maketrans("ACGT", "TGCA"), Counter(), Counter()
+    for r in reads:
+        if r.flag & 0xF04 or not r.is_paired or r.mapping_quality < 20:
+            continue
+        dna, seq, q, back = ref[r.reference_name], r.query_sequence, r.query_qualities, r.is_reverse != r.is_read2
+        for i, j in r.get_aligned_pairs(matches_only=True):
+            if q[i] >= least and dna[j] != "N":
+                a, b = (dna[j].translate(flip), seq[i].translate(flip)) if back else (dna[j], seq[i])  # as the first mate would show it
+                letters[a] += 1
+                errors[a, b] += a != b
+    excess = 0
+    for a, b in DAMAGE.values():
+        x, y = a.translate(flip), b.translate(flip)
+        excess += max(0, errors[a, b] - errors[x, y] * letters[a] / max(1, letters[x]))
+    return excess / max(1, sum(errors.values()))
+
+
 ARCHIVE = "https://www.ebi.ac.uk/ena/portal/api/search"
 FIELDS = "run_accession,study_accession,tax_id,sample_accession,instrument_model,library_name,library_selection,library_construction_protocol,center_name,scientific_name,strain,read_count,base_count,first_public"
 # Haploid or fully inbred strains with a complete reference, so every difference is an error.
 STRAINS = {511145: "U00096.3", 83333: "U00096.3", 559292: "R64-1-1", 208964: "AE004091.2", 83332: "AL123456.3", 316435: "CP022686.1", 284812: "ASM294v2", 224308: "AL009126.3",
            93061: "CP000253.1", 99287: "AE006468.2", 160488: "AE015451.2", 469008: "CP001509.3", 565050: "CP001340.1"}
+# Further ones, for a platform whose independent runs are all given out. They serve for training only.
+FURTHER = {679895: "CP009273.1", 316407: "AP009048.1", 413997: "CP000819.1", 243277: "GCF_000006745.1", 169963: "AL591824.1", 367830: "CP000255.1", 246196: "CP000480.1", 208963: "CP000438.1", 192222: "AL111168.1",
+           85962: "AE000511.1", 171101: "AE007317.1", 170187: "AE005672.3", 373153: "CP000410.2", 300852: "GCF_000091545.1", 243230: "GCF_000008565.1", 1140: "CP000100.1", 1148: "BA000022.2", 100226: "AL645882.2",
+           272634: "U00089.2", 226186: "AE015928.1"}
+FURTHER_NAMED = {(562, "BW25113"): "CP009273.1", (562, "W3110"): "AP009048.1", (562, "REL606"): "CP000819.1", (666, "N16961"): "GCF_000006745.1", (1639, "EGD-e"): "AL591824.1", (1280, "USA300"): "CP000255.1",
+                 (1772, "155"): "CP000480.1", (287, "PA14"): "CP000438.1", (197, "11168"): "AL111168.1", (210, "26695"): "AE000511.1", (1313, "TIGR4"): "AE005672.3", (1313, "D39"): "CP000410.2",
+                 (1902, "A3(2)"): "AL645882.2", (818, "5482"): "AE015928.1", (1148, "6803"): "BA000022.2"}
 # Many runs are filed under the species, with the strain in a field of its own.
 NAMED = {(562, "MG1655"): "U00096.3", (562, "Nissle"): "CP022686.1", (562, "BL21(DE3)"): "CP001509.3", (287, "PAO1"): "AE004091.2", (1773, "H37Rv"): "AL123456.3", (4932, "S288C"): "R64-1-1",
          (4896, "972"): "ASM294v2", (1423, "168"): "AL009126.3", (1280, "NCTC 8325"): "CP000253.1", (28901, "LT2"): "AE006468.2", (303, "KT2440"): "AE015451.2", (155892, "NA1000"): "CP001340.1"}
@@ -187,7 +221,7 @@ def reference(row):
     """Reference of the strain that the archive names."""
     if not row["tax_id"].isdigit():  # empty, or a mixture
         return None
-    return STRAINS.get(int(row["tax_id"])) or next((r for (t, s), r in NAMED.items() if str(t) == row["tax_id"] and s.lower() in row["strain"].lower()), None)
+    return {**STRAINS, **FURTHER}.get(int(row["tax_id"])) or next((r for (t, s), r in {**NAMED, **FURTHER_NAMED}.items() if str(t) == row["tax_id"] and s.lower() in row["strain"].lower()), None)
 
 
 def eligible(row, profile):
@@ -205,9 +239,9 @@ def eligible(row, profile):
     return None
 
 
-def draw(profile, wanted, seed="mimik-1", known=()):
+def draw(profile, wanted, seed="mimik-1", known=(), strains=STRAINS, named=NAMED):
     """Runs at random among all that fit, no matter how good they are. Returns them and the number refused for each reason."""
-    models, strains = " OR ".join(f'instrument_model="{m}"' for m in MODELS[profile]), " OR ".join([f"tax_eq({t})" for t in STRAINS] + [f'(tax_eq({t}) AND strain="*{s}*")' for t, s in NAMED])
+    models, strains = " OR ".join(f'instrument_model="{m}"' for m in MODELS[profile]), " OR ".join([f"tax_eq({t})" for t in strains] + [f'(tax_eq({t}) AND strain="*{s}*")' for t, s in named])
     query = dict(result="read_run", format="tsv", limit=0, fields=FIELDS, query=f'({models}) AND ({strains}) AND library_strategy="WGS" AND library_layout="PAIRED"')
     ask = urllib.request.Request(f"{ARCHIVE}?{urllib.parse.urlencode(query)}", headers={"User-Agent": "generic-client"})
     with urllib.request.urlopen(ask, timeout=120) as reply:
@@ -281,12 +315,26 @@ def main():
     if sys.argv[1:2] == ["measure"]:
         for run in sys.argv[2:]:
             print(run, json.dumps(measure(run)))
+    elif sys.argv[1:2] == ["damage"]:
+        import pysam
+        home = Path(sys.argv[2])
+        with pysam.FastaFile(str(home / "masked.fa")) as f:
+            ref = {n: f.fetch(n).upper() for n in f.references}
+        cells = json.loads((home / "cells.json").read_text()) if (home / "cells.json").exists() else {}
+        for bam in sorted(home.glob("*.bam")):
+            runs = defaultdict(list)
+            for r in pysam.AlignmentFile(str(bam)):
+                name = cells.get(r.query_name) or (r.query_name.split(":")[2] if r.query_name.count(":") > 4 else r.query_name.split(".")[0])
+                if len(runs[name]) < 30_000:
+                    runs[name].append(r)
+            for name, reads in sorted(runs.items()):
+                print(bam.stem, name, len(reads), f"{damage(reads, ref):.3f}", flush=True)
     elif sys.argv[1:2] == ["draw"]:
-        got, counts = draw(sys.argv[2], int(sys.argv[3]), known={r.get("study") for r in rows})
+        taken, further = {r[1] for d in book.get("draws", {}).values() for r in d["runs"]}, dict(strains=FURTHER, named=FURTHER_NAMED)
+        got, counts = draw(sys.argv[2], int(sys.argv[3]), known={r.get("study") for r in rows} | (taken if "further" in sys.argv else set()), **(further if "further" in sys.argv else {}))
         if sys.argv[4:] == ["keep"]:
             if sys.argv[2] in book.setdefault("draws", {}):
                 raise SystemExit("Already drawn. Drawing again until the runs look good would not be random")
-            taken = {r[1] for d in book["draws"].values() for r in d["runs"]}
             book["draws"][sys.argv[2]] = dict(seed="mimik-1", date=time.strftime("%Y-%m-%d"), **counts, runs=share([r for r in got if r["study_accession"] not in taken]))
             save(book)
         print(json.dumps(counts))

@@ -297,12 +297,6 @@
     "lab": "PRJDB9013, Tokyo Institute of Technology"
    },
    {
-    "run": "SRR33838381",
-    "reference": "bl21",
-    "flowcell": "M07053 LKWT3",
-    "lab": "PRJNA1272326"
-   },
-   {
     "run": "SRR9962839",
     "reference": "caulobacter",
     "flowcell": "names not kept",
@@ -313,6 +307,12 @@
     "reference": "ecoli",
     "flowcell": "names not kept",
     "lab": "PRJNA549801"
+   },
+   {
+    "run": "SRR5713464",
+    "reference": "ecoli",
+    "flowcell": "names not kept",
+    "lab": "PRJNA391026"
    }
   ],
   "valid": {

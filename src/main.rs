@@ -3,6 +3,7 @@ mod catalog;
 mod screen;
 
 use clap::{Parser, Subcommand};
+use mimik::character::FEWEST;
 use mimik::engine::{self, Out, Totals};
 use mimik::model::{Model, Profile};
 use mimik::problem::Problem;
@@ -43,6 +44,10 @@ enum Command {
         /// Reproduces the same reads at any thread count
         #[arg(long)]
         seed: Option<u64>,
+        /// Behave like a sequencing run of its own, another one for every seed. For many datasets whose variation matters. Without it
+        /// all are the same average run, which suits a single typical dataset
+        #[arg(long)]
+        vary_run: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -174,7 +179,7 @@ fn publish(files: Vec<Pending>) -> Result<()> {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Train { reference, bam, platform, output, seed, budget, common } => train(&reference, &bam, platform, output, Effort { seed, budget, ..Default::default() }, &common),
-        Command::Dna { reference, model, coverage, output, read_length, seed, common } => dna(&reference, &model, coverage, &output, read_length, seed, &common),
+        Command::Dna { reference, model, coverage, output, read_length, seed, vary_run, common } => dna(&reference, &model, coverage, &output, Wish { read_length, seed, vary_run }, &common),
         Command::Models { info } => {
             let text = match info { Some(which) => catalog::info(&which)?, None => catalog::list()? };
             // Whoever reads this may stop early, as `head` does.
@@ -256,12 +261,27 @@ fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf
     Ok(())
 }
 
-fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_length: Option<usize>, seed: Option<u64>, common: &Common) -> Result<()> {
+/// What a simulation may leave open.
+struct Wish {
+    read_length: Option<usize>,
+    seed: Option<u64>,
+    vary_run: bool,
+}
+
+fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, wish: Wish, common: &Common) -> Result<()> {
+    let Wish { read_length, seed, vary_run } = wish;
     let clock = Instant::now();
     let mut screen = Screen::new(common.quiet);
     let mut inputs: Vec<&Path> = reference.iter().map(|p| p.as_path()).collect();
     inputs.push(path);
-    let model = Model::load(path)?;
+    let mut model = Model::load(path)?;
+    let seed = seed.unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
+    });
+    if vary_run {
+        model.vary(seed).map_err(|e| Problem::new("This model cannot vary the run").fact("Model", file_name(path)).cause(e)
+            .fact("Runs known", model.runs.len()).fact("Needed", FEWEST).advice("Leave out --vary-run to get the average run, or use another model. `mimik models --info MODEL` tells which can."))?;
+    }
     let (platform, layout, length) = match &model.profile {
         Profile::Illumina(m) => {
             let n = read_length.unwrap_or(m.lengths[0]);
@@ -280,9 +300,6 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     let names = if length > 0 { vec![format!("{output}_R1.fastq.gz"), format!("{output}_R2.fastq.gz")] } else { vec![format!("{output}.fastq.gz")] };
     let pending = names.iter().map(|n| Pending::new(n.into(), &inputs, common.overwrite)).collect::<Result<Vec<_>>>()?;
     limits(common)?;
-    let seed = seed.unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64)
-    });
     memory::references(reference)?;
     screen.table(TITLE, &[("Model", screen.join(&[vec![catalog::title(&model, path)], layout].concat()))]);
     let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
@@ -295,7 +312,9 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     let mut rows = vec![("Reference", screen.join(&about))];
     let (contigs, lost) = genome.left_out;
     if contigs + lost > 0 { rows.push(("Left out", format!("{} sequences, {} ({:.1}%)", count(contigs as u64), bases(lost as f64), 100.0 * genome.missing()))) }
-    rows.extend([("Coverage", format!("{coverage}{}", screen.times())), ("Threads", rayon::current_num_threads().to_string()), ("Seed", seed.to_string()), ("Output", names.join(", "))]);
+    rows.extend([("Coverage", format!("{coverage}{}", screen.times())), ("Threads", rayon::current_num_threads().to_string()), ("Seed", seed.to_string())]);
+    if vary_run { rows.push(("Run", "one of its own, drawn with the seed".into())) }
+    rows.push(("Output", names.join(", ")));
     screen.table("", &rows);
     if genome.missing() >= 0.01 {
         screen.warn(&format!("{:.1}% of the known bases yield no reads ({} sequences are left out). They lie in stretches shorter than {} bases, and count for neither depth nor reads.",
