@@ -55,38 +55,63 @@ impl Totals {
     }
 }
 
+/// A stretch of known bases, long enough to be read.
 pub struct Place<'a> {
     pub hap: usize,
     /// Number that stands for the contig name.
     pub key: u64,
     pub contig: &'a Contig,
-    /// Longest stretch without unknown bases.
-    pub longest: usize,
+    /// Where it starts in the contig, and its length.
+    pub start: usize,
+    pub len: usize,
 }
 
-/// What a simulation can read: stretches of known bases that hold the shortest usable read. Contigs are drawn by these
-/// bases, and depth means depth over them. Everything else is left out of both.
+impl Place<'_> {
+    /// Start of `n` bases, all places alike.
+    pub fn anywhere(&self, n: usize, rng: &mut Rng) -> usize { self.start + rng.below(self.len - n + 1) }
+
+    /// Start of `n` bases that `keep` accepts. Where it accepts few, one is drawn without asking.
+    pub fn accepted(&self, n: usize, rng: &mut Rng, keep: impl Fn(usize) -> f64) -> usize {
+        for _ in 0..40_000 {
+            let s = self.anywhere(n, rng);
+            if rng.unit() < keep(s) { return s }
+        }
+        self.anywhere(n, rng)
+    }
+}
+
+/// What a simulation can read: stretches of known bases that hold the shortest usable read. Depth means depth over them.
+/// Everything else is left out of both the reads and the depth.
 pub struct Genome<'a> {
     pub places: Vec<Place<'a>>,
+    /// Running sum of the shares by which stretches are drawn.
     ends: Vec<usize>,
     /// Bases per haplotype that can be read.
     pub size: f64,
+    /// The same, had all stretches been long. A short one holds shorter molecules, so it counts for more.
+    pub share: f64,
     pub shortest: usize,
     /// Sequences that yield no read at all, and all known bases that cannot be read.
     pub left_out: (usize, usize),
 }
 
 impl<'a> Genome<'a> {
-    pub fn new(haplotypes: &'a [Vec<Contig>], shortest: usize) -> Result<Self> {
-        let (mut places, mut ends, mut sum, mut left_out) = (Vec::new(), Vec::new(), 0, (0, 0));
+    /// `mean` gives the bases that a molecule shows on average if it comes from a stretch of some length. It must not
+    /// change any more once a stretch holds the longest molecule.
+    pub fn new(haplotypes: &'a [Vec<Contig>], shortest: usize, mean: impl Fn(usize) -> f64) -> Result<Self> {
+        let (mut places, mut ends, mut sum, mut size, mut left_out) = (Vec::new(), Vec::new(), 0, 0, (0, 0));
+        let usual = mean(usize::MAX);
         for (hap, contigs) in haplotypes.iter().enumerate() {
             for contig in contigs {
-                let n = contig.usable(shortest);
-                left_out = (left_out.0 + (n == 0) as usize, left_out.1 + contig.usable(1) - n);
-                if n == 0 { continue }
-                sum += n;
-                places.push(Place { hap: hap + 1, key: crate::uneven::name(&contig.name), contig, longest: contig.longest() });
-                ends.push(sum);
+                let (key, before) = (crate::uneven::name(&contig.name), places.len());
+                for r in &contig.known {
+                    if r.len() < shortest { left_out.1 += r.len(); continue }
+                    size += r.len();
+                    sum += (r.len() as f64 * (usual / mean(r.len()))).round() as usize;
+                    places.push(Place { hap: hap + 1, key, contig, start: r.start, len: r.len() });
+                    ends.push(sum);
+                }
+                left_out.0 += (places.len() == before) as usize;
             }
         }
         if places.is_empty() {
@@ -95,13 +120,14 @@ impl<'a> Genome<'a> {
                 .fact("Needed", format!("{shortest} known bases in a row")).fact("Longest found", format!("{longest} bases"))
                 .advice("Use a reference with longer sequences, or a model of shorter reads.").into());
         }
-        Ok(Genome { places, ends, size: sum as f64 / haplotypes.len() as f64, shortest, left_out })
+        let n = haplotypes.len() as f64;
+        Ok(Genome { places, ends, size: size as f64 / n, share: sum as f64 / n, shortest, left_out })
     }
 
     /// Share of all known bases that cannot be read.
     pub fn missing(&self) -> f64 {
         let out = self.left_out.1 as f64;
-        out / (out + *self.ends.last().unwrap() as f64)
+        out / (out + self.places.iter().map(|p| p.len).sum::<usize>() as f64)
     }
 
     pub fn index(&self, rng: &mut Rng) -> usize {
@@ -112,30 +138,6 @@ impl<'a> Genome<'a> {
     pub fn pick(&self, rng: &mut Rng) -> &Place<'a> {
         &self.places[self.index(rng)]
     }
-}
-
-/// Start of `n` known bases that `keep` accepts. Where few places fit, one of them is drawn without asking `keep`.
-pub fn start(contig: &Contig, n: usize, rng: &mut Rng, keep: impl Fn(usize) -> f64) -> Option<usize> {
-    for _ in 0..40_000 {
-        let s = rng.below(contig.seq.len() - n + 1);
-        if rng.unit() < keep(s) && contig.all_known(s..s + n) { return Some(s) }
-    }
-    any(contig, n, rng)
-}
-
-/// Start of `n` known bases, all places alike.
-pub fn anywhere(contig: &Contig, n: usize, rng: &mut Rng) -> Option<usize> {
-    for _ in 0..100 {
-        let s = rng.below(contig.seq.len() - n + 1);
-        if contig.all_known(s..s + n) { return Some(s) }
-    }
-    any(contig, n, rng)
-}
-
-fn any(contig: &Contig, n: usize, rng: &mut Rng) -> Option<usize> {
-    let fits = contig.places(n);
-    if fits == 0 { return None }
-    contig.place(n, rng.below(fits))
 }
 
 /// Concatenated gzip members form one valid file.
@@ -239,10 +241,14 @@ mod tests {
     fn reads_start_only_where_all_bases_are_known() {
         let mut seq = vec![b'N'; 100_000];
         seq[50_000..50_010].copy_from_slice(b"ACGTACGTAC");
+        seq[70_000..70_004].copy_from_slice(b"ACGT");
+        let haplotypes = [vec![Contig::new("x".into(), seq)]];
+        let g = Genome::new(&haplotypes, 8, |_| 8.0).unwrap();
         let mut rng = Rng::new(1, 1);
-        let contig = Contig::new("x".into(), seq);
-        for _ in 0..3 { assert!((50_000..=50_002).contains(&start(&contig, 8, &mut rng, |_| 0.0).unwrap())) }
-        assert_eq!(start(&contig, 11, &mut rng, |_| 1.0), None);
+        // Molecules shorter than a read still stay out of what is left out.
+        for n in 1..=10 {
+            for keep in [0.0, 1.0] { for _ in 0..3 { assert!((50_000..=50_010 - n).contains(&g.pick(&mut rng).accepted(n, &mut rng, |_| keep))) } }
+        }
     }
 
     /// Collects what is written.
@@ -300,17 +306,21 @@ mod tests {
         let contig = |name: &str, seq: &[u8]| Contig::new(name.into(), seq.to_vec());
         // Stretches of 4 and 6 bases, a contig that is too short, one of gaps only, and one whose bases are too scattered.
         let one = || vec![contig("a", b"ACGTNACGTACNN"), contig("short", b"ACG"), contig("gap", b"NNNNNNNNN"), contig("bits", b"ACNGTNACNGTNAC")];
-        let two = vec![contig("a", b"ACGTACGTAC"), contig("b", b"ACGTACGT")];
+        let two = vec![contig("a", b"ACGTACGTAC"), contig("b", b"ACGTACGTNNACGTA")];
         let haplotypes = [one(), two];
-        let g = Genome::new(&haplotypes, 5).unwrap();
-        assert_eq!(g.places.iter().map(|p| (p.hap, &p.contig.name[..], p.longest)).collect::<Vec<_>>(), [(1, "a", 6), (2, "a", 10), (2, "b", 8)]);
-        assert_eq!((g.size, g.left_out), ((6.0 + 18.0) / 2.0, (3, 4 + 3 + 10)));
-        assert!((g.missing() - 17.0 / 41.0).abs() < 1e-12);
-        // Every contig is drawn as often as its share of the bases that count.
-        let (mut rng, mut seen) = (Rng::new(1, 2), [0; 3]);
-        for _ in 0..24_000 { seen[g.index(&mut rng)] += 1 }
-        assert!(seen.iter().zip([6_000, 10_000, 8_000]).all(|(&n, x)| (n as i32 - x).abs() < 400), "{seen:?}");
+        let g = Genome::new(&haplotypes, 5, |_| 5.0).unwrap();
+        let places = |g: &Genome| g.places.iter().map(|p| (p.hap, p.contig.name.clone(), p.start, p.len)).collect::<Vec<_>>();
+        assert_eq!(places(&g), [(1, "a".into(), 5, 6), (2, "a".into(), 0, 10), (2, "b".into(), 0, 8), (2, "b".into(), 10, 5)]);
+        assert_eq!((g.size, g.share, g.left_out), ((6.0 + 23.0) / 2.0, (6.0 + 23.0) / 2.0, (3, 4 + 3 + 10)));
+        assert!((g.missing() - 17.0 / 46.0).abs() < 1e-12);
+        // Every stretch is drawn as often as its share of the bases, and more often where molecules must be shorter.
+        let drawn = |g: &Genome| { let (mut rng, mut seen) = (Rng::new(1, 2), [0; 4]); for _ in 0..29_000 { seen[g.index(&mut rng)] += 1 } seen };
+        let near = |seen: [i32; 4], want: [i32; 4]| assert!(seen.iter().zip(want).all(|(n, x)| (n - x).abs() < 400), "{seen:?}");
+        near(drawn(&g), [6_000, 10_000, 8_000, 5_000]);
+        let g = Genome::new(&haplotypes, 5, |n| n.min(10) as f64).unwrap();
+        near(drawn(&g), [7_250; 4]);
+        assert_eq!((g.size, g.share), (14.5, 20.0));
         let scattered = [vec![contig("bits", b"ACNGT")]];
-        assert!(Genome::new(&scattered, 5).is_err());
+        assert!(Genome::new(&scattered, 5, |_| 5.0).is_err());
     }
 }

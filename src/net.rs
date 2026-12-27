@@ -704,8 +704,8 @@ impl<const H: usize> Net<H> {
     }
 
     /// Fits a network by gradient descent with moment estimates (Adam) and a rate that falls to 2%.
-    pub fn train(data: &Data, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(f64, Option<[f64; 2]>)) -> Self {
-        let mut rng = Rng::new(1, 0);
+    pub fn train(data: &Data, seed: u64, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(f64, Option<[f64; 2]>)) -> Self {
+        let mut rng = Rng::new(seed, 0);
         let mut net = Net::new(entries, extras, values, &mut rng);
         let size = net.weights.len();
         let (mut m, mut v) = (vec![0f32; size], vec![0f32; size]);
@@ -892,7 +892,7 @@ mod tests {
     fn learns_memory_and_writes_what_it_scores() {
         let mut rng = Rng::new(9, 0);
         let data = toy(&mut rng, 400, 60);
-        let net = Net::<32>::train(&data, 44, 8, 4, 100, |_, _| {});
+        let net = Net::<32>::train(&data, 1, 44, 8, 4, 100, |_, _| {});
         let [_, quality] = net.test(&data);
         // Repeats at 90% plus a quarter of the rest leave 0.35 nats, four equal values would cost 1.39.
         assert!(quality < 0.45, "{quality}");

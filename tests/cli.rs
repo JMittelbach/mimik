@@ -113,8 +113,50 @@ fn reads_have_the_requested_length_and_origin() {
         }
         for m in ["R1", "R2"] { assert!(unzip(&d.at(&format!("r{length}-1_{m}.fastq.gz"))) == unzip(&d.at(&format!("r{length}-3_{m}.fastq.gz"))), "threads change the reads") }
     }
-    let o = mimik(&d, "dna --reference g.fa --model m.mimik --coverage 1x --read-length 55 --output x");
-    assert!(!o.status.success() && said(&o).contains("Unsupported read length"));
+    // A length that was never learned gives the beginnings of the longest reads.
+    let mut m = perfect(vec![60, 59, 50], 200..300);
+    (m.lift, m.fall) = ([1.0; 2], vec![1.0; 2 * LEVELS * (FALLS + 1)]);
+    save(&d, "wrong.mimik", m);
+    for (n, coverage) in [(60, 6.0), (35, 3.5)] { assert!(mimik(&d, &format!("dna --reference g.fa --model wrong.mimik --coverage {coverage} --read-length {n} --seed 7 --output w{n}")).status.success()) }
+    for m in ["R1", "R2"] {
+        let [long, short] = [60, 35].map(|n| records(&d.at(&format!("w{n}_{m}.fastq.gz"))));
+        assert_eq!(long.len(), short.len());
+        assert!(long.iter().zip(&short).all(|(a, b)| a.seq[..35] == b.seq && a.qual[..35] == b.qual && b.end - b.start == 35));
+        assert!(short.iter().any(|x| x.seq != if x.plus { g[x.start..x.end].to_vec() } else { turned(&g[x.start..x.end]) }), "no errors to compare");
+    }
+    for n in [0, 61] {
+        let o = mimik(&d, &format!("dna --reference g.fa --model m.mimik --coverage 1x --read-length {n} --output x"));
+        assert!(!o.status.success() && said(&o).contains("Unsupported read length") && said(&o).contains("1 to 60 bp"), "{}", said(&o));
+    }
+}
+
+#[test]
+fn every_stretch_gets_its_depth() {
+    let d = Dir::new("stretches");
+    // Fragments may be shorter than a read, and must still not come from where reads do not fit.
+    save(&d, "m.mimik", perfect(vec![50], 20..300));
+    let sizes = [60_000, 40, 45, 60, 80, 120, 200, 5_000].map(|n| vec![n; (4_000 / n).max(1)]).concat();
+    let (mut seq, mut at) = (Vec::new(), Vec::new());
+    for (i, &n) in sizes.iter().enumerate() {
+        at.push(seq.len()..seq.len() + n);
+        seq.extend(genome(n, i as u64));
+        seq.extend([b'N'; 7]);
+    }
+    fs::write(d.at("g.fa"), [b">c\n", &seq[..], b"\n"].concat()).unwrap();
+    let o = mimik(&d, "dna --reference g.fa --model m.mimik --coverage 200x --seed 5 --output r");
+    assert!(o.status.success() && (stated(&o) - 200.0).abs() < 2.0, "{}", said(&o));
+    let mut bases = std::collections::BTreeMap::<usize, [usize; 2]>::new();
+    at.iter().for_each(|r| bases.entry(r.len()).or_default()[1] += r.len());
+    for m in ["R1", "R2"] {
+        for x in records(&d.at(&format!("r_{m}.fastq.gz"))) {
+            let r = at.iter().find(|r| r.start <= x.start && x.end <= r.end).expect("a read across a gap");
+            bases.get_mut(&r.len()).unwrap()[0] += x.end - x.start;
+        }
+    }
+    for (n, [read, all]) in bases {
+        let depth = read as f64 / all as f64;
+        assert!((depth - if n < 50 { 0.0 } else { 200.0 }).abs() < 20.0, "{depth:.1}x on stretches of {n} bases");
+    }
 }
 
 #[test]
@@ -338,6 +380,13 @@ fn reads_that_show_nothing_change_nothing() {
     assert!(old.stretch == 500 && old.courses.is_empty());
     let o = mimik(&d, "dna --reference g.fa --model y.mimik --coverage 1x --output y");
     assert!(o.status.success(), "{}", said(&o));
+    // Even the lowest depth gives a file that can be read, with a word about it.
+    save(&d, "s.mimik", perfect(vec![50], 100..200));
+    for (model, files) in [("x", &["z.fastq.gz"][..]), ("s", &["z_R1.fastq.gz", "z_R2.fastq.gz"])] {
+        let o = mimik(&d, &format!("dna --reference g.fa --model {model}.mimik --coverage 0.000001 --output z --quiet"));
+        assert!(o.status.success() && said(&o).contains("instead of 0.000001"), "{}", said(&o));
+        for f in files { assert_eq!(records(&d.at(f)).len(), 1) }
+    }
     let cases: [&dyn Fn(&mut serde_json::Value); 5] = [
         &|v| v["format"] = 19.into(),
         &|v| v["format"] = 22.into(),
@@ -445,10 +494,10 @@ fn models_are_listed_and_described() {
     let o = list("models", &d.at("m"));
     let seen = rows(&o);
     assert!(o.status.success() && o.stderr.is_empty() && seen[0] == "MODEL PLATFORM READ LENGTH MODE", "{seen:?}");
-    for row in ["broken unreadable - -", "short Illumina 50–60 bp Paired", "told Illumina 70 bp Paired"] { assert!(seen.contains(&row.into()), "{row} {seen:?}") }
+    for row in ["broken unreadable - -", "short Illumina up to 60 bp Paired", "told Illumina up to 70 bp Paired"] { assert!(seen.contains(&row.into()), "{row} {seen:?}") }
     // By name and by path. What nobody recorded is said to be unknown.
     let told = rows(&list("models --info told", &d.at("m")));
-    assert!(["Test 1", "Instrument Test 1", "Chemistry not recorded", "Licence CC0", "Read lengths 2 x 70 bp (choose with --read-length)", "Model format 21"].iter().all(|x| told.contains(&x.to_string())), "{told:?}");
+    assert!(["Test 1", "Instrument Test 1", "Chemistry not recorded", "Licence CC0", "Read lengths up to 2 x 70 bp (choose with --read-length), learned from 70 bp", "Model format 21"].iter().all(|x| told.contains(&x.to_string())), "{told:?}");
     assert!(rows(&list("models --info m/short.mimik", &d.at("none"))).contains(&"Instrument not recorded".to_string()));
     let o = list("models --info nothing", &d.at("m"));
     assert!(o.status.code() == Some(1) && said(&o).contains("Unknown model") && said(&o).contains("short, told"), "{}", said(&o));
@@ -464,7 +513,7 @@ fn errors_name_the_cause_and_a_remedy() {
     fs::write(d.at("taken_R1.fastq.gz"), "mine").unwrap();
     save(&d, "m.mimik", perfect(vec![50, 40], 100..200));
     let cases = [
-        ("dna --reference g.fa --model m.mimik --coverage 1x --read-length 45 --output x", 1, "Error: Unsupported read length\n  Requested   45 bp\n  Model       m.mimik\n  Supported   40, 50 bp\n  Choose a supported length or omit --read-length to use the native 50 bp.\n"),
+        ("dna --reference g.fa --model m.mimik --coverage 1x --read-length 55 --output x", 1, "Error: Unsupported read length\n  Requested   55 bp\n  Model       m.mimik\n  Supported   1 to 50 bp\n  Choose a shorter length, omit --read-length for the longest, or use a model of longer reads.\n"),
         ("dna --reference no.fa --model m.mimik --coverage 1x --output x", 1, "Error: Cannot open the reference\n  File    no.fa\n  Cause   No such file or directory\n"),
         ("dna --reference twice.fa --model m.mimik --coverage 1x --output x", 1, "occurs twice"),
         ("dna --reference text.fa --model m.mimik --coverage 1x --output x", 1, "not FASTA"),

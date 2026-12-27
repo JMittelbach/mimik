@@ -75,14 +75,20 @@ pub struct Job<'a> {
     pub model: &'a Illumina,
     pub genome: &'a Genome<'a>,
     pub coverage: f64,
+    /// Cycles per mate, at most as many as the model learned.
     pub length: usize,
     pub seed: u64,
 }
 
-/// Genomic bases that a mate of `length` cycles shows on average. A shorter fragment leaves cycles to the adapter.
-fn yields(insert: &[f32], length: usize) -> f64 {
-    let sum = |f: &dyn Fn(usize) -> f64| insert.iter().enumerate().skip(1).map(|(i, &x)| f(i) * x as f64).sum::<f64>();
-    sum(&|i| i.min(length) as f64) / sum(&|_| 1.0)
+/// Genomic bases that a mate of `length` cycles shows on average, by the length of the stretch that fragments come from.
+/// A shorter fragment leaves cycles to the adapter. The last entry holds for all longer stretches.
+pub fn yields(insert: &[f32], length: usize) -> Vec<f64> {
+    let (mut sum, mut all) = (0.0, 0.0);
+    insert.iter().enumerate().map(|(i, &x)| {
+        if i > 0 { sum += i.min(length) as f64 * x as f64; all += x as f64 }
+        // Where no fragment fits, the whole stretch is one.
+        if all > 0.0 { sum / all } else { i.min(length) as f64 }
+    }).collect()
 }
 
 /// Pairs that give this depth, where a mate shows `bases` genomic bases on average.
@@ -93,7 +99,7 @@ fn pairs(size: f64, coverage: f64, bases: f64) -> u64 {
 pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Totals> {
     let m = job.model;
     let tables = Tables::new(m);
-    let total = pairs(job.genome.size, job.coverage, yields(&m.insert, job.length));
+    let total = pairs(job.genome.share, job.coverage, *yields(&m.insert, job.length).last().unwrap());
     // Small jobs need small blocks, or threads run out of work before the end. The size must not depend on the number of
     // threads, as the compressed files would.
     let size = (total / 256).clamp(BLOCK / 16, BLOCK);
@@ -144,18 +150,16 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
 fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result<(&'a engine::Place<'a>, usize, usize), Problem> {
     for _ in 0..100_000 {
         let place = job.genome.pick(rng);
-        let contig = place.contig;
         let mut size = t.fragment(rng);
         if size == 0 { continue }
-        // A short contig supplies the fragments that fit, or itself as a whole. Otherwise its share would go to longer ones.
-        if size > place.longest { size = t.shorter(place.longest, rng).unwrap_or(place.longest) }
-        // A gap means another try on the same contig, or contigs with gaps would get less than their share.
-        let start = engine::anywhere(contig, size, rng).unwrap();
+        // A short stretch supplies the fragments that fit, or itself as a whole. Otherwise its share would go to longer ones.
+        if size > place.len { size = t.shorter(place.len, rng).unwrap_or(place.len) }
+        let start = place.anywhere(size, rng);
         // Cheaper than looking at the sequence, so it comes first.
         if rng.unit() >= uneven::keep(&job.model.uneven, place.key, start + size / 2) {
             continue;
         }
-        let seq = &contig.seq[start..start + size];
+        let seq = &place.contig.seq[start..start + size];
         if rng.unit() < t.gc[gc_percent(seq).unwrap_or(50)] as f64 {
             return Ok((place, start, size));
         }
@@ -213,7 +217,9 @@ impl Mate {
         qual.clear();
         let class = t.clean.sample(mate * LEVELS + level, &mut rng);
         let part = t.fall.sample(mate * LEVELS + level, &mut rng);
-        let fall = if part < FALLS { ((part as f64 + rng.unit()) * length as f64 / FALLS as f64) as usize } else { length };
+        // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
+        let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
+        let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
         *self = Mate { rng, mate, level, class, fall, template, trio, run, real, seq, qual, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
@@ -307,13 +313,13 @@ pub const AGREE: usize = 16_000;
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
 /// as errors gather at late cycles. Also counts bases like `Illumina::tilt`. The agreement is left out unless `wanted`, as
 /// sorting all readings takes time and memory.
-pub fn agreement(m: &Illumina, reference: &[Contig], wanted: bool) -> (Option<Agreement>, Vec<u64>) {
+pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) -> (Option<Agreement>, Vec<u64>) {
     let (t, length) = (Tables::new(m), m.lengths[0]);
     let total: usize = reference.iter().map(|c| c.seq.len()).sum();
     let k = m.alphabet.len();
     let values: [usize; 256] = std::array::from_fn(|x| m.alphabet.iter().position(|q| *q as usize + 33 == x).unwrap_or(0));
     let parts = (0..AGREE).into_par_iter().map(|i| {
-        let (mut rng, mut mates, mut starts) = (Rng::new(3, i as u64), Vec::new(), Vec::new());
+        let (mut rng, mut mates, mut starts) = (Rng::new(seed, i as u64), Vec::new(), Vec::new());
         let mut x = rng.below(total);
         let seq = &reference.iter().find(|c| { let n = c.seq.len(); if x < n { true } else { x -= n; false } }).unwrap().seq;
         let (mate, plus) = (rng.below(2), rng.below(2) == 0);
@@ -360,6 +366,8 @@ mod tests {
         // Fragments of 50 and 150 bases in equal number. Length zero cannot occur.
         let mut insert = vec![0.0; 151];
         (insert[0], insert[50], insert[150]) = (5.0, 1.0, 1.0);
-        assert_eq!((yields(&insert, 100), yields(&insert, 40), yields(&insert, 200)), (75.0, 40.0, 100.0));
+        assert_eq!([100, 40, 200].map(|n| *yields(&insert, n).last().unwrap()), [75.0, 40.0, 100.0]);
+        // A stretch of 60 bases gives only the shorter ones, one of 30 bases itself.
+        assert_eq!([30, 60, 149].map(|n| yields(&insert, 100)[n]), [30.0, 50.0, 50.0]);
     }
 }

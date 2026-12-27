@@ -2,8 +2,9 @@ use crate::bam::MAX_PHRED;
 use crate::engine::unwritten;
 use crate::illumina::Illumina;
 use crate::long::Long;
+use crate::net::Data;
 use crate::problem::Problem;
-use crate::Result;
+use crate::{Effort, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::de::{value::MapAccessDeserializer, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,41 @@ pub struct Model {
     pub mimik: String,
     #[serde(skip_serializing_if = "About::is_empty")]
     pub about: About,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
     pub profile: Profile,
+}
+
+/// How a model was trained and what its network saw. Simulation does not use it.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Made {
+    pub seed: u64,
+    pub budget: f64,
+    /// Whether quality follows the courses of real reads.
+    pub guided: bool,
+    /// Cycles or homopolymer runs that the network learned from, and those whose errors are certain.
+    pub places: u64,
+    pub certain: u64,
+    /// Pieces of reads that they lie in, with the length that a tenth, half and nine tenths of them do not exceed.
+    pub pieces: u64,
+    pub lengths: [u32; 3],
+    /// Mean loss of errors and of qualities, by quality, on reads of a run that took no part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<[f64; 2]>,
+}
+
+impl Made {
+    pub fn of(data: &Data, effort: &Effort) -> Self {
+        let mut n: Vec<u32> = data.starts.windows(2).map(|x| x[1] - x[0]).filter(|&n| n > 0).collect();
+        n.sort_unstable();
+        let at = |share: f64| n.get((share * n.len() as f64) as usize).copied().unwrap_or(0);
+        Made {
+            seed: effort.seed, budget: effort.budget, guided: effort.guided, unseen: None,
+            places: n.iter().map(|&x| x as u64).sum(), certain: data.ticks.iter().filter(|t| t.known).count() as u64,
+            pieces: n.len() as u64, lengths: [at(0.1), at(0.5), at(0.9)],
+        }
+    }
 }
 
 /// Where a model comes from, as far as anybody told. Simulation does not use it.
@@ -60,7 +95,7 @@ pub enum Profile {
 
 impl Model {
     pub fn new(about: About, profile: Profile) -> Self {
-        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), about, profile }
+        Model { format: FORMAT, mimik: env!("CARGO_PKG_VERSION").into(), about, made: None, profile }
     }
 
     fn check(&self) -> std::result::Result<(), &'static str> {
@@ -113,7 +148,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("a model") }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Model, A::Error> {
-        let (mut format, mut mimik, mut about, mut profile) = (None, None, None, None);
+        let (mut format, mut mimik, mut about, mut made, mut profile) = (None, None, None, None, None);
         while let Some(key) = map.next_key::<String>()? {
             match &key[..] {
                 "format" => {
@@ -127,6 +162,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
                 }
                 "mimik" => mimik = Some(map.next_value()?),
                 "about" => about = Some(map.next_value()?),
+                "made" => made = map.next_value()?,
                 "profile" => profile = Some(map.next_value()?),
                 _ => { map.next_value::<IgnoredAny>()?; }
             }
@@ -135,6 +171,7 @@ impl<'de> Visitor<'de> for Reader<'_> {
             format: format.ok_or_else(|| A::Error::missing_field("format"))?,
             mimik: mimik.ok_or_else(|| A::Error::missing_field("mimik"))?,
             about: about.unwrap_or_default(),
+            made,
             profile: profile.ok_or_else(|| A::Error::missing_field("profile"))?,
         })
     }
@@ -180,6 +217,11 @@ fn tables<'de, D: Deserializer<'de>>(platform: &str, d: D) -> std::result::Resul
 /// Whether these are different Phred values in rising order.
 pub fn alphabet(values: &[u8]) -> bool {
     values.windows(2).all(|x| x[0] < x[1]) && values.last().is_some_and(|&q| q <= MAX_PHRED)
+}
+
+/// The closest entry of an alphabet for every quality.
+pub fn nearest(values: &[u8]) -> [usize; 94] {
+    std::array::from_fn(|q| (0..values.len()).min_by_key(|&i| values[i].abs_diff(q as u8)).unwrap_or(0))
 }
 
 /// Whether every row of a table can be drawn from.

@@ -13,7 +13,7 @@ pub struct Contig {
     pub name: String,
     pub seq: Vec<u8>,
     /// Stretches of known bases, in order.
-    known: Vec<Range<usize>>,
+    pub known: Vec<Range<usize>>,
 }
 
 impl Contig {
@@ -30,34 +30,12 @@ impl Contig {
         note(&mut self.known, &self.seq[at..], at);
     }
 
-    /// Known bases in stretches of at least this length.
-    pub fn usable(&self, shortest: usize) -> usize { self.known.iter().map(|r| r.len()).filter(|&n| n >= shortest).sum() }
-
     pub fn longest(&self) -> usize { self.known.iter().map(|r| r.len()).max().unwrap_or(0) }
-
-    /// Whether all bases of a range are known.
-    pub fn all_known(&self, r: Range<usize>) -> bool {
-        let i = self.known.partition_point(|k| k.end < r.end);
-        r.is_empty() || self.known.get(i).is_some_and(|k| k.start <= r.start)
-    }
-
-    /// Where the `i`th stretch of `n` known bases starts, counted over all places. None past the last one.
-    pub fn place(&self, n: usize, mut i: usize) -> Option<usize> {
-        self.known.iter().find_map(|k| {
-            let fits = (k.len() + 1).saturating_sub(n);
-            if i < fits { return Some(k.start + i) }
-            i -= fits;
-            None
-        })
-    }
-
-    /// Places where `n` known bases start.
-    pub fn places(&self, n: usize) -> usize { self.known.iter().map(|k| (k.len() + 1).saturating_sub(n)).sum() }
 
     /// Gaps of up to 50 bases that end before a known base, and the known bases.
     fn gaps(&self) -> (usize, usize) {
         let ends = std::iter::once(0).chain(self.known.iter().map(|k| k.end));
-        (ends.zip(&self.known).filter(|(end, k)| (1..=50).contains(&(k.start - end))).count(), self.usable(1))
+        (ends.zip(&self.known).filter(|(end, k)| (1..=50).contains(&(k.start - end))).count(), self.known.iter().map(|k| k.len()).sum())
     }
 }
 
@@ -172,15 +150,7 @@ mod tests {
         for line in ["nnAC", "GT", "", "acRgt", "NN", "A"] { c.add(line.as_bytes()) }
         assert_eq!((&c.seq[..], &c.known[..]), (&b"NNACGTACNGTNNA"[..], &[2..8, 9..11, 13..14][..]));
         assert_eq!(c.known, Contig::new("y".into(), c.seq.clone()).known);
-        assert_eq!(([1, 2, 3, 7].map(|n| c.usable(n)), c.longest(), c.gaps()), ([9, 8, 6, 0], 6, (3, 9)));
-        for a in 0..=14 {
-            for b in a..=14 { assert_eq!(c.all_known(a..b), !c.seq[a..b].contains(&b'N'), "{a}..{b}") }
-        }
-        for n in 1..8 {
-            let fits: Vec<usize> = (0..=14 - n).filter(|&a| c.all_known(a..a + n)).collect();
-            assert_eq!((0..=fits.len()).map_while(|i| c.place(n, i)).collect::<Vec<_>>(), fits);
-            assert_eq!(c.places(n), fits.len());
-        }
+        assert_eq!((c.longest(), c.gaps()), (6, (3, 9)));
     }
 
     #[test]

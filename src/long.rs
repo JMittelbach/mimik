@@ -7,14 +7,14 @@ use crate::bam::{info, mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::fasta::{code, complement, masks_variants, Contig};
 use crate::memory;
-use crate::model::{alphabet, chances, drawable};
+use crate::model::{alphabet, chances, drawable, nearest, Made};
 use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, PAD, PARTS, ROWS, SKIP, WIDTH, steer};
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
 use crate::uneven::{self, Middles};
 use crate::problem::Problem;
-use crate::{Report, Result};
+use crate::{Effort, Report, Result};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,10 @@ const MEMORY: usize = 64;
 /// Runs used to train the network and passes over them.
 pub const SAMPLE: f64 = 48e6;
 const ROUNDS: usize = 4;
+/// Shortest pieces of reads that the network learns from, in runs, unless the read is shorter. Only large data needs this limit.
+const LEAST: usize = 1000;
+/// Runs of an unseen run that the network is judged by.
+const UNSEEN: f64 = 6e6;
 /// Bases written in each of so many rounds to correct the frequencies of outcomes.
 const TRIALS: usize = 4_000_000;
 /// Size of the pieces written for that and the part that only warms up the memory. The network settles over the first
@@ -181,6 +185,22 @@ impl Long {
 
     fn length(&self, u: f64) -> f64 {
         self.shortest as f64 * (self.longest as f64 / self.shortest as f64).powf(u)
+    }
+
+    /// Mean length of molecules that are cut to the length of the stretch they come from.
+    pub fn yields(&self) -> impl Fn(usize) -> f64 {
+        let edges: Vec<f64> = (0..=LENGTHS).map(|i| self.length(i as f64 / LENGTHS as f64)).collect();
+        // Lengths are spread evenly in the logarithm within a bin.
+        let below = |from: f64, to: f64| if to > from { (to - from) / (to / from).ln() } else { from };
+        let bins: Vec<[f64; 4]> = edges.windows(2).zip(&self.lengths).map(|(e, &w)| [e[0], e[1], w as f64, below(e[0], e[1])]).collect();
+        let all: f64 = bins.iter().map(|x| x[2]).sum();
+        move |stretch| {
+            let n = stretch as f64;
+            bins.iter().map(|&[from, to, w, mean]| w * if n >= to { mean } else if n <= from { n } else {
+                let share = (n / from).ln() / (to / from).ln();
+                share * below(from, n) + (1.0 - share) * n
+            }).sum::<f64>() / all
+        }
     }
 }
 
@@ -384,8 +404,15 @@ fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)], size: usiz
 }
 
 /// A random piece with this share of `n` places. Pieces of all reads represent the few poor ones, which hold a large
-/// part of all errors, far better than a sample of whole reads.
-fn piece(n: usize, share: f64, rng: &mut Rng) -> Range<usize> {
+/// part of all errors, far better than a sample of whole reads. A piece shorter than `least` is left out or prolonged to that
+/// length, or to the whole read, such that every place still counts as often.
+fn piece(n: usize, share: f64, least: usize, rng: &mut Rng) -> Range<usize> {
+    let least = least.min(n);
+    if n as f64 * share < least as f64 {
+        if rng.unit() * least as f64 >= n as f64 * share { return 0..0 }
+        let start = rng.below(n - least + 1);
+        return start..start + least;
+    }
     let size = ((n as f64 * share + rng.unit()) as usize).min(n);
     let start = rng.below(n - size + 1);
     start..start + size
@@ -490,9 +517,8 @@ fn allele(s: &Step) -> Option<i64> {
     }
 }
 
-/// If `guided`, quality follows the courses of real reads over short stretches. That made ONT SUP reads harder to
-/// recognise, but PacBio reads worse, see STATUS.md.
-pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> Result<Long> {
+pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) -> Result<(Long, Made)> {
+    let (guided, budget) = (effort.guided, SAMPLE * effort.budget);
     let stretch = if guided { SHORT } else { WIDE };
     // Pass one finds read lengths, qualities and the read quality that marks the better 60%.
     let mut means = vec![0u64; 94 * 64];
@@ -518,8 +544,7 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
         return Err(Problem::new("The base qualities carry no information").file(bam).fact("Different values", alphabet.len()).advice("Use reads with real base qualities. PacBio CLR reads have none.").into());
     }
     memory::compare(2 * TRIALS, size_of::<(u32, u8)>())?;
-    let mut index = [0usize; 94];
-    alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
+    let index = nearest(&alphabet);
     let mut below = 0;
     let bar = means.iter().position(|&n| { below += n; below as f64 > 0.4 * total as f64 }).unwrap_or(0);
     let better = |r: &Read| (mean(r.aligned()) * 64.0) as usize > bar;
@@ -528,7 +553,7 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
     let mut local = vec![0u64; 94 * 64];
     let masked = masks_variants(reference);
     let (mut variants, mut covered, mut depth) = (HashSet::new(), Marks::new(reference), [0i32; 4]);
-    let sample = (1.4 * SAMPLE).min(aligned) as usize;
+    let sample = (1.4 * budget).min(aligned) as usize;
     let mut tiles = Tiles::<Pile>::new(reference, info(bam)?.sorted, memory::plan(reference, sample)?);
     let mut judge = |c: usize, i: usize, t: Option<&Pile>| {
         if t.is_none() && depth[0] + depth[1] < 8 { return }
@@ -580,8 +605,10 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
     lengths.sort_unstable();
     let spans: Vec<usize> = (1..SPANS).map(|i| lengths[i * lengths.len() / SPANS] as usize).collect();
     let mut quality = vec![0.1f32; SPANS * READS];
-    let keep = (SAMPLE * 1.35 / aligned).min(1.0);
-    let mut rng = Rng::new(1, 0);
+    let keep = (budget * 1.35 / aligned).min(1.0);
+    // The more data, the smaller the share of every read. Before the usual piece gets too short, fewer reads give one.
+    let least = if keep * aligned / 1.35 < LEAST as f64 * total as f64 { LEAST } else { 0 };
+    let mut rng = Rng::new(effort.seed, 0);
     let mut data = Data::with_room(sample);
     let mut lengths_seen = [[0u64; RUN + 1]; 4];
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
@@ -633,7 +660,7 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
             before = level;
         }
         if guided { courses[group].push(levels.iter().map(|&x| x as u8).collect()) }
-        let wanted = piece(steps.len(), keep, &mut rng);
+        let wanted = piece(steps.len(), keep, least, &mut rng);
         if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, k, (&levels, stretch), &[RUN; 4], wanted, &mut data) }
         let source = &seq[steps[0].start..steps[ends].start + steps[ends].len];
         let size = source.len().min(TRIAL);
@@ -680,10 +707,29 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
         t.rows[5] = (OWN + own / (RUN + 1) * (RUN + 1) + (own % (RUN + 1)).min(cap[own / (RUN + 1)])) as u16;
     }
     data.close();
-    let net = Net::train(&data, QUALITY + k + 1, TAGS + k + 1, k, ROUNDS, |share, loss| {
+    let mut made = Made::of(&data, effort);
+    let net = Net::train(&data, effort.seed, QUALITY + k + 1, TAGS + k + 1, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
+    if let Some(bam) = &effort.unseen {
+        let mut all = 0.0;
+        scan(bam, reference, false, |_| {}, |r| { if usable(r) { all += r.seq.len() as f64 } Ok(()) })?;
+        let mut unseen = Data::default();
+        scan(bam, reference, false, |x| report("Judging the network", x), |r| {
+            if !usable(r) { return Ok(()) }
+            let seq = &reference[r.contig].seq;
+            walk(r, seq, &mut steps, &mut bases);
+            let n = steps.len();
+            let known: Vec<bool> = (0..n).map(|j| j > 0 && j + 1 < n && steps[j - 1..=j + 1].iter().all(|s| code(s.base) < 4)).collect();
+            let levels: Vec<usize> = means_of(r, &steps, &bases, stretch).iter().map(|&x| part(&cuts, x)).collect();
+            let wanted = piece(n, (UNSEEN * 1.35 / all).min(1.0), LEAST, &mut rng);
+            if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, k, (&levels, stretch), &cap, wanted, &mut unseen) }
+            Ok(())
+        })?;
+        unseen.close();
+        made.unseen = Some(net.test(&unseen));
+    }
     for row in size.chunks_mut(SIZES).chain([&mut foreign[..]]) {
         row.iter_mut().enumerate().for_each(|(i, x)| *x += 1.0 / (i + 1).pow(2) as f32);
         normalise(row);
@@ -723,7 +769,7 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
                 // Poor reads are few and hold many errors, so groups are spread evenly instead of drawn.
                 let share = ((i * BLOCK + j) as f64 * 0.618_033_988_749_895).fract() as f32;
                 let part = Part { template: template.clone(), from: *from, length: *length, group: Some(model.group(*length, share)), ends: [true; 2] };
-                Pen { path: Some(Vec::with_capacity(template.len() + 1)), ..Pen::new(vec![part], Rng::new(2, (i * BLOCK + j) as u64)) }
+                Pen { path: Some(Vec::with_capacity(template.len() + 1)), ..Pen::new(vec![part], Rng::new(effort.seed.wrapping_add(1), (i * BLOCK + j) as u64)) }
             }).collect();
             let mut counts = Counts::new(k);
             for (j, pen) in write(&model, &t, pens).into_iter().enumerate() {
@@ -737,7 +783,7 @@ pub fn train(bam: &Path, reference: &[Contig], guided: bool, report: Report) -> 
         agreement.correct(&Agreement::of(written.readings), 0.5, &mut model.site);
     }
     report("Comparing with real reads", 1.0);
-    Ok(model)
+    Ok((model, made))
 }
 
 /// Reads written together. A read has its own random numbers and does not depend on the others.
@@ -782,13 +828,14 @@ pub fn run(job: &Job, out: &mut [Out], progress: impl FnMut(f64)) -> Result<Tota
     let places = job.genome;
     // Choosing every molecule first fixes the exact depth independently of threads.
     let lengths = Alias::new(&m.lengths, LENGTHS);
-    let target = (job.coverage * job.genome.size).round() as u64;
+    // One read is the least that can be written, however low the depth.
+    let target = ((job.coverage * job.genome.size).round() as u64).max(1);
     let mut rng = Rng::new(job.seed, u64::MAX);
     let (mut plan, mut sum) = (Vec::new(), 0u64);
     while sum < target {
         let place = places.index(&mut rng);
         let n = m.length((lengths.sample(0, &mut rng) as f64 + rng.unit()) / LENGTHS as f64) as usize;
-        let n = n.clamp(1, places.places[place].longest);
+        let n = n.clamp(1, places.places[place].len);
         // The last read is kept when that brings the total closer.
         if sum + n as u64 / 2 > target && !plan.is_empty() { break }
         sum += n as u64;
@@ -829,8 +876,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         let fold = (rng.unit() < m.fold as f64).then(|| m.folds[rng.below(m.folds.len())]);
         let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
         let whole = &place.contig.seq;
-        let start = engine::start(place.contig, n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2))
-            .ok_or_else(|| Problem::new("Found no place for a read").fact("Read", format!("{n} bases")).fact("Sequence", &place.contig.name).advice("Remove sequences that consist mostly of unknown bases."))?;
+        let start = place.accepted(n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2));
         let forward = rng.next() >> 63 == 0;
         let mut template = whole[start..start + n].to_vec();
         if !forward { flip(&mut template) }
@@ -1279,10 +1325,16 @@ mod tests {
     #[test]
     fn pieces_have_the_right_share() {
         let mut rng = Rng::new(6, 0);
-        let all: Vec<_> = (0..20_000).map(|_| piece(7, 0.2, &mut rng)).collect();
+        let all: Vec<_> = (0..20_000).map(|_| piece(7, 0.2, 0, &mut rng)).collect();
         assert!(all.iter().all(|x| x.end <= 7));
         assert!((all.iter().map(|x| x.len()).sum::<usize>() as f64 / 20_000.0 - 1.4).abs() < 0.02);
-        assert_eq!(piece(7, 1.0, &mut rng), 0..7);
+        assert_eq!(piece(7, 1.0, 0, &mut rng), 0..7);
+        // With a limit, fewer reads give longer pieces and the share of all places stays. Long reads are cut as before.
+        for (n, share, sizes) in [(5000, 0.01, [0, 400]), (300, 0.01, [0, 300]), (50_000, 0.01, [500, 501])] {
+            let all: Vec<_> = (0..200_000).map(|_| piece(n, share, 400, &mut rng).len()).collect();
+            assert!(all.iter().all(|x| sizes.contains(x)), "{n}");
+            assert!((all.iter().sum::<usize>() as f64 / 200_000.0 / (n as f64 * share) - 1.0).abs() < 0.03, "{n}");
+        }
     }
 
     #[test]

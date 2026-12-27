@@ -9,7 +9,8 @@ use crate::site::{self, Agreement, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
 use crate::uneven::{self, Middles};
 use crate::problem::Problem;
-use crate::{Report, Result};
+use crate::model::{nearest, Made};
+use crate::{Effort, Report, Result};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,6 +19,8 @@ const MIN_DEPTH: u16 = 10;
 /// Cycles used to train the network and passes over them.
 pub const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
+/// Cycles of an unseen run that the network is judged by.
+const UNSEEN: f64 = 3e6;
 /// Rounds that compare written reads with real ones.
 const CORRECTIONS: usize = 8;
 /// Shortest clip that counts as a collapse.
@@ -47,7 +50,71 @@ fn reliable(r: &Read) -> bool {
     r.inward && r.mapq >= 30 && !r.hard
 }
 
-pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumina> {
+/// Turns reads into cycles that the network learns from.
+struct Lesson<'a> {
+    reference: &'a [Contig],
+    adapter: &'a [Vec<u8>; 2],
+    /// Whether adapter trimming spoiled the last cycle of a mate.
+    cut: [bool; 2],
+    cycles: usize,
+    values: usize,
+    index: [usize; 94],
+    template: Vec<u8>,
+    trio: Vec<u8>,
+    path: Vec<Cycle>,
+}
+
+impl Lesson<'_> {
+    /// Adds all cycles of a read of this level. From `wrong_end` on it resembles the reference no more, and at `fallen` it
+    /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the class
+    /// of the read by its errors, where enough of it is known.
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, r: &Read, level: usize, wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
+        let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
+        origin(r, seq, &mut self.template);
+        extend(&mut self.template, &self.adapter[r.mate], len);
+        trios(&self.template, &mut self.trio);
+        follow(r, &mut self.path);
+        data.starts.push(data.ticks.len() as u32);
+        let (mut last, mut before) = ([k; 2], Call::Right);
+        let (begin, mut errors, mut checked) = (data.ticks.len(), 0, 0);
+        let at0 = first_base(r);
+        for (t, s) in self.path.iter().enumerate() {
+            let i = if r.reverse { len - 1 - t } else { t };
+            let q = self.index[r.qual[i] as usize];
+            let b = code(if r.reverse { complement(r.seq[i]) } else { r.seq[i] });
+            let due = code(*self.template.get(s.at).unwrap_or(&b'A'));
+            let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
+            // Clipped ends count only where they still resemble the reference.
+            let known = !(self.cut[r.mate] && t + 1 == self.cycles) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
+                && site > 0 && (site as usize) + 1 < seq.len() && !excluded(site as usize);
+            let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
+            errors += (known && t < fallen && call == Call::Wrong) as usize;
+            checked += (known && t < fallen) as usize;
+            if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
+            data.ticks.push(Tick {
+                rows: rows(&self.trio, s.at, t, r.mate, level, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k), outcome: [3, b.min(3) as u8, 0], known,
+                at: data.marks.len() as u32,
+            });
+            data.sites.push(site::note(site::key(&self.template, s.at, 1, false), due));
+            data.marks.push(Mark { extra: extra(call, b % 4), value: q as u8 });
+            last = [q, last[0]];
+            before = call;
+        }
+        (checked * 10 >= fallen * 9).then(|| {
+            let class = clean(errors);
+            // The class is the last row and was written as unknown.
+            data.ticks[begin..begin + fallen].iter_mut().for_each(|t| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
+            class
+        })
+    }
+}
+
+/// Cycle at which a read collapses, or its length. Shorter clips are single errors near the end.
+fn falls_at(wrong_end: usize, len: usize) -> usize { if wrong_end + SHORT <= len { wrong_end } else { len } }
+
+pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) -> Result<(Illumina, Made)> {
+    let budget = SAMPLE * effort.budget;
     // Pass one finds read lengths, quality levels and sites that look like variants.
     let mut lengths: HashMap<usize, u64> = HashMap::new();
     // Called bases in the middle and at the end of reads by mate and length.
@@ -58,7 +125,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
     let mut spans = vec![(usize::MAX, 0); reference.len()];
     let mut good = Marks::new(reference);
     let masked = masks_variants(reference);
-    let sample = (1.1 * SAMPLE) as usize;
+    let sample = (1.1 * budget) as usize;
     let room = memory::plan(reference, sample.min(memory::most_bases(bam)))?;
     let mut tiles = Tiles::<Pile>::new(reference, info(bam)?.sorted, room);
     let mut judge = |c: usize, i: usize, t: Option<&Pile>| for (j, &[d, a]) in t.iter().flat_map(|t| t.0.iter().enumerate()) {
@@ -121,8 +188,7 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
 
     let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
     let k = alphabet.len();
-    let mut index = [0usize; 94];
-    alphabet.iter().enumerate().for_each(|(i, &q)| index[q as usize] = i);
+    let index = nearest(&alphabet);
     let cuts = means.map(|h| split(&h, LEVELS));
     let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
 
@@ -131,10 +197,10 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
         !masked && (bad(p) || (p > 0 && bad(p - 1)) || bad((p + 1).min(reference[c].seq.len() - 1)))
     };
 
-    let keep = SAMPLE / (total as f64 * cycles as f64);
-    let mut rng = Rng::new(1, 0);
+    let keep = budget / (total as f64 * cycles as f64);
+    let mut rng = Rng::new(effort.seed, 0);
     let mut data = Data::with_room(sample.min(total as usize * cycles));
-    let (mut template, mut trio, mut path) = (Vec::new(), Vec::new(), Vec::new());
+    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), path: Vec::new() };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
@@ -175,45 +241,11 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
         }
         let seq = &reference[r.contig].seq;
         let wrong_end = collapsed(r, seq);
-        // Shorter clips are single errors near the end.
-        let fallen = if wrong_end + SHORT <= len { wrong_end } else { len };
+        let fallen = falls_at(wrong_end, len);
         if reliable(r) { fall[(r.mate * LEVELS + c) * (FALLS + 1) + if fallen < len { fallen * FALLS / len } else { FALLS }] += 1.0 }
         if rng.unit() < keep {
-            origin(r, seq, &mut template);
-            extend(&mut template, &adapter[r.mate], len);
-            trios(&template, &mut trio);
-            follow(r, &mut path);
-            data.starts.push(data.ticks.len() as u32);
-            let (mut last, mut before) = ([k; 2], Call::Right);
-            let (begin, mut errors, mut checked) = (data.ticks.len(), 0, 0);
-            let at0 = first_base(r);
-            for (t, s) in path.iter().enumerate() {
-                let i = if r.reverse { len - 1 - t } else { t };
-                let q = index[r.qual[i] as usize];
-                let b = code(if r.reverse { complement(r.seq[i]) } else { r.seq[i] });
-                let due = code(*template.get(s.at).unwrap_or(&b'A'));
-                let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
-                // Clipped ends count only where they still resemble the reference.
-                let known = !(cut[r.mate] && t + 1 == cycles) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
-                    && site > 0 && (site as usize) + 1 < seq.len() && !excluded(r.contig, site as usize);
-                let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
-                errors += (known && t < fallen && call == Call::Wrong) as usize;
-                checked += (known && t < fallen) as usize;
-                if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
-                data.ticks.push(Tick {
-                    rows: rows(&trio, s.at, t, r.mate, c, if t < fallen { CLEAN } else { FALLEN }, last, before, cycles, k), outcome: [3, b.min(3) as u8, 0], known,
-                    at: data.marks.len() as u32,
-                });
-                data.sites.push(site::note(site::key(&template, s.at, 1, false), due));
-                data.marks.push(Mark { extra: extra(call, b % 4), value: q as u8 });
-                last = [q, last[0]];
-                before = call;
-            }
-            if checked * 10 >= fallen * 9 {
-                let class = clean(errors);
+            if let Some(class) = lesson.add(r, c, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
                 classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
-                // The class is the last row and was written as unknown.
-                data.ticks[begin..begin + fallen].iter_mut().for_each(|t| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
             }
         }
         if !reliable(r) {
@@ -278,10 +310,25 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
     }
 
     data.close();
-    let mut net = Net::train(&data, entries(cycles, k), EXTRAS, k, ROUNDS, |share, loss| {
+    let mut made = Made::of(&data, effort);
+    let mut net = Net::train(&data, effort.seed, entries(cycles, k), EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
+    if let Some(bam) = &effort.unseen {
+        // Reads may be shorter than those the model learned from, but not longer.
+        let fits = |r: &Read| !r.hard && r.seq.len() <= cycles && r.seq.len() * 10 >= cycles * 9;
+        let (mut all, mut unseen, mut unused) = (0.0, Data::default(), vec![0u64; SLOTS * k]);
+        scan(bam, reference, true, |_| {}, |r| { if fits(r) { all += r.seq.len() as f64 } Ok(()) })?;
+        scan(bam, reference, true, |x| report("Judging the network", x), |r| {
+            if !fits(r) || rng.unit() >= UNSEEN / all { return Ok(()) }
+            let wrong_end = collapsed(r, &reference[r.contig].seq);
+            lesson.add(r, class(r), wrong_end, falls_at(wrong_end, r.seq.len()), |_| false, &mut unseen, &mut unused);
+            Ok(())
+        })?;
+        unseen.close();
+        made.unseen = Some(net.test(&unseen));
+    }
     // The last cycle taught nothing about errors, so it repeats the one before.
     for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
     classes.chunks_mut(CLEAN).for_each(normalise);
@@ -335,12 +382,12 @@ pub fn train(bam: &Path, reference: &[Contig], report: Report) -> Result<Illumin
     for round in 0..CORRECTIONS {
         report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
         // More steps would chase a target that bases of low quality, which are often wrong anyway, cannot reach.
-        let (written, counts) = agreement(&model, reference, round == 0);
+        let (written, counts) = agreement(&model, reference, effort.seed.wrapping_add(2), round == 0);
         if let Some(written) = written { real.correct(&written, 1.0, &mut model.site) }
         adjust(&mut model.lift, &mut model.tilt, &seen, &counts);
     }
     report("Comparing with real reads", 1.0);
-    Ok(model)
+    Ok((model, made))
 }
 
 /// Moves the factors towards as many wrong bases, and qualities of right and wrong ones, as real reads have.

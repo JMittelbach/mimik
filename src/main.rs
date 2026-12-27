@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use mimik::engine::{self, Out, Totals};
 use mimik::model::{Model, Profile};
 use mimik::problem::Problem;
-use mimik::{bam, fasta, illumina, long, memory, Result};
+use mimik::{bam, fasta, illumina, long, memory, Effort, Result};
 use screen::{bases, count, duration, Screen};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -37,7 +37,7 @@ enum Command {
         /// Output prefix
         #[arg(long)]
         output: String,
-        /// Illumina only. Bases per mate, limited to lengths seen in training
+        /// Illumina only. Bases per mate, up to the longest that the model learned, which is the default
         #[arg(long)]
         read_length: Option<usize>,
         /// Reproduces the same reads at any thread count
@@ -60,6 +60,12 @@ enum Command {
         /// New .mimik file
         #[arg(long)]
         output: PathBuf,
+        /// Another number gives another, equally good model. The same one repeats a training
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// How much the network learns from, times the usual amount. Time and memory grow with it
+        #[arg(long, default_value = "1", value_parser = budget)]
+        budget: f64,
         #[command(flatten)]
         common: Common,
     },
@@ -85,6 +91,10 @@ struct Common {
     /// Replace existing output files
     #[arg(long)]
     overwrite: bool,
+}
+
+fn budget(text: &str) -> std::result::Result<f64, String> {
+    text.parse::<f64>().ok().filter(|x| (0.01..=100.0).contains(x)).ok_or("use a number from 0.01 to 100".into())
 }
 
 fn coverage(text: &str) -> std::result::Result<f64, String> {
@@ -163,7 +173,7 @@ fn publish(files: Vec<Pending>) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Train { reference, bam, platform, output, common } => train(&reference, &bam, platform, output, &common),
+        Command::Train { reference, bam, platform, output, seed, budget, common } => train(&reference, &bam, platform, output, Effort { seed, budget, ..Default::default() }, &common),
         Command::Dna { reference, model, coverage, output, read_length, seed, common } => dna(&reference, &model, coverage, &output, read_length, seed, &common),
         Command::Models { info } => {
             let text = match info { Some(which) => catalog::info(&which)?, None => catalog::list()? };
@@ -194,7 +204,7 @@ fn spent(clock: Instant) -> Vec<(&'static str, String)> {
     memory::used().map(|x| ("Peak RAM", memory::show(x[1]))).into_iter().chain([("Elapsed", duration(clock.elapsed()))]).collect()
 }
 
-fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf, common: &Common) -> Result<()> {
+fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf, mut effort: Effort, common: &Common) -> Result<()> {
     let clock = Instant::now();
     let mut screen = Screen::new(common.quiet);
     if output.extension().is_none_or(|e| e != "mimik") {
@@ -222,24 +232,26 @@ fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf
         ("Threads", rayon::current_num_threads().to_string()), ("Output", output.display().to_string()),
     ]);
     screen.space();
-    memory::ahead(reference, genome, bam, sample as usize)?;
+    memory::ahead(reference, genome, bam, (sample * effort.budget) as usize)?;
+    effort.guided = name == "nanopore";
     screen.progress("Reading the reference", 0.0);
     let genome = fasta::read(reference)?;
     let mut report = |step: &'static str, share: f64| screen.progress(step, share);
-    let (profile, reads, identity) = if name == "illumina" {
-        let m = illumina::train::train(bam, &genome, &mut report)?;
+    let (profile, made, reads, identity) = if name == "illumina" {
+        let (m, made) = illumina::train::train(bam, &genome, &effort, &mut report)?;
         let (n, x) = (m.reads, m.mean_identity);
-        (Profile::Illumina(m), n, x)
+        (Profile::Illumina(m), made, n, x)
     } else {
-        let m = long::train(bam, &genome, name == "nanopore", &mut report)?;
+        let (m, made) = long::train(bam, &genome, &effort, &mut report)?;
         let (n, x) = (m.reads, m.mean_identity);
-        (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, n, x)
+        (if name == "pacbio" { Profile::Pacbio(m) } else { Profile::Nanopore(m) }, made, n, x)
     };
-    Model::new(about, profile).save(&pending.temp)?;
+    let network = catalog::made(&made);
+    Model { made: Some(made), ..Model::new(about, profile) }.save(&pending.temp)?;
     publish(vec![pending])?;
     screen.finish();
     screen.space();
-    let rows = [("Learned from", format!("{} reads", count(reads))), ("Mean identity", format!("{:.2}%", 100.0 * identity)), ("Saved", output.display().to_string())];
+    let rows = [("Learned from", format!("{} reads", count(reads))), ("Network saw", network), ("Mean identity", format!("{:.2}%", 100.0 * identity)), ("Saved", output.display().to_string())];
     screen.table("", &rows.into_iter().chain(spent(clock)).collect::<Vec<_>>());
     Ok(())
 }
@@ -253,10 +265,9 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     let (platform, layout, length) = match &model.profile {
         Profile::Illumina(m) => {
             let n = read_length.unwrap_or(m.lengths[0]);
-            if !m.lengths.contains(&n) {
-                let known: Vec<String> = m.lengths.iter().rev().map(|x| x.to_string()).collect();
-                return Err(Problem::new("Unsupported read length").fact("Requested", format!("{n} bp")).fact("Model", file_name(path)).fact("Supported", format!("{} bp", known.join(", ")))
-                    .advice(format!("Choose a supported length or omit --read-length to use the native {} bp.", m.lengths[0])).into());
+            if n == 0 || n > m.lengths[0] {
+                return Err(Problem::new("Unsupported read length").fact("Requested", format!("{n} bp")).fact("Model", file_name(path)).fact("Supported", format!("1 to {} bp", m.lengths[0]))
+                    .advice("Choose a shorter length, omit --read-length for the longest, or use a model of longer reads.").into());
             }
             ("Illumina", vec!["paired-end".into(), format!("2 {} {n} bp", screen.times())], n)
         }
@@ -275,8 +286,10 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     memory::references(reference)?;
     screen.table(TITLE, &[("Model", screen.join(&[vec![catalog::title(&model, path)], layout].concat()))]);
     let haplotypes = reference.iter().map(|p| fasta::read(p)).collect::<Result<Vec<_>>>()?;
-    let shortest = match &model.profile { Profile::Illumina(_) => length, Profile::Pacbio(m) | Profile::Nanopore(m) => m.needs() };
-    let genome = &engine::Genome::new(&haplotypes, shortest)?;
+    let genome = &match &model.profile {
+        Profile::Illumina(m) => { let x = illumina::simulate::yields(&m.insert, length); engine::Genome::new(&haplotypes, length, |n| x[n.min(x.len() - 1)]) }
+        Profile::Pacbio(m) | Profile::Nanopore(m) => engine::Genome::new(&haplotypes, m.needs(), m.yields()),
+    }?;
     let mut about = vec![reference.iter().map(|p| file_name(p)).collect::<Vec<_>>().join(", "), bases(genome.size)];
     if haplotypes.len() > 1 { about.push(format!("{} haplotypes", haplotypes.len())) }
     let mut rows = vec![("Reference", screen.join(&about))];
@@ -285,8 +298,8 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     rows.extend([("Coverage", format!("{coverage}{}", screen.times())), ("Threads", rayon::current_num_threads().to_string()), ("Seed", seed.to_string()), ("Output", names.join(", "))]);
     screen.table("", &rows);
     if genome.missing() >= 0.01 {
-        screen.warn(&format!("{:.1}% of the known bases yield no reads ({} sequences are left out). They lie in stretches shorter than {shortest} bases, and count for neither depth nor reads.",
-            100.0 * genome.missing(), count(contigs as u64)));
+        screen.warn(&format!("{:.1}% of the known bases yield no reads ({} sequences are left out). They lie in stretches shorter than {} bases, and count for neither depth nor reads.",
+            100.0 * genome.missing(), count(contigs as u64), genome.shortest));
     }
     screen.space();
     let mut out = pending.iter().map(|p| Ok(Box::new(BufWriter::new(File::create(&p.temp).map_err(engine::unwritten)?)) as Out)).collect::<Result<Vec<_>>>()?;
@@ -302,8 +315,12 @@ fn dna(reference: &[PathBuf], path: &Path, coverage: f64, output: &str, read_len
     publish(pending)?;
     screen.finish();
     screen.space();
+    let depth = totals.genomic as f64 / genome.size;
+    if (depth / coverage - 1.0).abs() > 0.05 {
+        screen.warn(&format!("The reads give {depth:.2}{0} instead of {coverage}{0}. The reference is so small that one read more or less changes a lot.", screen.times()));
+    }
     let mut rows = if length > 0 { vec![("Read pairs", count(totals.reads / 2)), ("Total reads", count(totals.reads))] } else { vec![("Total reads", count(totals.reads)), ("Read N50", bases(totals.n50() as f64))] };
-    rows.extend([("Coverage", format!("{:.2}{}", totals.genomic as f64 / genome.size, screen.times())), ("Mean identity", format!("{:.2}%", 100.0 * totals.mean_identity()))]);
+    rows.extend([("Coverage", format!("{depth:.2}{}", screen.times())), ("Mean identity", format!("{:.2}%", 100.0 * totals.mean_identity()))]);
     if totals.threads < rayon::current_num_threads() { rows.push(("Threads", format!("{}, as memory allowed no more", totals.threads))) }
     rows.extend(spent(clock));
     screen.table("", &rows);

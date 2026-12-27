@@ -184,6 +184,8 @@ version = "0.0.0"
 dependencies = [
  "mimik",
  "noodles",
+ "rayon",
+ "serde_json",
 ]
 
 [[package]]

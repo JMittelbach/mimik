@@ -3,7 +3,7 @@
 use crate::screen::{bases, count};
 use mimik::illumina::Illumina;
 use mimik::long::Long;
-use mimik::model::{Model, Profile};
+use mimik::model::{Made, Model, Profile};
 use mimik::problem::Problem;
 use mimik::Result;
 use std::path::{Path, PathBuf};
@@ -79,8 +79,7 @@ fn platform(p: &Profile) -> &'static str {
 fn span(p: &Profile) -> String {
     match p {
         Profile::Illumina(m) => {
-            let (most, least) = (m.lengths[0], m.lengths[m.lengths.len() - 1]);
-            if most == least { format!("{most} bp") } else { format!("{least}–{most} bp") }
+            format!("up to {} bp", m.lengths[0])
         }
         _ => "Variable".into(),
     }
@@ -100,6 +99,12 @@ pub fn title(m: &Model, path: &Path) -> String {
     m.about.instrument.clone().unwrap_or_else(|| path.file_stem().map_or(String::new(), |x| x.to_string_lossy().into_owned()))
 }
 
+/// What the network of a model learned from.
+pub fn made(m: &Made) -> String {
+    format!("{} positions in {} pieces of reads, half of them longer than {}. Errors are certain at {:.0}%. Seed {}, budget {}",
+        count(m.places), count(m.pieces), count(m.lengths[1] as u64), 100.0 * m.certain as f64 / m.places.max(1) as f64, m.seed, m.budget)
+}
+
 fn describe(path: &Path, m: &Model) -> String {
     let told = |x: &Option<String>| x.clone().unwrap_or_else(|| UNKNOWN.into());
     let mut rows = vec![
@@ -117,6 +122,7 @@ fn describe(path: &Path, m: &Model) -> String {
     rows.extend([
         ("Mean identity", format!("{:.2}%", 100.0 * identity)),
         ("Learned from", format!("{} reads", count(reads))),
+        ("Network saw", m.made.as_ref().map_or_else(|| UNKNOWN.into(), made)),
         ("Origin of reads", told(&m.about.reads_from)),
         ("Licence", told(&m.about.licence)),
         ("Limitations", told(&m.about.limits)),
@@ -133,7 +139,7 @@ fn short(m: &Illumina) -> Vec<(&'static str, String)> {
     let sum: f32 = m.insert[1..].iter().sum();
     let part = |share: f32| { let mut x = share * sum; 1 + m.insert[1..].iter().position(|w| { x -= w; x <= 0.0 }).unwrap_or(m.insert.len() - 2) };
     vec![
-        ("Read lengths", format!("2 x {} bp (choose with --read-length)", lengths.join(", "))),
+        ("Read lengths", format!("up to 2 x {} bp (choose with --read-length), learned from {} bp", m.lengths[0], lengths.join(", "))),
         ("Fragments", format!("median {} bp, 90% between {} and {} bp", part(0.5), part(0.05), part(0.95))),
     ]
 }

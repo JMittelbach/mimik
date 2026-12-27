@@ -22,7 +22,11 @@ To imitate one run of your own, train on its reads. On nanopore data this came c
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
 
-Depth and sampling count the same bases: known ones in stretches that hold the shortest usable read. That is the read length for Illumina, and for long reads the shortest read of the model or 1,000 bases, whichever is less. Mimik says how many sequences and bases it leaves out, and warns from 1% on.
+Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another, equally good one, which shows how much of a difference is chance. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
+
+`--read-length` writes shorter Illumina reads, any length up to the longest that the model learned. A shorter read is the beginning of the longest one.
+
+Depth and sampling count the same bases: known ones in stretches that hold the shortest usable read. That is the read length for Illumina, and for long reads the shortest read of the model or 1,000 bases, whichever is less. Every such stretch gets the depth asked for, also in references of many short pieces. Only the ends of a piece stay a little thinner. Letters other than A, C, G and T count as unknown and end a stretch. Mimik says how many sequences and bases it leaves out, and warns from 1% on. It writes at least one read, and warns when the depth differs from the one asked for by more than 5%.
 
 The same seed gives the same files at any number of threads.
 
