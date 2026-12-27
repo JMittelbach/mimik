@@ -66,7 +66,10 @@ def flowcell(run):
 def examine(run, spots, most, profile, genome, root, ref):
     """Fetches and maps a run. Returns what its reads tell, its flow cell, where it agrees with the reference, the share of
     confident errors that are damage of the DNA, and pairs in random order."""
-    haploid.fetch(run, spots, most)
+    try:
+        haploid.fetch(run, spots, most)
+    except LookupError:  # the archive called it paired, but it is not
+        return dict(pairs=0), None, {n: b"" for n in ref}, 0, []
     bam = haploid.align(root / f"map-{run}", run)
     good = haploid.known(bam, ref)
     usable = {n: "".join(b if k else "N" for b, k in zip(s, good[n])) for n, s in ref.items()}

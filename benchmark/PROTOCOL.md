@@ -22,10 +22,10 @@ Three answers are possible: close enough, too far, or **inconclusive**. Inconclu
 
 - `manifest.json` lists every run that was considered, its part and the reasons against it. `catalogue.py` checks it. Accuracy is never a reason, or only flattering runs would remain.
 - Calibration and final runs were **drawn at random** from the public archive before a read was seen. No two of a platform share study, laboratory or day of release, as far as the archive tells.
-- A drawn run is dropped only by rules fixed here: names or quality values of another platform, adapter in half of the reads or more, fewer than 20,000 pairs, a flow cell that trained the model, or less than half of the genome in agreement with the reference. Dropped runs are listed with the reason and not replaced.
+- A drawn run is dropped only by rules fixed here: names or quality values of another platform, adapter in half of the reads or more, fewer than 20,000 pairs or no pairs at all, a flow cell that trained the model, or less than half of the genome in agreement with the reference. Dropped runs are listed with the reason and not replaced.
 - Damage of the DNA is no reason to drop a drawn run, although it is one for training runs. The archive holds such runs, so the test takes them as they come. Their share of damage is reported.
 - A download that fails is repeated. A run is never dropped for the network.
-- Runs are compared only with runs of the same genome.
+- Runs are compared only with runs of the same genome. If the rules leave a genome with calibration runs only or final runs only, it says nothing and is named.
 
 | Platform | Calibration and final runs | Genomes | What can be concluded |
 |---|---:|---|---|
@@ -34,7 +34,7 @@ Three answers are possible: close enough, too far, or **inconclusive**. Inconclu
 | NovaSeq X, HiSeq 2500 | 2 and 2 | two | Description only |
 | NextSeq 2000 | 1 and 1 | one | Description only |
 | ONT HAC and SUP, Revio, Sequel II 11 kb and 20 kb | none | HG002, and HG004 for ONT SUP and Sequel II 20 kb | Description only, on the human development runs. Independent public runs with raw platform output are missing |
-| HG001, `final.json` | HiSeq 2500 1, Sequel II 1 | human | One donor and one run each, description only. Tells whether the models hold on a human genome that nothing was tuned on |
+| HG001, `final.json` | HiSeq 2500: one lane of each of four flow cells of one library. Sequel II 20 kb: the runs of one study | human | Description only. Tells whether the models hold on a human genome that nothing was tuned on |
 
 ## Panels
 
@@ -47,6 +47,7 @@ Three answers are possible: close enough, too far, or **inconclusive**. Inconclu
 | E | all ten | description |
 
 A panel without calibration runs of its own takes every second of its real runs in their place. Such a panel is always a description, whatever its numbers say.
+The real runs of a human panel come from one laboratory, often from one library. They lie closer to each other than drawn runs do, so every tool looks further away there. Numbers of human and drawn panels must not be compared with each other. Where only one real run exists, nothing says how far another real run would be.
 
 Every tool gets the same reference, the same number of bases or pairs, the same read length and the same mapping and scoring. Competitors learn from the same reads as Mimik. Real runs are cut to the same amount. A panel whose sets are unequal is refused by the program.
 
@@ -59,9 +60,9 @@ Every tool gets the same reference, the same number of bases or pairs, the same 
 
 ### B. How good is `mimik train` on somebody's own run?
 
-`custom.py`. One held-out run is cut by genome into three parts that share no molecule. The first trains the simulators, the second the classifier, the third judges. Compared are Mimik trained on the run, the distributed model, competitors trained on the run, and the other half of the run itself.
+`custom.py`. Held-out reads are cut by genome into three parts that share no molecule. They are the validation reads of a platform: one run each, but two for HiSeq 2500 and both Sequel II models, and three for ONT SUP. The first trains the simulators, the second the classifier, the third judges. Compared are Mimik trained on the run, the distributed model, competitors trained on the run, and the other half of the run itself.
 
-- Reported for every platform as a description with intervals over the genome, as each platform has one such run.
+- Reported for every platform as a description with intervals over the genome, as no platform has more than three such runs.
 
 ### C. Do the statistics agree?
 

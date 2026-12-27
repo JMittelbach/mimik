@@ -58,7 +58,7 @@ def fetch(run, spots=None, most=MOST, tries=4):
         spots = spots or json.loads(FILE.read_text())["spots"][run]
         first = max(0, spots - most) // 2 + 1
         dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
-        cmd = [str(dump), "--split-files", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(HOME / "part"), run]
+        cmd = [str(dump), "--split-3", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(HOME / "part"), run]
         # A failing network says nothing about a run, so it is asked for again.
         for i in range(tries):
             if subprocess.run(cmd).returncode == 0:
@@ -66,6 +66,8 @@ def fetch(run, spots=None, most=MOST, tries=4):
             time.sleep(20 * i)
         else:
             raise OSError(f"{run} could not be downloaded")
+        if not all((HOME / "part" / f.name).exists() for f in files):
+            raise LookupError(f"{run} holds no pairs")
         for f in files:
             (HOME / "part" / f.name).rename(f)
     return [lock(f) for f in files]

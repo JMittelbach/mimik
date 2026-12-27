@@ -44,7 +44,7 @@ def panels(profile, part):
 def steps(part):
     """Every stage with its commands. Commands of a stage do not depend on each other. A stage is asked for when the ones before
     it are finished, as only then its panels exist."""
-    drawn, people, once, own, called = (DRAWN, PEOPLE, ONCE, OWN, CALLED) if part == "final" else (DRAWN, ("ont-r10-hac-many-train",), (), ("novaseq-x", "miseq"), ("novaseq-6000",))
+    drawn, people, once, own, called = (DRAWN, PEOPLE, ONCE, OWN, CALLED) if part == "final" else (DRAWN, ("ont-r10-hac-many-train",), (), ("novaseq-x", "miseq", "ont-r10-hac"), ("novaseq-6000",))
     model = lambda p: model_of(p, part)
     yield "build", 2, [*((f"drawn-{p}", ["drawn.py", part, p, model(p)]) for p in drawn), *([("hg001-fetch", ["windows.py", "fetch"])] if once else [])]
     # Panels of people exist already. Building them again changes only what no longer fits, such as competitors that learned from
@@ -85,6 +85,13 @@ def main(part):
         if bad:
             raise SystemExit(f"Stopped after {stage}: {', '.join(bad)} failed, see {home}")
     print(time.strftime("%H:%M"), "all steps are finished", flush=True)
+
+
+def complete(panel):
+    """Whether a panel of drawn runs still holds runs of both kinds. Runs may be dropped by the rules, and a genome with one kind
+    left has nothing to compare."""
+    part = {r[0]: r[3] for d in json.loads((HERE / "manifest.json").read_text())["draws"].values() for r in d["runs"]}
+    return {part.get(r) for r in json.loads((PANELS / panel / "panel.json").read_text())["real"]} >= {"calibration", "final"}
 
 
 def tools_of(names):
@@ -129,12 +136,16 @@ def overview(profile, names, kind):
 def table(part="final"):
     """What the panels say, tool beside tool. Nothing is left out."""
     head = ["| Platform | Tool | A: found by a classifier | Real runs among each other | Further away than a real run by (90% interval) | A | C: eight primary measures | Counts as |", "|---|---|---:|---:|---|---|---|---|"]
-    lines, broken = ["## Drawn runs of other laboratories", "", *head], []
+    lines, broken, lost = ["## Drawn runs of other laboratories", "", *head], [], []
     for p in DRAWN:
         if names := [n for n in panels(p, part) if (PANELS / n / "realism.json").exists()]:
             runs = [r[3] for r in json.loads((HERE / "manifest.json").read_text())["draws"][p]["runs"]]
-            rows, bad = overview(p, names, "verdict" if min(runs.count("calibration"), runs.count("final")) >= 4 else "description")
+            kept = [n for n in names if part != "final" or complete(n)]
+            lost += [n for n in names if n not in kept]
+            rows, bad = overview(p, kept or names, "verdict" if kept and min(runs.count("calibration"), runs.count("final")) >= 4 else "description")
             lines, broken = lines + rows, broken + bad
+    if lost:
+        lines += ["", f"Not used, as only calibration runs or only final runs are left: {', '.join(lost)}."]
     lines += ["", "## Human genomes", "", *head]
     for n in [*PEOPLE, *(x.replace(":", "-") for x in ONCE)]:
         if (PANELS / n / "realism.json").exists() and (HOME / part / f"realism-{n}.done").exists():

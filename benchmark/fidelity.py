@@ -29,17 +29,21 @@ from scipy.stats import t as student
 MARGIN, LEVEL, FEWEST = 1.25, 0.05, 4
 
 
+def middle(ours, theirs):
+    """Mean gap of simulated reads over that of calibration runs. A judged run counts once, however many calibration runs share
+    its genome."""
+    there = ~np.isnan(theirs)
+    some = there.any(0)
+    return ours[some].mean() / (np.where(there, theirs, 0).sum(0)[some] / there.sum(0)[some]).mean()
+
+
 def ratio(ours, theirs):
     """Log of the mean gap of simulated reads over that of calibration runs, its standard error and degrees of freedom.
     `ours` holds one gap per judged run, `theirs` one row per calibration run, empty (nan) where their genomes differ. Every run
     is left out once (jackknife)."""
     ours, theirs = np.asarray(ours, float), np.asarray(theirs, float)
 
-    def value(a, b):
-        there = ~np.isnan(b)
-        some = there.any(0)
-        # A judged run counts once, however many calibration runs share its genome.
-        return np.log(a[some].mean() / (np.where(there, b, 0).sum(0)[some] / there.sum(0)[some]).mean())
+    value = lambda a, b: np.log(middle(a, b))
     spread = lambda x: (len(x) - 1) / len(x) * ((x - x.mean()) ** 2).sum()
     judged = np.array([value(np.delete(ours, j), np.delete(theirs, j, 1)) for j in range(len(ours))])
     others = np.array([value(ours, np.delete(theirs, i, 0)) for i in range(len(theirs))])
@@ -65,7 +69,7 @@ def judge(measures, margin=MARGIN, level=LEVEL):
         if ours is None or theirs is None:
             out[name] = dict(verdict="not applicable")
         elif len(ours) < FEWEST or len(theirs) < FEWEST:
-            value = float(np.exp(ratio(ours, theirs)[0])) if np.nansum(theirs) > 0 and np.any(ours) and min(len(ours), len(theirs)) > 1 else None
+            value = float(middle(np.asarray(ours, float), np.asarray(theirs, float))) if np.nansum(theirs) > 0 else None  # a description, without interval
             out[name] = dict(verdict="inconclusive", ratio=value, why=f"{len(ours)} judged and {len(theirs)} calibration runs, {FEWEST} of each are needed")
         elif not np.nansum(theirs):
             # All real runs agree exactly, so any difference is one.
@@ -123,9 +127,11 @@ def split(names, book):
     part = {r["run"]: r["part"] for r in book}
     run = lambda n: n.split("-", 1)[1] if n.startswith(("train-", "valid-")) else n
     calibration = [n for n in names if part.get(run(n)) == "calibration"]
-    borrowed = not calibration
+    borrowed = not 0 < len(calibration) < len(names)
     if borrowed:
-        calibration = [n for n in names if n.startswith("train-")] or sorted(names)[1::2]
+        calibration = [n for n in names if n.startswith("train-")]
+        if not 0 < len(calibration) < len(names):
+            calibration = sorted(names)[1::2]
     judged = [n for n in names if n not in calibration]
     return judged, calibration, borrowed
 

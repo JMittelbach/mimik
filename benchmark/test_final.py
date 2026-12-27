@@ -158,6 +158,12 @@ class Fidelity(unittest.TestCase):
         self.assertEqual(fidelity.split(["valid-x", "train-t"], book), (["valid-x"], ["train-t"], True))
         self.assertEqual(fidelity.split(["b", "a", "e", "d"], book), (["a", "d"], ["b", "e"], True))
         self.assertEqual(fidelity.split(["only"], book), (["only"], [], True))
+        # Rules may leave runs of one kind only. Every step must still end, and nothing may count as a verdict.
+        self.assertEqual(fidelity.split(["c"], book), (["c"], [], True))
+        self.assertEqual(fidelity.split(["train-a", "train-b"], book), (["train-a"], ["train-b"], True))
+        # One run of each kind has no interval, but its ratio is still told.
+        found = fidelity.judge(dict(few=([3.0], [[2.0]])))["few"]
+        self.assertEqual((found["verdict"], found["ratio"]), ("inconclusive", 1.5))
 
     def test_primary_measures_are_a_family_of_their_own(self):
         from fidelity import verdicts
@@ -221,6 +227,23 @@ class Drawn(unittest.TestCase):
             for genome in last:
                 self.assertTrue(named(genome))
 
+
+    def test_a_run_without_pairs_is_dropped_and_does_not_stop_the_test(self):
+        import drawn
+        with mock.patch.object(drawn.haploid, "fetch", side_effect=LookupError("no pairs")):
+            seen, cell, good, harm, reads = drawn.examine("r", 1, 1, "miseq", "g", Path("x"), dict(a="ACGT"))
+        why = drawn.verdict(dict(run="r", profile="miseq", donor="g", source="r", licence="public", seen=seen))[0]
+        self.assertEqual((why, reads, sum(map(sum, good.values()))), (["only 0 pairs"], [], 0))
+
+    def test_a_genome_with_one_kind_of_runs_is_left_out(self):
+        import final
+        draws = json.loads((final.HERE / "manifest.json").read_text())["draws"]["miseq"]["runs"]
+        run = lambda part: next(r[0] for r in draws if r[3] == part)
+        with TemporaryDirectory() as d, mock.patch.object(final, "PANELS", Path(d)):
+            for name, real in (("both", [run("calibration"), run("final")]), ("one", [run("final")])):
+                (Path(d) / name).mkdir()
+                (Path(d) / name / "panel.json").write_text(json.dumps(dict(real=real)))
+            self.assertEqual([final.complete("both"), final.complete("one")], [True, False])
 
     def test_files_that_arrive_together_are_all_recorded(self):
         import haploid
