@@ -235,8 +235,11 @@ def share(found, each=12, most=48):
 
 
 def check_draws(draws, rows):
-    """A study may serve only one part, and none that is already in use. A laboratory gives one run to a platform."""
-    used, out = {r["study"]: "in use" for r in rows if r.get("study")}, []
+    """A study may serve only one part, and none that is already in use. A laboratory gives one run to a platform. A drawn run that
+    has been read is listed among `rows` too, and serves for what it was drawn for or for nothing."""
+    drawn = {r[0]: r[3] for d in draws.values() for r in d["runs"]}
+    used = {r["study"]: "in use" for r in rows if r.get("study") and r["run"] not in drawn}
+    out = [f"{r['run']} was drawn for {drawn[r['run']]} and serves for {r['part']}" for r in rows if r["run"] in drawn and r["part"] not in (drawn[r["run"]], "none")]
     for profile, d in draws.items():
         labs = Counter(r[4] for r in d["runs"] if r[4])
         out += [f"{n} runs of {profile} come from {name}" for name, n in labs.items() if n > 1]

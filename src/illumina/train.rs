@@ -1,5 +1,5 @@
 use super::simulate::{agreement, slot, SLOTS};
-use super::flaws::{Half, Shared};
+use super::flaws::{Clear, Half, Shared};
 use super::{ADAPTER, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
@@ -219,7 +219,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     // Mate and level of reads whose partner has not come yet.
     let mut waiting: HashMap<u64, (u8, u8)> = HashMap::new();
     // Mates that overlap show which errors were in the molecule.
-    let (mut halves, mut shared): (HashMap<u64, Half>, _) = (HashMap::new(), Shared::default());
+    let (mut halves, mut shared, mut clear): (HashMap<u64, Half>, _, _) = (HashMap::new(), Shared::default(), Clear::default());
     let mut run: Vec<u8> = Vec::new();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
@@ -263,7 +263,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let size = r.template.unsigned_abs() as usize;
         if r.template > 0 && size <= MAX_INSERT && r.start + size <= seq.len() {
             insert[size] += 1.0;
-            middles.add(reference, r.contig, r.start + size / 2, r.name >> 17 & 1 == 1);
+            middles.add(reference, r.contig, r.start + size / 2);
             if let Some(g) = gc_percent(&seq[r.start..r.start + size]) {
                 gc[g] += 1.0;
             }
@@ -281,7 +281,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                     chance[(run[at - from] as usize).min(RUN - 1)] += 1.0;
                     if b == seq[at] { good += 1 } else {
                         bad += 1;
-                        if overlap { wrong.push((at, b)) }
+                        wrong.push((at, b, r.qual[i + j]));
                     }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
@@ -305,6 +305,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             if kind.consumes_reference() { p += n }
             if kind.consumes_read() { i += n }
         }
+        clear.add(&wrong, (good + bad) as f64);
         if overlap {
             let half = Half { from: r.start, to: r.start + aligned, wrong };
             match halves.remove(&r.name) {
@@ -351,7 +352,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
     // The last cycle taught nothing about errors, so it repeats the one before.
     for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
-    let flaws = shared.learn();
+    let flaws = shared.learn(&clear);
     let own = if flaws.is_empty() { Vec::new() } else {
         let flawed = 1.0 - (-flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0 * cycles as f64).exp();
         few.chunks(2 * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
@@ -421,9 +422,17 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     Ok((model, made))
 }
 
-/// Moves the factors towards as many wrong bases, and qualities of right and wrong ones, as real reads have.
+/// Moves the factors towards as many wrong bases, and qualities of right and wrong ones, as real reads have. Factors change the
+/// errors of the machine only, so the flaws of molecules that were written are taken off the real errors first.
 fn adjust(lift: &mut [f32; 2], tilt: &mut [f32], real: &[u64], written: &[u64]) {
     let k = tilt.len() / SLOTS;
+    let mut real = real.to_vec();
+    for part in 0..2 {
+        let (rows, flaws) = (slot(part == 1, false) * k..(slot(part == 1, true) + 1) * k, &written[(SLOTS + part) * k..][..k]);
+        let share = real[rows.clone()].iter().sum::<u64>() as f64 / (written[rows.clone()].iter().sum::<u64>() + flaws.iter().sum::<u64>()).max(1) as f64;
+        for (x, f) in real[rows][k..].iter_mut().zip(flaws) { *x = x.saturating_sub((*f as f64 * share).round() as u64) }
+    }
+    let real = &real[..];
     for (s, tilt) in tilt.chunks_mut(k).enumerate() { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
     for (part, lift) in lift.iter_mut().enumerate() {
         let sums = |x: &[u64]| [slot(part == 1, false), slot(part == 1, true)].map(|s| x[s * k..][..k].iter().sum::<u64>());
@@ -659,6 +668,8 @@ mod tests {
     fn adjusted_reads_hold_real_errors_at_each_quality() {
         // Two qualities of right and wrong bases, before and after a collapse. Nothing has collapsed in the real reads.
         let real = [900, 9000, 80, 20, 0, 0, 0, 0];
+        // Molecules bring 14 of the 20 wrong bases of good quality, which no factor can change.
+        let flaws = [1_000, 14_000, 0, 0];
         let (mut lift, mut tilt) = ([1.0; 2], vec![1.0; 8]);
         let write = |lift: &[f32; 2], tilt: &[f32]| -> Vec<u64> {
             (0..2).flat_map(|part| {
@@ -667,10 +678,14 @@ mod tests {
                     let t = &tilt[4 * part + 2 * w..][..2];
                     [t[0], t[1]].map(|x| (1e7 * share * x / (t[0] + t[1])) as u64)
                 })
-            }).collect()
+            }).chain(flaws).collect()
         };
         for _ in 0..12 { let written = write(&lift, &tilt); adjust(&mut lift, &mut tilt, &real, &written) }
-        for (a, b) in real.iter().zip(write(&lift, &tilt)).take(4) { assert!((*a as f64 * 1000.0 / b as f64 - 1.0).abs() < 0.01, "{a} {b}") }
+        let written = write(&lift, &tilt);
+        for (i, a) in real.iter().enumerate().take(4) {
+            let b = written[i] + if i > 1 { flaws[i - 2] } else { 0 };
+            assert!((*a as f64 * 1000.0 / b as f64 - 1.0).abs() < 0.01, "{a} {b}");
+        }
         assert_eq!((lift[1], &tilt[4..]), (1.0, &[1.0; 4][..]));
     }
 

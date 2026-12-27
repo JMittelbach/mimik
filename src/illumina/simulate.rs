@@ -325,13 +325,15 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
 /// Rows of `Illumina::tilt`.
 pub const SLOTS: usize = 4;
 pub fn slot(fallen: bool, wrong: bool) -> usize { 2 * fallen as usize + wrong as usize }
+/// Rows of the counts of `agreement`.
+pub const COUNTS: usize = SLOTS + 2;
 
 /// Places read `WIDTH` times each to see how often reads agree.
 pub const AGREE: usize = 16_000;
 
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
-/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`. The agreement is left out unless `wanted`, as
-/// sorting all readings takes time and memory.
+/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`, and in two more rows, before and after the fall, those
+/// that show a flaw of the molecule. The agreement is left out unless `wanted`, as sorting all readings takes time and memory.
 pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) -> (Option<Agreement>, Vec<u64>) {
     let (t, length) = (Tables::new(m), m.lengths[0]);
     let total: usize = reference.iter().map(|c| c.seq.len()).sum();
@@ -359,17 +361,19 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
         // Reverse reads run towards lower places.
         let reach = length + ROOM;
         let from = i as u32 * 4 * reach as u32;
-        let (mut readings, mut seen) = (Vec::new(), vec![0u64; SLOTS * k]);
+        let (mut readings, mut seen) = (Vec::new(), vec![0u64; COUNTS * k]);
         for (read, first) in mates.iter().zip(starts) {
             for &(at, cycle, errors) in read.drawn.as_ref().unwrap() {
-                seen[slot(cycle as usize >= read.fall, errors > 0) * k + values[read.qual[cycle as usize] as usize]] += 1;
+                let fallen = cycle as usize >= read.fall;
+                let row = if read.flaws.iter().any(|x| x.0 == at as usize) { SLOTS + fallen as usize } else { slot(fallen, errors > 0) };
+                seen[row * k + values[read.qual[cycle as usize] as usize]] += 1;
                 let place = if plus { reach + first + at as usize } else { reach + first - at as usize };
                 if wanted { readings.push((from + place as u32, errors)) }
             }
         }
         (readings, seen)
     });
-    let (readings, seen) = parts.reduce(|| (Vec::new(), vec![0; SLOTS * k]), |mut a, b| {
+    let (readings, seen) = parts.reduce(|| (Vec::new(), vec![0; COUNTS * k]), |mut a, b| {
         a.0.extend(b.0);
         a.1.iter_mut().zip(b.1).for_each(|(a, b)| *a += b);
         a

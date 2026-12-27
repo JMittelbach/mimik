@@ -133,7 +133,7 @@ def spread(profile, label="mimik"):
         out[k] = dict(real=[float(r.mean()), float(r.std(ddof=1)), float(r.min()), float(r.max())], ours=[float(s.mean()), float(s.std(ddof=1)), float(s.min()), float(s.max())],
                       ratio=float(s.std(ddof=1) / r.std(ddof=1)) if r.std() > 0 else None, inside=float(((r[new] >= s.min()) & (r[new] <= s.max())).mean()) if new.any() else None,
                       off=float((s.mean() - r.mean()) / r.std(ddof=1)) if r.std() > 0 else None)
-    return dict(profile=profile, label=label, real=real, ours=ours, rows=out)
+    return dict(profile=profile, label=label, real=real, ours=ours, rows=out, each=dict(zip(real, R)))
 
 
 TAILS = {"read length": "length", "mean quality": "quality", "observed error rate": "rate", "errors in the worst 100 bases": "densest", "clipped share": "cut", "quality promised minus kept": "boast"}

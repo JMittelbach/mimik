@@ -64,6 +64,11 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(check_draws(dict(p=dict(runs=parts)), []), [])
         self.assertRegex(check_draws(dict(p=dict(runs=[["r", "S", "", "training", None, 1]]), q=dict(runs=[["t", "S", "", "other", None, 1]])), [])[0], "but the study")
         self.assertRegex(check_draws(dict(p=dict(runs=[["r", "S", "g", "final", None, 1]])), [])[0], "different genomes")
+        # A drawn run that was read keeps its part.
+        one = dict(p=dict(runs=[["r", "S", "g", "training", None, 1]]))
+        for part, fault in (("training", 0), ("none", 0), ("validation", 1)):
+            self.assertEqual(len(check_draws(one, [dict(run="r", study="S", part=part)])), fault)
+        self.assertEqual(len(check_draws(one, [dict(run="other", study="S", part="training")])), 1)
 
     def test_one_laboratory_is_drawn_once(self):
         """Half of an earlier draw was one institute, which files each library as a study of its own."""

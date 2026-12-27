@@ -5,8 +5,8 @@
 use crate::adapter::Adapter;
 use crate::align::align;
 use crate::bam::{info, mean, normalise, part, scan, split, Read};
-use crate::engine::{self, compress, Block, Genome, Out, Totals};
-use crate::fasta::{code, complement, masks_variants, Contig};
+use crate::engine::{self, compress, Block, Genome, Out, Place, Totals};
+use crate::fasta::{code, complement, gc_percent, masks_variants, Contig};
 use crate::memory;
 use crate::model::{alphabet, chances, drawable, nearest, Made};
 use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, PAD, PARTS, ROWS, SKIP, WIDTH, steer};
@@ -64,6 +64,8 @@ const MEMORY: usize = 64;
 /// Runs used to train the network and passes over them.
 pub const SAMPLE: f64 = 48e6;
 const ROUNDS: usize = 4;
+/// Reads that tell how GC content changes the coverage.
+const PLACED: f64 = 30_000.0;
 /// Shortest pieces of reads that the network learns from, in runs, unless the read is shorter. Only large data needs this limit.
 const LEAST: usize = 1000;
 /// Runs of an unseen run that the network is judged by.
@@ -146,6 +148,9 @@ pub struct Long {
     /// Spread of coverage and of errors from place to place, see `uneven` and `site`.
     pub uneven: [f32; 3],
     pub site: [f32; SPREADS],
+    /// How often molecules of each GC percent are read, see `uneven::recovery`. Models made before 27 December 2026 have none.
+    #[serde(default)]
+    pub gc: Vec<f32>,
     /// Edges of the length groups and the weight of each read group within them, [length group][read group].
     pub spans: Vec<usize>,
     pub groups: Vec<f32>,
@@ -192,6 +197,9 @@ impl Long {
         }
         if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) || self.cap.iter().any(|&c| c == 0 || c > RUN) || !chances(&self.ragged) {
             return Err("tables contain invalid values");
+        }
+        if ![0, 101].contains(&self.gc.len()) || !self.gc.iter().all(|x| (0.001..1000.0).contains(x)) {
+            return Err("the effect of GC content is invalid");
         }
         let tables = [(&self.lengths, LENGTHS), (&self.size, SIZES), (&self.foreign, SIZES), (&self.ragged_size, RAGGED), (&self.ragged_quality, k), (&self.drift, LEVELS), (&self.groups, READS), (&self.tilt, k)];
         if !tables.iter().all(|(t, n)| drawable(t, *n)) || !self.odds.chunks(PARTS[3]).all(|x| PARTS.windows(2).all(|p| drawable(&x[p[0]..p[1]], PARTS[3]))) {
@@ -764,6 +772,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut courses = vec![Vec::new(); READS];
     let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
     let mut middles = Middles::new(reference);
+    let (mut placed, some, mut lot) = (Vec::new(), PLACED / total as f64, Rng::new(effort.seed, 2));
     let (mut identity, mut informative, mut reads, mut real) = (0.0, 0u64, 0u64, Counts::new(k));
     scan(bam, reference, false, |x| report("Collecting read statistics", x), |r| {
         if !usable(r) { return Ok(()) }
@@ -772,7 +781,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         if steps.len() < 3 { return Ok(()) }
         reads += 1;
         let ends = steps.len() - 1;
-        middles.add(reference, r.contig, (steps[0].start + steps[ends].start) / 2, rng.below(2) == 0);
+        middles.add(reference, r.contig, (steps[0].start + steps[ends].start) / 2);
+        if lot.unit() < some { placed.push((r.contig as u32, steps[0].start as u32, (steps[ends].start + steps[ends].len) as u32)) }
         // Partial runs at read ends, thinly covered sites and the neighbours of unknown bases teach nothing.
         let known = |j: usize| {
             let s = &steps[j];
@@ -938,6 +948,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
     normalise(&mut histogram);
     let glued = joined(&glued);
+    let gc = uneven::recovery(&placed, reference);
     let mut model = Long {
         glue: glued.len() as f32 / ragged_seen.max(1.0), glued: thin(glued, FOLDS),
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
@@ -946,7 +957,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         adapters: clips.map(|x| Adapter::find(&x)), slips: noticed(slips.learn(k, READS), effort.seed), worst: (worst * 1.0001).min(1.0),
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
-        site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
+        site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &gc, lengths[lengths.len() / 2] as usize), gc, spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };
     let agreement = Agreement::real(&data);
     // The comparison needs room of its own.
@@ -1023,9 +1034,17 @@ struct Tables {
     site: Factors,
     loops: Option<Loops>,
     noise: Option<Alias>,
+    /// Chance to read a molecule by its GC percent. Empty without an effect.
+    gc: Vec<f64>,
 }
 
 impl Tables {
+    /// Chance to read these bases.
+    fn read(&self, m: &Long, place: &Place, start: usize, n: usize) -> f64 {
+        let gc = if self.gc.is_empty() { 1.0 } else { self.gc[gc_percent(&place.contig.seq[start..start + n]).unwrap_or(50)] };
+        gc * uneven::keep(&m.uneven, place.key, start + n / 2)
+    }
+
     fn new(m: &Long) -> Self {
         Tables {
             size: Alias::new(&m.size, SIZES),
@@ -1036,6 +1055,7 @@ impl Tables {
             groups: Alias::new(&m.groups, READS),
             site: Factors::new(&m.site),
             loops: Loops::new(&m.slips, m.alphabet.len()),
+            gc: m.gc.iter().map(|x| (x / m.gc.iter().fold(0f32, |a, &b| a.max(b))) as f64).collect(),
             noise: (!m.slips.garbled.is_empty()).then(|| Alias::new(&m.slips.noise, m.alphabet.len())),
         }
     }
@@ -1098,7 +1118,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         // Either molecule may come first.
         if glued.is_some() && n < total && rng.below(2) == 0 { n = total - n }
         let whole = &place.contig.seq;
-        let start = place.accepted(n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2));
+        let start = place.accepted(n, &mut rng, |s| t.read(m, place, s, n));
         let forward = rng.next() >> 63 == 0;
         let mut template = whole[start..start + n].to_vec();
         if !forward { flip(&mut template) }
@@ -1120,7 +1140,7 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
             // The header names one haplotype, so both molecules come from it.
             let other = (0..100).map(|_| &places.places[places.index(&mut rng)]).find(|x| x.hap == place.hap).unwrap_or(place);
             let size = (total - n).min(other.len);
-            let start = other.accepted(size, &mut rng, |s| uneven::keep(&m.uneven, other.key, s + size / 2));
+            let start = other.accepted(size, &mut rng, |s| t.read(m, other, s, size));
             let forward = rng.below(2) == 0;
             let mut more = other.contig.seq[start..start + size].to_vec();
             if !forward { flip(&mut more) }
