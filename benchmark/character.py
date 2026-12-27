@@ -10,6 +10,7 @@ python benchmark/character.py measure PROFILE MODEL              the characters 
 python benchmark/character.py draw PROFILE MODEL LABEL N         N experiments, each with its own character and seed
 python benchmark/character.py copy PROFILE MODEL                 experiments with the character of every run, to test the idea
 python benchmark/character.py judge PROFILE LABEL OTHER          which of two ways predicts unseen runs better
+python benchmark/character.py loo PROFILE                        every run predicted from the others, without any simulation
 """
 
 import gzip
@@ -127,10 +128,15 @@ def titles(paired):
 
 def fresh(known, rng):
     """The character of a run that nobody has seen. Mean and covariance are those of the training runs, a little wider because both
-    were estimated from few runs. Every relationship between characteristics is kept, as only whole runs are blended."""
+    were estimated from few runs. Every relationship between characteristics is kept, as only whole runs are blended. No characteristic
+    goes further beyond the training runs than half their range, because nothing is known out there. `loo` compares such rules."""
     x = np.array(list(known.values()))
-    n = len(x)
-    return x.mean(0) + rng.normal(0, np.sqrt((1 + 1 / n) / (n - 1)), n) @ (x - x.mean(0))
+    n, low, high = len(x), x.min(0), x.max(0)
+    room = (high - low) / 2 + 1e-9
+    while True:
+        y = x.mean(0) + rng.normal(0, np.sqrt((1 + 1 / n) / (n - 1)), n) @ (x - x.mean(0))
+        if ((y >= low - room) & (y <= high + room)).all():
+            return y
 
 
 def dress(model, character):
@@ -213,6 +219,23 @@ def miss(ensemble, value):
     return np.abs(x - value).mean() - np.abs(x[:, None] - x).sum() / (2 * len(x) * (len(x) - 1))
 
 
+def loo(profile, times=400):
+    """Every run is left out once and predicted from the others: by their average, as a pooled model does, by a new character, and by a
+    character whose numbers are drawn apart from each other. Mean score over all characteristics, in units of their spread."""
+    real = names(profile, "mimik")[0]
+    x = np.array(list(characters(profile, real, [r for r in real if r.startswith("train-")] or real).values()))
+    if len(x) < 4:
+        raise SystemExit(f"{profile} has {len(x)} runs, too few to leave one out")
+    x, rng, out = x / np.where(x.std(0, ddof=1) > 0, x.std(0, ddof=1), 1), np.random.default_rng(1), dict(average=[], character=[], apart=[])
+    for i in range(len(x)):
+        rest = np.delete(x, i, 0)
+        new = np.array([fresh(dict(enumerate(rest)), rng) for _ in range(times)])
+        ways = dict(average=np.repeat(rest.mean(0)[None], times, 0), character=new, apart=np.stack([rng.permutation(c) for c in new.T], 1))
+        for way, y in ways.items():
+            out[way].append(float(np.mean([miss(y[:, j], x[i, j]) for j in range(x.shape[1])])))
+    return out
+
+
 def judge(profile, *labels):
     """Score of each way on unseen runs, in units of the usual spread between real runs. Lower is better."""
     gc, real = windows(profile), names(profile, "mimik")[0]
@@ -234,6 +257,11 @@ if __name__ == "__main__":
         print("| Run | " + " | ".join(titles(len(next(iter(found.values()))) == 10)) + " |")
         for n, c in found.items():
             print(f"| {n} | " + " | ".join(f"{x:+.2f}" for x in c) + " |")
+    elif what == "loo":
+        found = loo(profile)
+        gain = np.array(found["average"]) - found["character"]
+        print(f"{profile}: {len(gain)} runs, " + ", ".join(f"{k} {np.mean(v):.3f}" for k, v in found.items()) + f"; the character is better for {(gain > 0).sum()} runs")
+        (HOME / profile / "loo.json").write_text(json.dumps(found))
     elif what == "judge":
         found = judge(profile, *rest)
         for label, runs in found.items():

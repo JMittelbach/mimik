@@ -109,6 +109,26 @@ Quality tables report substitution counts and aligned opportunities per Phred va
 
 Report paired regional mismatch-rate differences in percentage points over common covered 10 kb windows with 1,000 paired bootstrap draws, seed 42. A long molecule can span multiple windows. Intervals describe spatial variation conditional on these reads. The decision rule in STATUS.md requires independent replication and separate downstream calibration.
 
+### Read by read
+
+Averages hide rare reads, links between properties and differences between runs. These programs look at every read. They use development and validation runs only.
+
+```sh
+python benchmark/anatomy.py real PROFILE                       # every real run, cut to one amount and mapped alike
+python benchmark/anatomy.py simulate PROFILE LABEL MODEL 1 2   # as many reads of a model, one set for each seed
+python benchmark/portrait.py ties|spread|tails|gaps|plots PROFILE LABEL
+python benchmark/portrait.py told PROFILE LABEL ...            # classifier against runs that no model saw
+python benchmark/stability.py PROFILE                          # what other data, training seeds and simulation seeds change
+python benchmark/stability.py change PROFILE OLD NEW           # is a change more than luck?
+python benchmark/character.py draw PROFILE MODEL LABEL 8       # prototype: every simulated run gets a character of its own
+python benchmark/character.py judge PROFILE LABEL ...
+```
+
+- **Relationships** are curves such as error rate by read length. Their distance to real runs is given in units of the distance between two real runs. 1 means as close as another real run.
+- **Extreme reads** lie beyond limits that the worst 1% of the training runs set. The same limits hold for all sets, and every run is listed alone.
+- Only reads with at least half of their bases on judgeable reference count, and coverage only in the middle half of each piece. The margins of the pieces hold no real reads.
+- A simulated set is used again only while model, program, reference and amount are the same.
+
 ### Structural variation
 
 Use canonical reference coordinates to specify phased variants and confirm all three resulting sequences independently. PBSIM3 origins in MAF files refer to the altered haplotype. Remap reads to the canonical reference before calling. The unchanged controls use the full target depth on one copy. Triploids use one third per copy at 12× and 30×. Simulations use legacy QSHMM ONT and RSII. No HiFi consensus is implied. Include small contigs in Sniffles. Both callers use minimum support three. Evaluate PASS insertions and deletions as specified in STATUS.md. Match greedily by nearest eligible breakpoint in truth order. Real Tier 1 intervals use BED coordinates, requiring the anchor and deletion span inside a single interval. Other call types are outside the pilot.

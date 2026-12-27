@@ -84,6 +84,30 @@ pub fn rest(class: usize, flaws: usize, share: [f32; 2], flawed: f64, rng: &mut 
     }
 }
 
+/// Factors by cycle for the odds of an error of the machine, for reads with one and with two errors. The network learned where all
+/// errors of such reads stand. Flaws stand anywhere, the machine errs late, and writing both without a correction would give too many
+/// early errors. `seen` counts the errors of these reads by cycle, `reads` those with no, one and two errors, and `flawed` is the
+/// share of reads with a flaw.
+pub fn own(seen: [&[f64]; 2], reads: [f64; 3], flawed: f64) -> Vec<f32> {
+    // How many errors of these reads are flaws follows from the reads with one error of the machine less.
+    let one = (flawed / (1.0 - flawed) * reads[0] / reads[1].max(1.0)).min(0.95);
+    let two = (0.5 * flawed / (1.0 - flawed) * (1.0 - one) * reads[1] / reads[2].max(1.0)).min(0.95);
+    seen.into_iter().zip([one, two]).flat_map(|(seen, share)| {
+        let (n, all) = (seen.len(), seen.iter().sum::<f64>().max(1.0));
+        let even = share * all / n as f64;
+        let near = |c: usize| { let x = &seen[c.saturating_sub(n / 30)..(c + n / 30 + 1).min(n)]; (x.iter().sum::<f64>() + 1.0) / x.len() as f64 };
+        let left: Vec<f64> = (0..n).map(|c| (1.0 - even / near(c)).max(0.05)).collect();
+        let rest = seen.iter().zip(&left).map(|(x, y)| x * y).sum::<f64>().max(1e-9);
+        // The network gives the chance of an error now if none came before, so what is still to come counts as well.
+        let (mut a, mut b) = (0.0, 0.0);
+        (0..n).map(|c| {
+            let factor = left[c] * all / rest * (1.0 - a + 0.01) / (1.0 - b + 0.01);
+            (a, b) = (a + seen[c] / all, b + seen[c] * left[c] / rest);
+            factor.clamp(0.02, 20.0) as f32
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+
 /// Flaws as a read of either strand meets them, by place from its first base.
 pub fn along(list: &[(usize, u8)], size: usize, plus: bool) -> Vec<(usize, u8)> {
     list.iter().map(|&(p, b)| if plus { (p, b) } else { (size - 1 - p, complement(b)) }).collect()
@@ -134,6 +158,29 @@ mod tests {
         }
         assert!((n[1] as f64 / 200_000.0 - one).abs() < 0.002 && n[2] == 0, "{n:?}");
         assert_eq!((rest(2, 1, [0.9, 0.1], 0.1, &mut rng), rest(5, 1, [0.9, 0.1], 0.1, &mut rng), rest(0, 1, [0.9, 0.1], 0.1, &mut rng)), (1, 5, 0));
+    }
+
+    #[test]
+    fn errors_of_machine_and_molecule_stand_where_all_were_seen() {
+        // Reads of 100 cycles. Machine errors grow towards the end, flaws stand anywhere.
+        let (n, flawed, single) = (100, 0.04, 0.08);
+        let machine: Vec<f64> = (0..n).map(|c| (c as f64 / 25.0).exp()).collect();
+        let sum: f64 = machine.iter().sum();
+        let ones = 1e6 * (single * (1.0 - flawed) + (1.0 - single) * flawed);
+        let seen: Vec<f64> = machine.iter().map(|x| 1e6 * (single * (1.0 - flawed) * x / sum + (1.0 - single) * flawed / n as f64)).collect();
+        let f = own([&seen, &seen], [1e6 * (1.0 - single) * (1.0 - flawed), ones, 1e4], flawed);
+        assert_eq!(f.len(), 2 * n);
+        // What a network that learned all errors writes with the factors.
+        let (mut left, mut before, mut early, mut late) = (1.0, 0.0, 0.0, 0.0);
+        for c in 0..n {
+            let chance = (seen[c] / ones / (1.0f64 - before).max(1e-9) * f[c] as f64).min(1.0);
+            if c < 30 { early += left * chance } else if c >= 70 { late += left * chance }
+            (left, before) = (left * (1.0 - chance), before + seen[c] / ones);
+        }
+        let real = |r: std::ops::Range<usize>| machine[r].iter().sum::<f64>() / sum;
+        assert!((early - real(0..30)).abs() < 0.02 && (late - real(70..100)).abs() < 0.03 && left < 0.02, "{early} {} {late} {} {left}", real(0..30), real(70..100));
+        // Without flaws nothing changes.
+        assert!(own([&seen, &seen], [1e6, ones, 1e4], 0.0).iter().all(|x| (x - 1.0).abs() < 1e-6));
     }
 
     #[test]

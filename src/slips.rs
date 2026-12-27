@@ -1,6 +1,7 @@
 //! Rare long slips of long-read machines. A machine that gets stuck writes a few letters over and over, up to thousands of
-//! bases, and sometimes many bases are missing at once. The network goes from run to run and can write neither. One such slip
-//! may hold more errors than the rest of its read.
+//! bases, and sometimes many bases are missing at once. Or a stretch comes out garbled, as letters of low quality that have
+//! nothing to do with the molecule. The network goes from run to run and can write none of this. One such slip may hold more
+//! errors than the rest of its read.
 
 use crate::fasta::code;
 use crate::model::drawable;
@@ -29,14 +30,21 @@ pub struct Slips {
     /// Chance per reference base to lose many at once, and how many.
     pub lost: f32,
     pub jumps: Vec<u32>,
+    /// Chance per reference base that a stretch gets garbled, for each group of reads. Poor reads have hundreds of times as many.
+    /// Seen ones as bases read and bases of the reference, and the weight of their qualities, [previous quality][quality].
+    pub garbled: Vec<f32>,
+    pub garbles: Vec<(u32, u32)>,
+    pub noise: Vec<f32>,
 }
 
 impl Slips {
-    /// Whether everything is there for `k` quality values. Models without slips are empty.
-    pub fn check(&self, k: usize) -> bool {
+    /// Whether everything is there for `k` quality values and this many groups of reads. Models without slips are empty.
+    pub fn check(&self, k: usize, groups: usize) -> bool {
         let size = |n: u32| (1..=LONGEST).contains(&(n as usize));
         let (stuck, lost) = (self.stuck > 0.0, self.lost > 0.0);
-        [self.stuck, self.lost].iter().all(|x| (0.0..0.01).contains(x))
+        [self.stuck, self.lost].iter().chain(&self.garbled).all(|x| (0.0..0.01).contains(x))
+            && (self.garbled.is_empty() || self.garbled.len() == groups && !self.garbles.is_empty() && self.noise.len() == (k + 1) * k && drawable(&self.noise, k))
+            && self.garbles.iter().all(|x| x.0 as usize <= LONGEST && size(x.1))
             && (!stuck || !self.loops.is_empty() && self.letters.len() == 4 && drawable(&self.letters, 4) && self.quality.len() == (k + 1) * k && drawable(&self.quality, k))
             && (!lost || !self.jumps.is_empty())
             && self.loops.iter().all(|x| size(x.0) && (1..=PERIODS).contains(&(x.1 as usize)) && (0.0..=1.0).contains(&x.2)) && self.jumps.iter().all(|&n| size(n))
@@ -46,6 +54,18 @@ impl Slips {
 /// Bases until something with this chance per base happens. Without a chance no random number is spent.
 pub fn wait(chance: f32, rng: &mut Rng) -> usize {
     if chance > 0.0 { (-(1.0 - rng.unit()).ln() / chance as f64) as usize } else { usize::MAX }
+}
+
+/// Writes one garbled stretch and returns how many bases of the reference it takes the place of.
+pub fn garble(s: &Slips, noise: &Alias, alphabet: &[u8], rng: &mut Rng, seq: &mut Vec<u8>, qual: &mut Vec<u8>) -> (usize, usize) {
+    let (n, span) = s.garbles[rng.below(s.garbles.len())];
+    let mut before = alphabet.len();
+    for _ in 0..n {
+        seq.push(b"ACGT"[rng.below(4)]);
+        before = noise.sample(before, rng);
+        qual.push(alphabet[before] + 33);
+    }
+    (n as usize, span as usize)
 }
 
 /// Tables of a model that has loops.
@@ -81,18 +101,26 @@ fn habit(seq: &[u8]) -> (u8, f32) {
 
 /// Slips in real reads with their places.
 #[derive(Default)]
-pub struct Seen { loops: Vec<Loop>, jumps: Vec<(usize, usize, usize)>, bases: u64 }
+pub struct Seen { loops: Vec<Loop>, jumps: Vec<(usize, usize, usize)>, garbles: Vec<Garble>, bases: u64, by_group: Vec<u64> }
+
+struct Garble { contig: usize, place: usize, group: usize, span: usize, qual: Vec<u8> }
 
 struct Loop { contig: usize, place: usize, seq: Vec<u8>, qual: Vec<u8> }
 
 impl Seen {
     /// Reference bases where a slip would have been noticed.
-    pub fn over(&mut self, bases: usize) { self.bases += bases as u64 }
+    pub fn over(&mut self, bases: usize, group: usize) {
+        self.bases += bases as u64;
+        if self.by_group.len() <= group { self.by_group.resize(group + 1, 0) }
+        self.by_group[group] += bases as u64;
+    }
+    /// A stretch of `span` reference bases that was read as something else, with the numbers of its qualities in reading direction.
+    pub fn garbled(&mut self, contig: usize, place: usize, group: usize, span: usize, qual: Vec<u8>) { self.garbles.push(Garble { contig, place, group, span, qual }) }
     pub fn jump(&mut self, contig: usize, place: usize, size: usize) { self.jumps.push((contig, place, size)) }
     /// Bases in reading direction, with the numbers of their qualities.
     pub fn stuck(&mut self, contig: usize, place: usize, seq: Vec<u8>, qual: Vec<u8>) { self.loops.push(Loop { contig, place, seq, qual }) }
 
-    pub fn learn(mut self, k: usize) -> Slips {
+    pub fn learn(mut self, k: usize, groups: usize) -> Slips {
         let places: Vec<_> = self.loops.iter().map(|x| (x.contig, x.place)).collect();
         let mut single = lonely(&places).into_iter();
         self.loops.retain(|x| single.next().unwrap() && x.seq.len() <= LONGEST);
@@ -104,6 +132,20 @@ impl Seen {
         if self.jumps.len() < 5 { self.jumps.clear() }
         let share = |n: usize| (n as f64 / self.bases.max(1) as f64).min(0.009) as f32;
         let mut s = Slips { stuck: share(self.loops.len()), lost: share(self.jumps.len()), jumps: thin(self.jumps.iter().map(|x| x.2 as u32).collect()), ..Default::default() };
+        let places: Vec<_> = self.garbles.iter().map(|x| (x.contig, x.place)).collect();
+        let mut single = lonely(&places).into_iter();
+        self.garbles.retain(|x| single.next().unwrap() && x.span.max(x.qual.len()) <= LONGEST);
+        if self.garbles.len() >= 5 {
+            self.by_group.resize(groups, 0);
+            let mut seen = vec![0usize; groups];
+            s.noise = vec![0.01; (k + 1) * k];
+            for x in &self.garbles {
+                seen[x.group] += 1;
+                x.qual.iter().fold(k, |before, &q| { s.noise[before * k + q as usize] += 1.0; q as usize });
+            }
+            s.garbled = seen.iter().zip(&self.by_group).map(|(&n, &all)| (n as f64 / all.max(1) as f64).min(0.009) as f32).collect();
+            s.garbles = thin(self.garbles.iter().map(|x| (x.qual.len() as u32, x.span as u32)).collect());
+        }
         if self.loops.is_empty() { return s }
         (s.letters, s.quality) = (vec![0.01; 4], vec![0.01; (k + 1) * k]);
         for x in &self.loops {
@@ -143,13 +185,13 @@ mod tests {
     fn loops_are_learned_and_written_with_their_habit() {
         assert_eq!((habit(b"TGTGTGTGTGTG"), habit(b"AAAAAAAAAAAA"), habit(b"GGAATGGAATGGAAT").0), ((2, 1.0), (1, 1.0), 5));
         let mut seen = Seen::default();
-        seen.over(1_000_000);
+        seen.over(1_000_000, 0);
         for i in 0..40 { seen.stuck(0, i * 1000, b"TG".repeat(50), vec![(i % 2) as u8; 100]) }
         // Two reads that show the same at one place tell of the sample.
         for i in 0..2 { seen.stuck(1, 500 + i, b"C".repeat(3000), vec![0; 3000]) }
         for i in 0..20 { seen.jump(0, i * 1000, 30 + i) }
-        let s = seen.learn(2);
-        assert!(s.check(2) && !s.check(3));
+        let s = seen.learn(2, 1);
+        assert!(s.check(2, 1) && !s.check(3, 1));
         assert!((s.stuck - 4e-5).abs() < 1e-8 && (s.lost - 2e-5).abs() < 1e-8 && s.loops.iter().all(|x| *x == (100, 2, 1.0)) && s.jumps.len() == 20);
         assert!(s.letters[2] > 19.0 && s.letters[1] < 0.02);
         let (mut rng, mut seq, mut qual) = (Rng::new(3, 0), b"CC".to_vec(), b"##".to_vec());
@@ -158,6 +200,23 @@ mod tests {
         assert!(seq.len() == 102 && qual.len() == 102 && (4..102).all(|i| seq[i] == seq[i - 2]));
         // Qualities stay as they were, as in every loop that was seen.
         assert!(qual[2..].windows(2).filter(|x| x[0] != x[1]).count() < 5);
+    }
+
+    #[test]
+    fn garbled_stretches_belong_to_poor_reads() {
+        let mut seen = Seen::default();
+        seen.over(1_000_000, 0);
+        seen.over(10_000_000, 2);
+        for i in 0..50 { seen.garbled(0, i * 1000, 0, 60, vec![1; 40]) }
+        for i in 0..5 { seen.garbled(1, i * 1000, 2, 60, vec![1; 40]) }
+        // Two reads at one place show that the sample differs there.
+        for i in 0..2 { seen.garbled(2, i, 2, 900, vec![0; 900]) }
+        let s = seen.learn(2, 4);
+        assert!(s.check(2, 4) && !s.check(2, 5) && s.garbles.iter().all(|&x| x == (40, 60)));
+        for (x, y) in s.garbled.iter().zip([5e-5, 0.0, 5e-7, 0.0]) { assert!((x - y).abs() < 1e-9) }
+        let (mut rng, mut seq, mut qual) = (Rng::new(3, 0), Vec::new(), Vec::new());
+        assert_eq!(garble(&s, &Alias::new(&s.noise, 2), &[3, 9], &mut rng, &mut seq, &mut qual), (40, 60));
+        assert!(seq.len() == 40 && qual.iter().filter(|&&q| q == 9 + 33).count() > 35);
     }
 
     #[test]
@@ -170,8 +229,8 @@ mod tests {
         let mut same = Rng::new(9, 0);
         assert_eq!(wait(0.0, &mut other), usize::MAX);
         assert_eq!(other.next(), same.next());
-        assert!(Slips::default().check(5) && Loops::new(&Slips::default(), 5).is_none());
-        assert!(!Slips { lost: 1e-5, ..Default::default() }.check(5));
-        assert_eq!(Seen::default().learn(4).loops.len(), 0);
+        assert!(Slips::default().check(5, 16) && Loops::new(&Slips::default(), 5).is_none());
+        assert!(!Slips { lost: 1e-5, ..Default::default() }.check(5, 16));
+        assert_eq!(Seen::default().learn(4, 16).loops.len(), 0);
     }
 }

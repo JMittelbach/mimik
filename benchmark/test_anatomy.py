@@ -113,8 +113,12 @@ class Character(unittest.TestCase):
         known = {i: np.array([a, 2 * a, b]) for i, (a, b) in enumerate(rng.normal(size=(6, 2)))}
         x = np.array(list(known.values()))
         new = np.array([character.fresh(known, rng) for _ in range(20_000)])
-        np.testing.assert_allclose(new.mean(0), x.mean(0), atol=0.05)
-        np.testing.assert_allclose(np.cov(new.T), np.cov(x.T) * 7 / 6, atol=0.12)
+        np.testing.assert_allclose(new.mean(0), x.mean(0), atol=0.1)
+        # Draws far beyond every known run are not used, which takes away a part of the spread.
+        share = np.diag(np.cov(new.T)) / np.diag(np.cov(x.T))
+        self.assertTrue(((share > 0.6) & (share < 7 / 6 + 0.05)).all(), share)
+        room = np.ptp(x, 0) / 2 + 1e-6
+        self.assertTrue(((new >= x.min(0) - room) & (new <= x.max(0) + room)).all())
         # What always goes together in real runs does so in every new one.
         np.testing.assert_allclose(new[:, 1] - 2 * new[:, 0], 0, atol=1e-9)
 

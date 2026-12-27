@@ -93,9 +93,13 @@ const MORE: usize = 2;
 /// First, inside or last base of a run.
 fn third(at: usize, len: usize) -> usize { if at == 0 { 0 } else if at + 1 == len { 2 } else { 1 } }
 
-/// Row of `Long::stands` for a base called in a run with these neighbours in reading direction.
-fn stand(called: u8, before: u8, after: u8, len: usize) -> usize {
-    (if called == after { 0 } else if called == before { RUNS } else { 2 * RUNS } + run_group(len)) * 3
+const STANDS: usize = 27 * RUNS;
+
+/// Row of `Long::stands` for a base called in a run, given with its neighbours in reading direction.
+fn stand(called: u8, [before, base, after]: [u8; 3], len: usize) -> usize {
+    let pair = match [before, base, after] { [b'C', b'G', _] => 1, [_, b'C', b'G'] => 2, _ => 0 };
+    let like = if called == after { 0 } else if called == before { 1 } else { 2 };
+    ((3 * pair + like) * RUNS + run_group(len)) * 3
 }
 
 fn run_group(n: usize) -> usize {
@@ -159,8 +163,9 @@ pub struct Long {
     pub odds: Vec<f32>,
     pub tilt: Vec<f32>,
     pub net: Net<MEMORY>,
-    /// Where a wrong base stands in its run, [like the next base, the one before or neither][run group][first, inside, last], and
-    /// the chance that one more base of the run is wrong, [run group]. Without them it stands next to the base it is like.
+    /// Where a wrong base stands in its run, [no CG, CG at the start, CG at the end][like the next base, the one before or neither]
+    /// [run group][first, inside, last], and the chance that one more base of the run is wrong, [run group]. Without them it stands
+    /// next to the base it is like. A C before a G is often methylated, and nanopores misread it and its partner.
     #[serde(default)]
     pub stands: Vec<f32>,
     #[serde(default)]
@@ -192,10 +197,10 @@ impl Long {
         if !tables.iter().all(|(t, n)| drawable(t, *n)) || !self.odds.chunks(PARTS[3]).all(|x| PARTS.windows(2).all(|p| drawable(&x[p[0]..p[1]], PARTS[3]))) {
             return Err("a distribution is empty or invalid");
         }
-        if !self.slips.check(k) || !self.adapters.iter().all(|a| a.check()) || !(self.worst > 0.0 && self.worst <= 1.0) {
+        if !self.slips.check(k, READS) || !self.adapters.iter().all(|a| a.check()) || !(self.worst > 0.0 && self.worst <= 1.0) {
             return Err("slips, adapters or the quality limit are invalid");
         }
-        if !(self.stands.is_empty() && self.more.is_empty()) && (self.stands.len() != 9 * RUNS || !drawable(&self.stands, 3) || self.more.len() != RUNS || !chances(&self.more)) {
+        if !(self.stands.is_empty() && self.more.is_empty()) && (self.stands.len() != STANDS || !drawable(&self.stands, 3) || self.more.len() != RUNS || !chances(&self.more)) {
             return Err("places of wrong bases are invalid");
         }
         if self.stretch == 0 || !(self.courses.is_empty() || self.courses.len() == READS)
@@ -342,6 +347,8 @@ pub struct Step {
     pub stuck: Option<(usize, usize)>,
     pub jump: usize,
     pub jumped: bool,
+    /// A garbled stretch that starts in this run, as (query index, bases read, reference bases). Its runs count as lost to a slip.
+    pub garbled: Option<(usize, usize, usize)>,
 }
 
 impl Step {
@@ -431,6 +438,38 @@ pub fn walk(r: &Read, seq: &[u8], steps: &mut Vec<Step>, bases: &mut Vec<(usize,
         if kind.consumes_reference() { p += n }
         if kind.consumes_read() { i += n }
     }
+    garbled(steps, bases);
+}
+
+/// Letters that have nothing to do with the reference still agree with half of it once they are aligned. A stretch of at least
+/// `WIDE_MESS` columns counts as garbled when this share of them are errors.
+const WIDE_MESS: usize = 50;
+const MESS: f64 = 0.46;
+
+fn garbled(steps: &mut [Step], bases: &[(usize, usize, Role)]) {
+    // One long run that is read much shorter is no garbled stretch, and masked places tell nothing about the read.
+    let size = |s: &Step| if s.jumped || code(s.base) > 3 { (0, 0) } else { (s.len + s.gained + s.foreign, (s.gained + s.lost).min(5) + s.foreign + s.subs) };
+    let (mut found, mut from, mut columns, mut errors) = (Vec::<(usize, usize)>::new(), 0, 0, 0);
+    for j in 0..steps.len() {
+        let x = size(&steps[j]);
+        (columns, errors) = (columns + x.0, errors + x.1);
+        while columns - size(&steps[from]).0 >= WIDE_MESS {
+            let x = size(&steps[from]);
+            (columns, errors, from) = (columns - x.0, errors - x.1, from + 1);
+        }
+        if columns >= WIDE_MESS && errors as f64 >= MESS * columns as f64 {
+            match found.last_mut() { Some(last) if last.1 + 1 >= from => last.1 = j, _ => found.push((from, j)) }
+        }
+    }
+    for (mut a, mut b) in found {
+        while a < b && size(&steps[a]).1 == 0 { a += 1 }
+        while b > a && size(&steps[b]).1 == 0 { b -= 1 }
+        let (low, high) = bases.iter().filter(|x| (a..=b).contains(&x.1)).fold((usize::MAX, 0), |x, y| (x.0.min(y.0), x.1.max(y.0 + 1)));
+        if low >= high { continue }
+        let span = steps[b].start + steps[b].len - steps[a].start;
+        for s in &mut steps[a..=b] { (s.jumped, s.jump, s.stuck) = (true, 0, None) }
+        steps[a].garbled = Some((low, high - low, span));
+    }
 }
 
 /// What the quality of a read base depends on. The first base of a run carries the doubt about its length, so it
@@ -463,7 +502,8 @@ fn place(steps: &[Step], j: usize, reverse: bool, size: usize) -> usize {
 fn means_of(r: &Read, steps: &[Step], bases: &[(usize, usize, Role)], size: usize) -> Vec<f64> {
     let last = &steps[steps.len() - 1];
     let mut sum = vec![(0.0, 0.0); stretches(last.start + last.len - steps[0].start, size)];
-    for &(q, j, _) in bases {
+    // Garbled stretches are written apart, so they must not lower the level of the bases around them.
+    for &(q, j, _) in bases.iter().filter(|x| !steps[x.1].jumped) {
         let x = &mut sum[place(steps, j, r.reverse, size)];
         *x = (x.0 + r.qual[q] as f64, x.1 + 1.0);
     }
@@ -718,7 +758,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut lengths_seen = [[0u64; RUN + 1]; 4];
     let (mut size, mut foreign) = (vec![0f32; 2 * RUNS * SIZES], vec![0f32; SIZES]);
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; 2 * (k + 1) * k]);
-    let (mut stands, mut more) = (vec![0f32; 9 * RUNS], [(0f32, 0f32); RUNS]);
+    let (mut stands, mut more) = (vec![0f32; STANDS], [(0f32, 0f32); RUNS]);
     let (mut clips, mut slips) = ([Vec::new(), Vec::new()], slips::Seen::default());
     let (mut folds, mut glued) = (Vec::new(), Vec::new());
     let mut courses = vec![Vec::new(); READS];
@@ -741,14 +781,20 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             open && ![j - 1, j, j + 1].iter().any(|&i| variants.contains(&(r.contig, steps[i].start)))
         };
         let mut known: Vec<bool> = (0..steps.len()).map(known).collect();
+        let group = part(&groups, usual(r));
         for (j, s) in steps.iter().enumerate() {
             if !known[j] { continue }
-            slips.over(s.len);
+            slips.over(s.len, group);
             if s.jump > 0 { slips.jump(r.contig, s.start, s.jump) }
             if let Some((q, n)) = s.stuck {
                 let (mut loop_, mut quality) = (r.seq[q..q + n].to_vec(), r.qual[q..q + n].iter().map(|&q| index[(q as usize).min(93)] as u8).collect::<Vec<_>>());
                 if r.reverse { flip(&mut loop_); quality.reverse() }
                 slips.stuck(r.contig, s.start, loop_, quality);
+            }
+            if let Some((q, n, span)) = s.garbled {
+                let mut quality: Vec<u8> = r.qual[q..q + n].iter().map(|&q| index[(q as usize).min(93)] as u8).collect();
+                if r.reverse { quality.reverse() }
+                slips.garbled(r.contig, s.start, group, span, quality);
             }
             // What is left of a run after a long deletion says nothing about its usual errors.
             known[j] = !s.jumped;
@@ -765,8 +811,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             if s.foreign >= 2 { foreign[(s.foreign - 2).min(SIZES - 1)] += 1.0 }
             if let (Some((place, b)), 2.., 0) = (s.sub, s.len, s.change()) {
                 let (before, after) = (steps[j - 1].base, steps[j + 1].base);
-                let ((before, after), at) = if r.reverse { ((after, before), s.start + s.len - 1 - place) } else { ((before, after), place - s.start) };
-                if s.subs == 1 { stands[stand(b, before, after, s.len) + third(at, s.len)] += 1.0 }
+                let at = if r.reverse { s.start + s.len - 1 - place } else { place - s.start };
+                let run = if r.reverse { [after, s.base, before].map(complement) } else { [before, s.base, after] };
+                if s.subs == 1 { stands[stand(if r.reverse { complement(b) } else { b }, run, s.len) + third(at, s.len)] += 1.0 }
                 let (most, also) = (s.len.min(1 + MORE), s.subs.min(1 + MORE) - 1);
                 let x = &mut more[run_group(s.len)];
                 *x = (x.0 + also as f32, x.1 + also as f32 + (also + 1 < most) as u8 as f32);
@@ -781,7 +828,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             informative += 1;
         }
         let levels: Vec<usize> = means_of(r, &steps, &bases, stretch).iter().map(|&x| part(&cuts, x)).collect();
-        let (group, mut before) = (part(&groups, usual(r)), LEVELS);
+        let mut before = LEVELS;
         quality[spans.partition_point(|&x| x <= r.seq.len()) * READS + group] += 1.0;
         for &level in &levels {
             drift[(group * (LEVELS + 1) + before) * LEVELS + level] += 1.0;
@@ -896,7 +943,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         stretch, courses: if guided { courses.into_iter().map(|x| thin(x, COURSES)).collect() } else { Vec::new() },
         stands, more: more.iter().map(|x| x.0 / x.1.max(1.0)).collect(),
-        adapters: clips.map(|x| Adapter::find(&x)), slips: slips.learn(k), worst: (worst * 1.0001).min(1.0),
+        adapters: clips.map(|x| Adapter::find(&x)), slips: noticed(slips.learn(k, READS), effort.seed), worst: (worst * 1.0001).min(1.0),
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &[1.0; 101], 1), spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
@@ -943,6 +990,29 @@ pub struct Job<'a> {
     pub seed: u64,
 }
 
+/// Letters made up at random sometimes look like the reference, and such stretches were not counted. Some more have to be written
+/// for as many to be seen.
+fn noticed(mut s: Slips, seed: u64) -> Slips {
+    if s.garbles.is_empty() { return s }
+    const TRIED: usize = 400;
+    let mut rng = Rng::new(seed, 0x6a7b);
+    let seen = (0..TRIED).filter(|_| {
+        let (n, span) = s.garbles[rng.below(s.garbles.len())];
+        let (n, span, edge) = (n as usize, span as usize, 200);
+        let mut letters = |n: usize| (0..n).map(|_| b"ACGT"[rng.below(4)]).collect::<Vec<u8>>();
+        let (template, middle) = (letters(edge + span + edge), letters(n));
+        let read = [&template[..edge], &middle, &template[edge + span..]].concat();
+        let path: Vec<usize> = (0..=template.len()).map(|i| if i < edge { i } else if i < edge + span { edge + (i - edge) * n / span } else { i + n - span }).collect();
+        let r = Read { ops: align(&template, &read, &path), qual: vec![0; read.len()], seq: read, ..Default::default() };
+        let (mut steps, mut bases) = (Vec::new(), Vec::new());
+        walk(&r, &template, &mut steps, &mut bases);
+        steps.iter().any(|s| s.garbled.is_some())
+    }).count();
+    let more = TRIED as f32 / seen.max(TRIED / 10) as f32;
+    s.garbled.iter_mut().for_each(|x| *x = (*x * more).min(0.009));
+    s
+}
+
 struct Tables {
     size: Alias,
     foreign: Alias,
@@ -952,6 +1022,7 @@ struct Tables {
     groups: Alias,
     site: Factors,
     loops: Option<Loops>,
+    noise: Option<Alias>,
 }
 
 impl Tables {
@@ -965,6 +1036,7 @@ impl Tables {
             groups: Alias::new(&m.groups, READS),
             site: Factors::new(&m.site),
             loops: Loops::new(&m.slips, m.alphabet.len()),
+            noise: (!m.slips.garbled.is_empty()).then(|| Alias::new(&m.slips.noise, m.alphabet.len())),
         }
     }
 }
@@ -1197,9 +1269,11 @@ struct Pen {
     gone: bool,
     /// Length of the run at that place.
     run: usize,
-    /// Where in the template the next loop and the next jump come.
+    /// Where in the template the next loop, the next jump and the next garbled stretch come, and how often one does.
     stuck: usize,
     jump: usize,
+    garble: usize,
+    garbled: f32,
 }
 
 /// What one lane writes for the current run.
@@ -1210,7 +1284,7 @@ impl Pen {
     fn new(parts: Vec<Part>, rng: Rng) -> Self {
         let n = parts.iter().map(|p| p.template.len()).sum::<usize>();
         Pen { rng, parts, seq: Vec::with_capacity(n + n / 8), qual: Vec::with_capacity(n + n / 8), path: None, right: 0, aligned: 0, genomic: 0,
-            levels: Vec::new(), at: 0, last: 0, before: 0, gone: false, run: 0, stuck: usize::MAX, jump: usize::MAX }
+            levels: Vec::new(), at: 0, last: 0, before: 0, gone: false, run: 0, stuck: usize::MAX, jump: usize::MAX, garble: usize::MAX, garbled: 0.0 }
     }
 
     /// Prepares the next part.
@@ -1227,6 +1301,8 @@ impl Pen {
         }
         (self.at, self.last, self.before, self.gone) = (0, m.alphabet.len(), PAST - 1, false);
         (self.stuck, self.jump) = (slips::wait(m.slips.stuck, &mut self.rng), slips::wait(m.slips.lost, &mut self.rng));
+        self.garbled = *m.slips.garbled.get(group).unwrap_or(&0.0);
+        self.garble = slips::wait(self.garbled, &mut self.rng);
         self.ragged(m, t, 0);
     }
 
@@ -1285,7 +1361,7 @@ impl Pen {
         // A base like a neighbour often stands next to it.
         let wrong = if !m.stands.is_empty() && n > 0 && call != code(base) {
             let before = if p > 0 { template[p - 1] } else { b'N' };
-            let row = &m.stands[stand(b"ACGT"[call], before, next, len)..][..3];
+            let row = &m.stands[stand(b"ACGT"[call], [before, base, next], len)..][..3];
             // Runs of two have no inside.
             let row = [row[0], if n > 2 { row[1] } else { 0.0 }, row[2]];
             let first = match if n == 1 { 0 } else { draw(&row, rng) } { 0 => 0, 1 => 1 + rng.below(n - 2), _ => n - 1 };
@@ -1329,14 +1405,23 @@ impl Pen {
             if let Some(loops) = &t.loops { self.aligned += loops.write(&m.slips, &m.alphabet, &mut self.rng, &mut self.seq, &mut self.qual) }
             self.stuck = self.at.saturating_add(slips::wait(m.slips.stuck, &mut self.rng));
         }
+        let (mut skip, mut written) = (0, 0);
         if self.at >= self.jump && self.at < template.len() {
+            skip = m.slips.jumps[self.rng.below(m.slips.jumps.len())] as usize;
+        } else if let (Some(noise), true) = (&t.noise, self.at >= self.garble && self.at < template.len()) {
+            (written, skip) = slips::garble(&m.slips, noise, &m.alphabet, &mut self.rng, &mut self.seq, &mut self.qual);
+        }
+        if skip > 0 {
             let from = self.at;
-            self.at = (from + m.slips.jumps[self.rng.below(m.slips.jumps.len())] as usize).min(template.len() - 1);
+            self.at = (from + skip).min(template.len() - 1);
             // The next run is read from its start.
             while self.at < template.len() && template[self.at] == template[self.at - 1] { self.at += 1 }
-            self.aligned += self.at - from;
-            if let Some(path) = &mut self.path { path.extend(std::iter::repeat_n(self.seq.len(), self.at - from)) }
-            self.jump = self.at.saturating_add(slips::wait(m.slips.lost, &mut self.rng));
+            let gone = self.at - from;
+            self.aligned += gone.max(written);
+            let start = self.seq.len() - written;
+            if let Some(path) = &mut self.path { path.extend((0..gone).map(|i| start + i * written / gone.max(1))) }
+            if from >= self.jump { self.jump = self.at.saturating_add(slips::wait(m.slips.lost, &mut self.rng)) }
+            else { self.garble = self.at.saturating_add(slips::wait(self.garbled, &mut self.rng)) }
         }
         self.at < template.len()
     }
@@ -1426,8 +1511,10 @@ mod tests {
     fn wrong_bases_are_told_apart_by_place_and_neighbours() {
         assert_eq!([third(0, 5), third(3, 5), third(4, 5), third(1, 2)], [0, 1, 2, 2]);
         // Like the next base, like the one before and neither, in runs of 2 and of 6.
-        assert_eq!([stand(b'C', b'G', b'C', 2), stand(b'G', b'G', b'C', 2), stand(b'T', b'G', b'C', 6)], [3, 3 * (RUNS + 1), 3 * (2 * RUNS + 3)]);
-        assert!(stand(b'T', b'G', b'C', 100) + 3 == 9 * RUNS);
+        assert_eq!([stand(b'C', *b"GAC", 2), stand(b'G', *b"GAC", 2), stand(b'T', *b"GAC", 6)], [3, 3 * (RUNS + 1), 3 * (2 * RUNS + 3)]);
+        // A CG at the start of the run or at its end.
+        assert_eq!([stand(b'A', *b"CGA", 2), stand(b'T', *b"ACG", 2)], [3 * (3 * RUNS + 1), 3 * (8 * RUNS + 1)]);
+        assert_eq!(stand(b'T', *b"ACG", 100) + 3, STANDS);
         let (mut steps, mut bases) = (Vec::new(), Vec::new());
         walk(&read(0, b"CGATAACG", vec![(Kind::Match, 8)]), b"CGAAAACG", &mut steps, &mut bases);
         assert_eq!((steps[2].sub, steps[2].subs), (Some((3, b'T')), 1));
@@ -1443,6 +1530,38 @@ mod tests {
         clips.extend([((0, 5000), 0.5), ((0, 5010), 0.6), ((0, 5020), 0.7), ((1, 5010), 0.9)]);
         assert_eq!(joined(&clips), [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.9]);
         assert!(joined(&clips[..4]).is_empty());
+    }
+
+    #[test]
+    fn garbled_stretches_are_found_and_kept_from_the_network() {
+        let mut rng = Rng::new(8, 0);
+        let mut letters = |n: usize| (0..n).map(|_| b"ACGT"[rng.below(4)]).collect::<Vec<u8>>();
+        let (template, other) = (letters(900), letters(150));
+        let mut seq = template.clone();
+        seq[400..550].copy_from_slice(&other);
+        let (mut steps, mut bases) = (Vec::new(), Vec::new());
+        // Three quarters of the letters differ where nothing is shifted.
+        walk(&read(0, &seq, vec![(Kind::Match, 900)]), &template, &mut steps, &mut bases);
+        let all: Vec<_> = steps.iter().filter_map(|s| s.garbled).collect();
+        assert!(all.len() == 1 && all[0].0.abs_diff(400) < 12 && all[0].1.abs_diff(150) < 20 && all[0].1 == all[0].2, "{all:?}");
+        assert!(steps.iter().filter(|s| s.jumped).all(|s| s.start + s.len > 385 && s.start < 565));
+        // Errors as they usually come are none, not even in a long run that is read far too short.
+        for i in (0..900).step_by(5) { seq[i] = if template[i] == b'A' { b'C' } else { b'A' } }
+        seq[400..550].copy_from_slice(&template[400..550]);
+        walk(&read(0, &seq, vec![(Kind::Match, 900)]), &template, &mut steps, &mut bases);
+        assert!(steps.iter().all(|s| s.garbled.is_none() && !s.jumped));
+        let long = [&template[..100], &[b'A'; 60][..], &template[100..200]].concat();
+        let short = [&template[..100], &[b'A'; 25][..], &template[100..200]].concat();
+        walk(&read(0, &short, vec![(Kind::Match, 100), (Kind::Deletion, 35), (Kind::Match, 125)]), &long, &mut steps, &mut bases);
+        assert!(steps.iter().all(|s| s.garbled.is_none()));
+        // Every base differs from a masked one, which says nothing.
+        let mut masked = template.clone();
+        for i in (300..600).filter(|i| i % 5 < 3) { masked[i] = b'N' }
+        walk(&read(0, &template, vec![(Kind::Match, 900)]), &masked, &mut steps, &mut bases);
+        assert!(steps.iter().all(|s| s.garbled.is_none() && !s.jumped));
+        // Most stretches of made-up letters are recognised, so few have to be added.
+        let s = noticed(Slips { garbled: vec![1e-5; READS], garbles: vec![(60, 60)], ..Default::default() }, 1);
+        assert!((1e-5..4e-5).contains(&s.garbled[0]), "{}", s.garbled[0]);
     }
 
     #[test]

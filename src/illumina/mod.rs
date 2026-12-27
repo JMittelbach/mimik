@@ -95,6 +95,9 @@ pub struct Illumina {
     /// one more or less.
     #[serde(default)]
     pub exact: bool,
+    /// Factors for the odds of a wrong base in reads with one and two errors, [mate][one, two][cycle], see `flaws::own`.
+    #[serde(default)]
+    pub own: Vec<f32>,
 }
 
 pub fn span(fragment: usize) -> usize {
@@ -181,6 +184,9 @@ impl Illumina {
         }
         if ![&self.no_call, &self.ins, &self.del].iter().all(|t| chances(t)) || self.ins.iter().zip(&self.del).any(|(a, b)| a + b > 1.0) {
             return Err("chances are invalid");
+        }
+        if !(self.own.is_empty() || self.own.len() == 4 * self.lengths[0]) || self.own.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err("places of errors are invalid");
         }
         if !flaws::check(&self.flaws) {
             return Err("flaws of molecules are invalid");

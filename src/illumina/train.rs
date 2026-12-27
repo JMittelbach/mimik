@@ -63,6 +63,8 @@ struct Lesson<'a> {
     template: Vec<u8>,
     trio: Vec<u8>,
     path: Vec<Cycle>,
+    /// Errors of reads with one and two, [mate][one, two][cycle].
+    few: Vec<f64>,
 }
 
 impl Lesson<'_> {
@@ -105,6 +107,7 @@ impl Lesson<'_> {
         (checked * 10 >= fallen * 9).then(|| {
             // The class is the last row and was written as unknown.
             data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[ROWS - 1] = (t.rows[ROWS - 1] as usize + class - CLEAN) as u16);
+            if let n @ (1 | 2) = wrong.len() { wrong.iter().for_each(|t| self.few[(2 * r.mate + n - 1) * self.cycles + t] += 1.0) }
             clean(wrong.len())
         })
     }
@@ -200,7 +203,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let keep = budget / (total as f64 * cycles as f64);
     let mut rng = Rng::new(effort.seed, 0);
     let mut data = Data::with_room(sample.min(total as usize * cycles));
-    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), path: Vec::new() };
+    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles] };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
@@ -323,6 +326,10 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
 
     data.close();
+    // The last cycle where it was spoiled counts like the one before.
+    for few in lesson.few.chunks_mut(2 * cycles).zip(cut).filter(|x| x.1).flat_map(|x| x.0.chunks_mut(cycles)) { few[cycles - 1] = few[cycles - 2] }
+    let few = std::mem::take(&mut lesson.few);
+    lesson.few = vec![0.0; 4 * cycles];
     let mut made = Made::of(&data, effort);
     let mut net = Net::train(&data, effort.seed, entries(cycles, k) + STATES, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
@@ -344,6 +351,14 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
     // The last cycle taught nothing about errors, so it repeats the one before.
     for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
+    let flaws = shared.learn();
+    let own = if flaws.is_empty() { Vec::new() } else {
+        let flawed = 1.0 - (-flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0 * cycles as f64).exp();
+        few.chunks(2 * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
+            let reads = [0, 1, 2].map(|k| classes.iter().skip(k).step_by(CLEAN).map(|&x| x as f64).sum());
+            super::flaws::own([&few[..cycles], &few[cycles..]], reads, flawed)
+        }).collect()
+    };
     classes.chunks_mut(CLEAN).for_each(normalise);
     let mut falls = vec![0f32; FALLS + 1];
     fall.chunks(FALLS + 1).for_each(|x| falls.iter_mut().zip(x).for_each(|(a, b)| *a += b));
@@ -388,8 +403,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         del: by_run(&del, &chance),
         ins_size,
         del_size,
-        flaws: shared.learn(),
+        flaws,
         exact: true,
+        own,
     };
     let real = Agreement::real(&data);
     // The comparison needs room of its own.
@@ -507,18 +523,31 @@ fn trimmed([middle, end]: &[[u64; 5]; 2], first: usize) -> bool {
     middle.iter().sum::<u64>() >= 1000 && share(end) < 0.1 * share(middle)
 }
 
-/// Longer homopolymers borrow from shorter ones until they have about 20 events of their own.
+/// Indels per base by homopolymer length. Rates grow with length, so each length borrows from an exponential trend through all of them
+/// and not from the shorter ones, until it has about five events of its own. The trend is not followed beyond what was seen.
 fn by_run(events: &[f64], chance: &[f64]) -> Vec<f32> {
-    let mut rate = events.iter().sum::<f64>() / chance.iter().sum::<f64>();
-    let mut out = vec![0f32; events.len()];
-    for i in 1..events.len() {
-        if chance[i] > 0.0 {
-            let prior = if rate > 0.0 { 20.0 / rate } else { 0.0 };
-            rate = (events[i] + 20.0) / (chance[i] + prior).max(1.0);
-            if prior == 0.0 { rate = events[i] / chance[i] }
+    let (seen, bases) = (events[1..].iter().sum::<f64>(), chance[1..].iter().sum::<f64>());
+    if seen == 0.0 || bases == 0.0 { return vec![0.0; events.len()] }
+    // Poisson regression by Newton's method, held back a little so that a handful of events makes no steep slope.
+    const HOLD: f64 = 4.0;
+    let (mut level, mut slope) = ((seen / bases).ln(), 0.0);
+    for _ in 0..50 {
+        let (mut g, mut h) = ([0.0, -HOLD * slope], [0.0, 0.0, HOLD]);
+        for (i, (&e, &c)) in events.iter().zip(chance).enumerate().skip(1) {
+            let (x, m) = (i as f64, c * (level + slope * i as f64).exp());
+            (g[0], g[1]) = (g[0] + e - m, g[1] + (e - m) * x);
+            (h[0], h[1], h[2]) = (h[0] + m, h[1] + m * x, h[2] + m * x * x);
         }
-        out[i] = rate.min(0.5) as f32;
+        let det = h[0] * h[2] - h[1] * h[1];
+        let (a, b) = ((g[0] * h[2] - g[1] * h[1]) / det, (g[1] * h[0] - g[0] * h[1]) / det);
+        let step = 1f64.min(1.0 / a.abs().max(b.abs()).max(1e-9));
+        (level, slope) = (level + a * step, slope + b * step);
     }
+    let last = chance.iter().rposition(|&c| c >= 1000.0).unwrap_or(1).max(1);
+    let mut out: Vec<f32> = events.iter().zip(chance).enumerate().map(|(i, (e, c))| {
+        let usual = (level + slope * i.clamp(1, last) as f64).exp();
+        ((e + 5.0) / (c + 5.0 / usual)).min(0.5) as f32
+    }).collect();
     out[0] = out[1];
     out
 }
@@ -665,13 +694,20 @@ mod tests {
     }
 
     #[test]
-    fn run_rates_shrink_only_sparse_lengths() {
-        let mut chance = vec![0.0, 1e8, 1e8, 1e3];
-        let r = by_run(&[0.0, 1000.0, 100000.0, 0.0], &chance);
-        assert!((r[2] / 1e-3 - 1.0).abs() < 0.03);
-        assert!(r[3] > 9e-4 && r[3] < 1e-3); // borrowed from length two
-        chance[1] = 0.0;
-        assert!(by_run(&[0.0; 4], &chance).iter().all(|x| *x == 0.0));
+    fn run_rates_grow_with_length() {
+        // As NovaSeq shows them: few events, but at a hundred times the rate in long runs.
+        let chance = [0.0, 8e6, 4e6, 2e6, 9e5, 4e5, 1.2e5, 5e4, 2e4, 1e4, 7e3, 4e3, 3e3, 2e3, 1e3, 200.0];
+        let events = [0.0, 25.0, 22.0, 15.0, 10.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0];
+        let r = by_run(&events, &chance);
+        let expected = |from: usize| (from..16).map(|i| r[i] as f64 * chance[i]).sum::<f64>();
+        assert!((expected(1) - 82.0).abs() < 8.0 && (3.0..9.0).contains(&expected(7)), "{} {}", expected(1), expected(7));
+        assert!(r[13] > 50.0 * r[1] && r.windows(2).skip(1).filter(|x| x[1] < 0.8 * x[0]).count() == 0);
+        // Beyond what was seen nothing is made up, and lengths with many events keep their own rate.
+        assert!(r[15] < 1.5 * r[14]);
+        let r = by_run(&[0.0, 1000.0, 100_000.0, 0.0], &[0.0, 1e8, 1e8, 10.0]);
+        assert!((r[2] / 1e-3 - 1.0).abs() < 0.03 && r[3] > 5e-4 && r[3] < 2e-3, "{r:?}");
+        assert!(by_run(&[0.0; 4], &[0.0, 1e8, 1e8, 1e3]).iter().all(|x| *x == 0.0));
+        assert!(by_run(&[0.0, 0.0, 3.0, 0.0], &[0.0, 0.0, 1e6, 0.0]).iter().all(|x| x.is_finite()));
     }
 
     #[test]
