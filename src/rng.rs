@@ -1,5 +1,6 @@
 //! Small fixed generator, so a seed keeps its meaning across dependency updates.
 
+#[derive(Clone)]
 pub struct Rng([u64; 4]);
 
 impl Rng {

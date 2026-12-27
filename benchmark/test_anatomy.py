@@ -1,0 +1,161 @@
+"""python -m unittest test_anatomy, in benchmark/"""
+import unittest
+
+import numpy as np
+import pysam
+
+import anatomy
+import character
+import portrait
+import stability
+
+HEADER = pysam.AlignmentHeader.from_dict(dict(HD=dict(VN="1.6"), SQ=[dict(SN="c", LN=400)]))
+
+
+def read(seq, cigar, start=0, flag=0, quality=30):
+    r = pysam.AlignedSegment(HEADER)
+    r.query_name, r.query_sequence, r.flag, r.reference_id, r.reference_start, r.cigarstring = "r", seq, flag, 0, start, cigar
+    r.query_qualities = pysam.qualitystring_to_array(chr(33 + quality) * len(seq)) if isinstance(quality, int) else quality
+    return r
+
+
+def numbers(text):
+    return anatomy.CODE[np.frombuffer(text.encode(), np.uint8)]
+
+
+class Anatomy(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(1)
+        self.text = "".join("ACGT"[(i * 7 + i // 4) % 4] for i in range(400))
+        self.ref, self.mask, self.rng = numbers(self.text), np.ones(400, bool), rng
+        self.tables = {k: np.zeros(s, np.int64) for k, s in anatomy.TABLES.items()}
+
+    def test_errors_of_a_read_are_counted_once(self):
+        t = self.text
+        wrong = "A" if t[50] != "A" else "C"
+        # One wrong base, two extra ones, three missing and four clipped.
+        r = read("GGGG" + t[:50] + wrong + t[51:80] + "TT" + t[80:120] + t[123:300], "4S80M2I40M3D177M")
+        row, (_, errors, called) = anatomy.one(r, self.ref, self.mask, self.tables)
+        self.assertEqual([row[k] for k in ("subs", "ins", "dels", "clipped", "known", "densest")], [1, 2, 3, 4, 297, 6])
+        self.assertEqual((errors.tolist(), called), ([50], {50: numbers(wrong)[0]}))
+        self.assertEqual(sum(row[f"e{i}"] for i in range(anatomy.PARTS)), 6)
+        self.assertEqual(self.tables["quality"].sum(0).tolist(), [296, 1])
+        # Places that cannot be judged hold no errors.
+        self.mask[45:130] = False
+        row, _ = anatomy.one(r, self.ref, self.mask, self.tables)
+        self.assertEqual([row[k] for k in ("subs", "ins", "dels", "known")], [0, 0, 0, 297 - 82])
+
+    def test_parts_follow_the_reading_direction(self):
+        quality = pysam.qualitystring_to_array("+" * 30 + "I" * 270)
+        for flag, first in ((0, 10), (16, 40)):
+            row, _ = anatomy.one(read(self.text[:300], "300M", flag=flag, quality=quality), self.ref, self.mask, self.tables)
+            self.assertAlmostEqual(row["q0"], first)
+
+    def test_homopolymers_match_a_plain_count(self):
+        ref = "".join(self.rng.choice(list("ACGT"), p=(0.5, 0.2, 0.2, 0.1), size=400))
+        seq, place = [], []
+        for i, b in enumerate(ref):
+            x = self.rng.random()
+            if x > 0.05:
+                seq.append(b), place.append(i)
+            if x > 0.95:
+                seq.append(b), place.append(-1)
+        fast, slow = np.zeros((anatomy.RUN + 1, 3), int), np.zeros((anatomy.RUN + 1, 3), int)
+        self.mask[100:110] = False
+        anatomy.homopolymers(numbers("".join(seq)), numbers(ref), self.mask, np.array(place), fast)
+        at = {p: i for i, p in enumerate(place) if p >= 0}
+        i, end = min(at), max(at) + 1
+        while i < end:
+            j = i
+            while j < end and ref[j] == ref[i]:
+                j += 1
+            if i > min(at) and j < end and j - i >= 2 and self.mask[i - 1:j + 1].all() and i - 1 in at and j in at:
+                k = at[j] - at[i - 1] - 1
+                slow[min(j - i, anatomy.RUN), 0 if k == j - i else 1 if k < j - i else 2] += 1
+            i = j
+        self.assertGreater(slow[:, 1:].sum(), 5)
+        self.assertEqual(fast.tolist(), slow.tolist())
+
+
+class Portrait(unittest.TestCase):
+    def test_curves_are_rates_where_events_are_weighted(self):
+        x = np.repeat([1.0, 3.0], 200)
+        edges = np.array([0, 2, 4.0])
+        self.assertEqual(portrait.curve(x, x * 2, edges).tolist(), [2, 6])
+        # Half the reads of the first bin have no known bases. The rate counts bases and not reads.
+        known = np.where(np.arange(400) % 2 == 0, 1000.0, 0.0)
+        self.assertEqual(portrait.curve(x, known / 100, edges, known).tolist(), [0.01, 0.01])
+        self.assertTrue(np.isnan(portrait.curve(x[:250], x[:250], edges)[1]))
+
+    def test_slips_of_the_sample_are_not_those_of_the_machine(self):
+        events = [("c", 100, 30), ("c", 130, 20), ("c", 900, 30), ("c", 905, 7), ("d", 100, 30), ("c", 500, 2), ("c", 501, 2)]
+        self.assertEqual(portrait.lonely(events), [False, False, True, True, True, True, True])
+
+
+class Character(unittest.TestCase):
+    def test_a_bend_is_found_again(self):
+        usual = np.arange(1.0, 33) ** 2 * 100
+        for change in ([0.5, -0.3], [0.0, 0.0], [-1.0, 0.4]):
+            new = character.bent(usual, change, usual)
+            self.assertAlmostEqual(new.sum(), usual.sum())
+            np.testing.assert_allclose(character.bend(new, usual), change, atol=0.02)
+
+    def test_new_characters_vary_as_the_known_ones_do(self):
+        rng = np.random.default_rng(2)
+        known = {i: np.array([a, 2 * a, b]) for i, (a, b) in enumerate(rng.normal(size=(6, 2)))}
+        x = np.array(list(known.values()))
+        new = np.array([character.fresh(known, rng) for _ in range(20_000)])
+        np.testing.assert_allclose(new.mean(0), x.mean(0), atol=0.05)
+        np.testing.assert_allclose(np.cov(new.T), np.cov(x.T) * 7 / 6, atol=0.12)
+        # What always goes together in real runs does so in every new one.
+        np.testing.assert_allclose(new[:, 1] - 2 * new[:, 0], 0, atol=1e-9)
+
+    def test_a_character_changes_only_the_small_tables(self):
+        odds = np.ones((10, 14))
+        p = dict(platform="nanopore", groups=[1 / 16] * 128, lengths=[1 / 200] * 200, odds=odds.ravel().tolist(), net="shared")
+        character.dress(dict(profile=p), [0.4, 0, 0, 0, np.log(2), np.log(3), np.log(5)])
+        new = np.array(p["odds"]).reshape(10, 14)
+        # Shorter runs, longer ones, wrong bases and extra ones, as ordered in net.rs.
+        np.testing.assert_allclose(new[0], [5, 5, 5, 1, 3, 3, 3, 1, 2, 1, 1, 1, 3, 3])
+        groups = np.array(p["groups"]).reshape(8, 16)
+        np.testing.assert_allclose(groups.sum(1), 1)
+        self.assertGreater(groups[0, 15], groups[0, 0])
+        np.testing.assert_allclose(p["lengths"], 1 / 200)
+        self.assertEqual(p["net"], "shared")
+
+    def test_levels_of_both_mates_reach_their_sums_together(self):
+        rng = np.random.default_rng(4)
+        level = rng.random((3, 5, 5)) + 3 * np.eye(5)
+        level /= level.sum((1, 2), keepdims=True)
+        share, one, two = np.array([0.5, 0.3, 0.2]), np.array([0.1, 0.1, 0.2, 0.3, 0.3]), np.array([0.3, 0.2, 0.2, 0.2, 0.1])
+        new = character.fitted(level, share, one, two)
+        np.testing.assert_allclose(np.einsum("s,sab->a", share, new), one, atol=1e-6)
+        np.testing.assert_allclose(np.einsum("s,sab->b", share, new), two, atol=1e-6)
+
+    def test_the_lean_of_depth_with_gc_is_found(self):
+        rng = np.random.default_rng(5)
+        gc = rng.uniform(0.3, 0.6, 5000)
+        self.assertAlmostEqual(character.leaning(rng.poisson(50 * np.exp(2 * (gc - 0.45))), gc), 2, delta=0.1)
+        self.assertEqual(character.leaning(np.ones(5), gc[:5]), 0)
+
+    def test_the_score_rewards_the_right_spread(self):
+        rng = np.random.default_rng(3)
+        truth = rng.normal(size=400)
+        score = lambda width: np.mean([character.miss(rng.normal(0, width, 40), t) for t in truth])
+        self.assertLess(score(1.0), score(0.1))
+        self.assertLess(score(1.0), score(3.0))
+
+
+class Stability(unittest.TestCase):
+    def test_the_spread_of_models_leaves_out_that_of_their_sets(self):
+        rng = np.random.default_rng(7)
+        found = np.array([stability.parts([rng.normal(m, 0.5, 4) for m in rng.normal(0, 1.0, 6)], 0.25) for _ in range(400)])
+        self.assertAlmostEqual(np.sqrt((found[:, 0] ** 2).mean()), 1.0, delta=0.1)
+        self.assertAlmostEqual(np.sqrt((found[:, 1] ** 2).mean()), 0.5, delta=0.03)
+        # Models that differ by no more than their sets do count as equal.
+        none = [stability.parts([rng.normal(0, 0.5, 4) for _ in range(6)], 0.25)[0] for _ in range(400)]
+        self.assertLess(np.median(none), 0.15)
+
+
+if __name__ == "__main__":
+    unittest.main()

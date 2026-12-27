@@ -3,6 +3,7 @@
 python benchmark/portrait.py spread PROFILE [LABEL]    how much runs differ, real against simulated
 python benchmark/portrait.py tails PROFILE [LABEL]     rare and extreme reads, run by run
 python benchmark/portrait.py ties PROFILE [LABEL]      relationships between properties, largest discrepancy first
+python benchmark/portrait.py gaps PROFILE [LABEL]      long insertions and deletions by size
 python benchmark/portrait.py plots PROFILE [LABEL]     figures of both, in data/anatomy/PROFILE
 
 Runs are the units everywhere. A discrepancy is given in units of the usual distance between two real runs: 1 means that
@@ -60,13 +61,13 @@ def stats(s, gc):
     known, first = s.known.sum(), s.mate == 1
     q, runs = s.tables["quality"], s.tables["runs"]
     per = lambda x: 1e6 * x.sum() / known
-    worst = np.sort(s.errors)[::-1]
+    worst, depth = np.sort(s.errors)[::-1], s.depth[np.isfinite(gc)]
     out = {"substitutions /Mb": per(s.subs), "inserted bases /Mb": per(s.ins), "deleted bases /Mb": per(s.dels),
            "mean quality": (s.quality * s.length).sum() / s.length.sum(), "Q30 %": 100 * q[30:].sum() / q.sum(), "error-free reads %": 100 * np.nanmean(s.errors == 0),
            "quality promised minus kept": -10 * np.log10((s.promised * s.length).sum() / s.length.sum()) + 10 * np.log10(s.errors.sum() / known),
            "clipped bases %": 100 * s.clipped.sum() / s.length.sum(), "reads clipped by a tenth %": 100 * (s.cut > 0.1).mean(),
            "errors in the worst 5% of reads %": 100 * worst[:max(1, len(worst) // 20)].sum() / max(1, worst.sum()),
-           "spread of read quality": np.std(s.quality), "coverage CV 1 kb": s.depth.std() / s.depth.mean(), "coverage and GC, r": rank(gc, s.depth),
+           "spread of read quality": np.std(s.quality), "coverage CV 1 kb": depth.std() / depth.mean(), "coverage and GC, r": rank(gc, s.depth),
            "read quality and errors, r": rank(s.quality, s.rate), "errors late / early": s.along[1][:, -3:].sum() / max(1, s.along[2][:, -3:].sum()) / max(1e-9, s.along[1][:, :3].sum() / s.along[2][:, :3].sum()),
            "quality late - early": np.nanmean(s.along[0][:, -3:].mean(1) - s.along[0][:, :3].mean(1)),
            "indel in runs of 4 to 6 %": 100 * runs[4:7, 1:].sum() / max(1, runs[4:7].sum()), "indel in runs from 7 on %": 100 * runs[7:, 1:].sum() / max(1, runs[7:].sum())}
@@ -82,13 +83,15 @@ def stats(s, gc):
 
 
 def windows(profile):
-    """GC share of the 1 kb windows for which anatomy.py counts reads."""
+    """GC share of the places of 1 kb for which anatomy.py counts reads. Only the middle half of every stretch of reference counts:
+    real reads that reached over an end were left out when the stretches were cut, so the ends are empty for no biological reason."""
     from pathlib import Path
     ref, _ = anatomy.reference(Path("data") / anatomy.BASE[profile])
     out = []
     for s in ref.values():
         n = len(s) // anatomy.DEPTH + 1
         x = np.array([np.isin(s[i * anatomy.DEPTH:(i + 1) * anatomy.DEPTH], (1, 2)).mean() if i * anatomy.DEPTH < len(s) else 0 for i in range(n)])
+        x[:n // 4], x[n - n // 4:] = np.nan, np.nan
         out.append(x[1:-1])
     return np.concatenate(out)
 
@@ -96,6 +99,8 @@ def windows(profile):
 def spread(profile, label="mimik"):
     """Standard deviation between runs, real and simulated, and where the unseen runs lie."""
     gc, (real, ours) = windows(profile), names(profile, label)
+    if len(real) < 2 or len(ours) < 2:
+        raise SystemExit(f"{profile} has {len(real)} real runs and {len(ours)} simulations so far")
     R, S = ([stats(Set(profile, n), gc) for n in x] for x in (real, ours))
     out = {}
     for k in R[0]:
@@ -133,6 +138,55 @@ def tails(profile, label="mimik"):
     return out
 
 
+SIZES = (1, 3, 6, 12, 20, 50, 100)
+
+
+def slips(profile, name, ref, mask):
+    """Insertions and deletions of one set as (contig, place, size), and the judged bases that were read."""
+    import pysam
+    clear, out, known = {c: np.concatenate([[0], np.cumsum(~m)]) for c, m in mask.items()}, {1: [], 2: []}, 0
+    with pysam.AlignmentFile(str(HOME / profile / name / "map.sam")) as bam:
+        for r in bam:
+            if r.flag & 0x904:
+                continue
+            c, at = r.reference_name, r.reference_start
+            hidden = clear[c]
+            known += r.reference_length - int(hidden[r.reference_end] - hidden[at])
+            for op, n in r.cigartuples:
+                if op == 1 and mask[c][at] or op == 2 and hidden[at + n] == hidden[at]:
+                    out[op].append((c, at, n))
+                at += n * (op in (0, 2, 7, 8))
+    return out, known
+
+
+def lonely(events, least=10, near=60):
+    """Events of the machine. A long one of which others show at least half at the same place belongs to the sample."""
+    big = {}
+    for c, at, n in events:
+        if n >= least / 2:
+            big.setdefault(c, []).append((at, n))
+    big = {c: np.array(sorted(v)) for c, v in big.items()}
+    def alone(c, at, n):
+        x = big[c][np.searchsorted(big[c][:, 0], at - near, "right"):np.searchsorted(big[c][:, 0], at + near)]
+        return (x[:, 1] >= n / 2).sum() == 1
+    return [n < least or alone(c, at, n) for c, at, n in events]
+
+
+def gaps(profile, label="mimik"):
+    """Insertions and deletions of at least each size in a million judged bases. Real ones are compared over all runs."""
+    from pathlib import Path
+    ref, mask = anatomy.reference(Path("data") / anatomy.BASE[profile])
+    real, ours = names(profile, label)
+    found, out = {n: slips(profile, n, ref, mask) for n in [*real, *ours]}, {}
+    for op, title in ((1, "inserted"), (2, "deleted")):
+        flat = [e for n in real for e in found[n][0][op]]
+        single = iter(lonely(flat))
+        for n in [*real, *ours]:
+            events = [e[2] for e in found[n][0][op] if n in ours or next(single)]
+            out.setdefault(title, {})[n] = [1e6 * sum(x >= k for x in events) / found[n][1] for k in SIZES]
+    return dict(profile=profile, label=label, sizes=SIZES, rows=out)
+
+
 def curve(x, y, edges, weight=None, log=False, least=100):
     """Mean of y in bins of x. With `weight`, y counts events and the mean is a rate."""
     ok = np.isfinite(x) & np.isfinite(y)
@@ -153,13 +207,13 @@ def curves(s, edges, gc):
     miss = context[..., 1].ravel() / np.maximum(1, context.sum(-1).ravel())
     out = {"read position and errors": share(s.along[1].sum(0), s.along[2].sum(0), 1000), "read position and quality": np.nanmean(s.along[0], 0),
            "reported quality and errors": share(five[:, 1], five.sum(1), 20000), "sequence context and errors": np.log2(np.maximum(miss, 1e-7) / (context[..., 1].sum() / context.sum())),
-           "homopolymer length and indels": share(runs[2:, 1:].sum(1), runs[2:].sum(1), 100), "GC and coverage": curve(gc, s.depth / s.depth.mean(), edges["gc"], least=10),
+           "homopolymer length and indels": share(runs[2:, 1:].sum(1), runs[2:].sum(1), 100), "GC and coverage": curve(gc, s.depth / s.depth[np.isfinite(gc)].mean(), edges["gc"], least=10),
            "read quality and errors": curve(s.quality, s.errors, edges["quality"], known, log=True, least=100 if s.paired else 30), "errors in the worst 100 bases": np.log2(np.maximum(0.5, [(s.densest >= k).sum() for k in (1, 2, 3, 5, 8, 12, 20, 30)]) / len(s.densest))}
     if s.paired:
         ok = s.mate == 1
         pick = lambda f, y, e, **k: curve(getattr(s, f)[ok], y[ok], e, **k)
         out |= {"insert size and quality": pick("insert", (s.quality + s.other) / 2, edges["insert"]), "insert size and adapter": pick("insert", s.adapter, edges["insert"]),
-                "insert size and errors": pick("insert", s.errors, edges["insert"], weight=known, log=True), "quality of mate 1 and mate 2": pick("quality", s.other, edges["quality"])}
+                "insert size and errors": pick("insert", s.errors, edges["insert"], weight=known[ok], log=True), "quality of mate 1 and mate 2": pick("quality", s.other, edges["quality"])}
         lap = s.overlap[ok] > 0
         out["errors in overlapping mates (shared, single)"] = share(np.array([s.both[ok][lap].sum(), s.alone[ok][lap].sum()]), np.full(2, s.overlap[ok][lap].sum()), 1e5)
     else:
@@ -222,6 +276,12 @@ def finish(fig, axes, title, kinds, path):
     print(path)
 
 
+def line(ax, x, y, **k):
+    """A curve over the bins that hold enough, with dots where few do."""
+    ok = np.isfinite(y)
+    ax.plot(x[:len(y)][ok], y[ok], marker="o" if ok.sum() < 6 else None, ms=4, **k)
+
+
 KINDS = [("real run used for training", REAL, "-"), ("real run never used", REAL, (0, (3, 2))), ("simulated", OURS, "-")]
 
 
@@ -256,7 +316,8 @@ def plots(profile, label="mimik"):
     for ax, (k, r) in zip(axes, order):
         if k in place:
             e = np.array(d["edges"][place[k][0]])
-            x, name = (e[1:] + e[:-1]) / 2, place[k][1]
+            # The outermost bins reach to rare extremes, so they are drawn at their inner edge.
+            x, name = np.concatenate([[e[1]], (e[2:-1] + e[1:-2]) / 2, [e[-2]]]) if len(e) > 3 else (e[1:] + e[:-1]) / 2, place[k][1]
         else:
             x, name = plain.get(k, np.arange(len(r["curve"]["ours"]))), axis.get(k, "")
         rate = "error" in k or "indel" in k
@@ -269,8 +330,8 @@ def plots(profile, label="mimik"):
             ax.set(title=f"{k} ({r['ratio']:.1f})", xlabel="real, log2 of the rate against the mean", ylabel="simulated")
             continue
         for n, v in zip(d["real"], r["curve"]["real"]):
-            ax.plot(x[:len(v)], value(v), marker="o" if len(v) < 3 else None, ms=4, **look(n))
-        ax.plot(x[:len(r["curve"]["ours"])], value(r["curve"]["ours"]), marker="o" if len(r["curve"]["ours"]) < 3 else None, ms=4, color=OURS, lw=2.2)
+            line(ax, x, value(v), **look(n))
+        line(ax, x, value(r["curve"]["ours"]), color=OURS, lw=2.2)
         ax.set(title=f"{k} ({r['ratio']:.1f})" if r["ratio"] else k, xlabel=name, yscale="log" if rate else "linear")
         if "shared" in k:
             ax.set_xticks([0, 1], ["shared by both", "in one mate"])
@@ -287,6 +348,9 @@ def show(what, d):
     if what == "ties":
         lines = ["| Relationship | Real against real | Simulated against real | Ratio |", "|---|---:|---:|---:|"]
         return "\n".join([*lines, *(f"| {k} | {f(r['real'])} | {f(r['ours'])} | {f(r['ratio'])} |" for k, r in sorted(d["rows"].items(), key=lambda x: -(x[1]["ratio"] or 0)))])
+    if what == "gaps":
+        lines = [f"| Per million bases, of at least | {' | '.join(map(str, d['sizes']))} |", "|---|" + "---:|" * len(d["sizes"])]
+        return "\n".join([*lines, *(f"| {title}, {n} | " + " | ".join(f"{x:.2f}" if x < 10 else f"{x:,.0f}" for x in v) + " |" for title, sets in d["rows"].items() for n, v in sets.items())])
     lines = ["| Property | Set | Reads | 1% | 5% | Median | 95% | 99% | Reads beyond 1% or 99% |", "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for k, sets in d["quantiles"].items():
         lines += [f"| {k} | {n} | {v['reads']} | " + " | ".join(f(x) for x in v["values"]) + f" | {v['beyond']} |" for n, v in sets.items()]
@@ -300,6 +364,6 @@ if __name__ == "__main__":
     what, profile, *rest = sys.argv[1:]
     if what == "plots":
         sys.exit(plots(profile, *rest))
-    result = dict(spread=spread, tails=tails, ties=ties)[what](profile, *rest)
+    result = dict(spread=spread, tails=tails, ties=ties, gaps=gaps)[what](profile, *rest)
     (HOME / profile / f"{what}-{result['label']}.json").write_text(json.dumps(result))
     print(show(what, result))

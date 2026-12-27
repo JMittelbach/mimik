@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{extend, extra, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
+use super::{extend, extra, flaws, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::memory;
@@ -18,6 +18,8 @@ const BASES: [u8; 4] = *b"ACGT";
 /// Sampling tables derived from a model.
 struct Tables {
     insert: Vec<f64>,
+    /// Mean chance of a flaw per base.
+    flaw: f64,
     gc: Vec<f32>,
     /// Level of read one by fragment length group, then of read two given both.
     one: Alias,
@@ -39,6 +41,7 @@ impl Tables {
         let top = m.gc.iter().cloned().fold(0.0, f32::max);
         Tables {
             insert,
+            flaw: m.flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0,
             gc: m.gc.iter().map(|x| x / top).collect(),
             one: Alias::new(&m.level.chunks(LEVELS).map(|x| x.iter().sum()).collect::<Vec<f32>>(), LEVELS),
             two: Alias::new(&m.level, LEVELS),
@@ -52,6 +55,9 @@ impl Tables {
             site: Factors::new(&m.site),
         }
     }
+
+    /// Share of reads that meet a flaw of their molecule.
+    fn flawed(&self, length: usize) -> f64 { 1.0 - (-self.flaw * length as f64).exp() }
 
     /// Draws the length of a fragment.
     fn fragment(&self, rng: &mut Rng) -> usize {
@@ -115,7 +121,7 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
     let mut text = [Vec::new(), Vec::new()];
     let mut totals = Totals::default();
     let mut mates: Vec<Mate> = (0..WIDTH).map(|_| Mate::default()).collect();
-    let mut origins = Vec::new();
+    let (mut origins, mut wrong) = (Vec::new(), Vec::new());
     let ids: Vec<u64> = (first..first + n).collect();
     for ids in ids.chunks(WIDTH / 2) {
         origins.clear();
@@ -127,9 +133,10 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
             let forward = rng.next() >> 63 == 0;
             let one = t.one.sample(span(size), &mut rng);
             let levels = [one, t.two.sample(span(size) * LEVELS + one, &mut rng)];
+            let source = &flaws::molecule(source, &job.model.flaws, &mut rng, &mut wrong)[..];
             for (mate, x) in mates.iter_mut().enumerate() {
                 let plus = forward == (mate == 0);
-                x.begin(job.model, t, job.length, mate, levels[mate], source, plus, Rng::new(rng.next(), mate as u64));
+                x.begin(job.model, t, job.length, mate, levels[mate], source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), mate as u64));
                 origins.push((id, place, start, size, plus));
             }
         }
@@ -191,6 +198,8 @@ struct Mate {
     right: usize,
     aligned: usize,
     genomic: usize,
+    /// Places of the template where the molecule differs from the reference, and what stands there.
+    flaws: Vec<(usize, u8)>,
     /// Errors by place in the template and cycle, where wanted.
     drawn: Option<Vec<(u32, u32, u8)>>,
 }
@@ -198,13 +207,13 @@ struct Mate {
 impl Default for Mate {
     fn default() -> Self {
         Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, fall: 0, template: Vec::new(), trio: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
-            at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, drawn: None }
+            at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
 
 impl Mate {
     #[allow(clippy::too_many_arguments)]
-    fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, source: &[u8], plus: bool, mut rng: Rng) {
+    fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, source: &[u8], plus: bool, flaws: Vec<(usize, u8)>, mut rng: Rng) {
         let k = m.alphabet.len();
         let (mut template, mut trio, mut run, mut seq, mut qual) = (std::mem::take(&mut self.template), std::mem::take(&mut self.trio), std::mem::take(&mut self.run), std::mem::take(&mut self.seq), std::mem::take(&mut self.qual));
         template.clear();
@@ -215,12 +224,14 @@ impl Mate {
         runs(&template, &mut run);
         seq.clear();
         qual.clear();
-        let class = t.clean.sample(mate * LEVELS + level, &mut rng);
+        let row = mate * LEVELS + level;
+        let mut class = t.clean.sample(row, &mut rng);
+        if !m.flaws.is_empty() { class = flaws::rest(class, flaws.iter().filter(|x| x.0 < length).count(), [m.clean[row * CLEAN], m.clean[row * CLEAN + 1]], t.flawed(length), &mut rng) }
         let part = t.fall.sample(mate * LEVELS + level, &mut rng);
         // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
         let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
-        *self = Mate { rng, mate, level, class, fall, template, trio, run, real, seq, qual, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level, class, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -250,14 +261,16 @@ impl Mate {
             return if self.run[self.at.min(self.run.len() - 1)] >= 4 { truth } else { BASES[self.rng.below(4)] };
         }
         let base = BASES[draw(odds, &mut self.rng)];
+        // The machine reads what the molecule holds. Whether that is right depends on the reference.
+        let real = self.flaws.iter().find(|x| x.0 == self.at).map_or(truth, |x| x.1);
         if let Some(x) = &mut self.drawn {
-            if self.at < self.real { x.push((self.at as u32, self.seq.len() as u32, site::errors([3, code(base) as u8, 0], code(truth)))) }
+            if self.at < self.real { x.push((self.at as u32, self.seq.len() as u32, site::errors([3, code(base) as u8, 0], code(real)))) }
         }
         self.call = if base != truth { Call::Wrong } else if gap { Call::AfterGap } else { Call::Right };
         if self.at < self.real {
             self.aligned += 1;
             self.genomic += 1;
-            self.right += (base == truth) as usize;
+            self.right += (base == real) as usize;
         }
         self.at += 1;
         base
@@ -319,7 +332,7 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
     let k = m.alphabet.len();
     let values: [usize; 256] = std::array::from_fn(|x| m.alphabet.iter().position(|q| *q as usize + 33 == x).unwrap_or(0));
     let parts = (0..AGREE).into_par_iter().map(|i| {
-        let (mut rng, mut mates, mut starts) = (Rng::new(seed, i as u64), Vec::new(), Vec::new());
+        let (mut rng, mut mates, mut starts, mut wrong) = (Rng::new(seed, i as u64), Vec::new(), Vec::new(), Vec::new());
         let mut x = rng.below(total);
         let seq = &reference.iter().find(|c| { let n = c.seq.len(); if x < n { true } else { x -= n; false } }).unwrap().seq;
         let (mate, plus) = (rng.below(2), rng.below(2) == 0);
@@ -331,7 +344,8 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
             let one = t.one.sample(span(size), &mut rng);
             let level = if mate == 0 { one } else { t.two.sample(span(size) * LEVELS + one, &mut rng) };
             let mut read = Mate { drawn: Some(Vec::new()), ..Mate::default() };
-            read.begin(m, &t, length, mate, level, source, plus, Rng::new(rng.next(), 0));
+            let source = &flaws::molecule(source, &m.flaws, &mut rng, &mut wrong)[..];
+            read.begin(m, &t, length, mate, level, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), 0));
             mates.push(read);
             starts.push(first - x);
         }

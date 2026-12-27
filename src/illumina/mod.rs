@@ -1,3 +1,4 @@
+pub mod flaws;
 pub mod simulate;
 pub mod train;
 
@@ -66,6 +67,10 @@ pub struct Illumina {
     /// Weight by event size, starting at one.
     pub ins_size: Vec<f32>,
     pub del_size: Vec<f32>,
+    /// Chance that a base of the molecule itself is another one, [base][other]. Empty where nothing could be learned, and in
+    /// models made before 27 December 2026.
+    #[serde(default)]
+    pub flaws: Vec<f32>,
 }
 
 pub fn span(fragment: usize) -> usize {
@@ -152,6 +157,9 @@ impl Illumina {
         }
         if ![&self.no_call, &self.ins, &self.del].iter().all(|t| chances(t)) || self.ins.iter().zip(&self.del).any(|(a, b)| a + b > 1.0) {
             return Err("chances are invalid");
+        }
+        if !flaws::check(&self.flaws) {
+            return Err("flaws of molecules are invalid");
         }
         if self.uneven.iter().chain(&self.site).any(|x| !(0.0..=2.0).contains(x)) {
             return Err("unevenness is invalid");

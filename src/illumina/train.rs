@@ -1,4 +1,5 @@
 use super::simulate::{agreement, slot, SLOTS};
+use super::flaws::{Half, Shared};
 use super::{ADAPTER, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
@@ -215,6 +216,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
     // Mate and level of reads whose partner has not come yet.
     let mut waiting: HashMap<u64, (u8, u8)> = HashMap::new();
+    // Mates that overlap show which errors were in the molecule.
+    let (mut halves, mut shared): (HashMap<u64, Half>, _) = (HashMap::new(), Shared::default());
     let mut run: Vec<u8> = Vec::new();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
@@ -263,6 +266,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                 gc[g] += 1.0;
             }
         }
+        let (overlap, mut wrong) = (r.inward && size < 2 * len, Vec::new());
         let (mut p, mut i, mut good, mut bad) = (r.start, 0, 0u64, 0u64);
         for &(kind, n) in &r.ops {
             match kind {
@@ -273,7 +277,10 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                     }
                     if code(seq[at]) > 3 { continue }
                     chance[(run[at - from] as usize).min(RUN - 1)] += 1.0;
-                    if b == seq[at] { good += 1 } else { bad += 1 }
+                    if b == seq[at] { good += 1 } else {
+                        bad += 1;
+                        if overlap { wrong.push((at, b)) }
+                    }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
                     // An indel that touches a masked base may be the variant itself.
@@ -295,6 +302,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             }
             if kind.consumes_reference() { p += n }
             if kind.consumes_read() { i += n }
+        }
+        if overlap {
+            let half = Half { from: r.start, to: r.start + aligned, wrong };
+            match halves.remove(&r.name) {
+                Some(other) => shared.compare(r.contig, &other, &half, |p| Some(code(seq[p])).filter(|&x| x < 4 && !excluded(r.contig, p))),
+                None => { halves.insert(r.name, half); }
+            }
         }
         if good + bad > 0 {
             identity += good as f64 / (good + bad) as f64;
@@ -375,6 +389,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         del: by_run(&del, &chance),
         ins_size,
         del_size,
+        flaws: shared.learn(),
     };
     let real = Agreement::real(&data);
     // The comparison needs room of its own.

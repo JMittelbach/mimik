@@ -48,6 +48,28 @@ def bent(table, change, usual):
     return new * table.sum() / new.sum()
 
 
+def fitted(level, share, one, two, rounds=30):
+    """Joint weights of both mates' levels, [fragment group][level 1][level 2], with these sums for each mate over all fragments.
+    Both mates vary together, so changing one after the other would count what they share twice."""
+    level = level.copy()
+    for _ in range(rounds):
+        level *= (one / np.maximum(1e-12, np.einsum("s,sab->a", share, level)))[None, :, None]
+        level *= (two / np.maximum(1e-12, np.einsum("s,sab->b", share, level)))[None, None, :]
+    return level
+
+
+def leaning(depth, gc):
+    """Change of the logarithm of depth with the GC share, by weighted least squares over places of 1 kb."""
+    ok = np.isfinite(gc)
+    bins = np.arange(0.3, 0.66, 0.05)
+    at = np.searchsorted(bins, gc[ok])
+    n, total, middle = np.bincount(at, minlength=len(bins) + 1), np.bincount(at, depth[ok], len(bins) + 1), np.bincount(at, gc[ok], len(bins) + 1)
+    use = (n >= 20) & (total > 0)
+    if use.sum() < 3:
+        return 0.0
+    return float(np.polyfit(middle[use] / n[use], np.log(total[use] / n[use]), 1, w=np.sqrt(n[use]))[0])
+
+
 def characters(profile, runs, pool=None):
     """One row of numbers for every run, measured against the runs in `pool`."""
     pool = pool or runs
@@ -65,7 +87,8 @@ def characters(profile, runs, pool=None):
         g = np.concatenate([np.searchsorted(edges[m], sets[p].quality[sets[p].mate == m], "right") for p in pool])
         known = np.bincount(g, np.concatenate([sets[p].known[sets[p].mate == m] for p in pool]), n)
         rate[m] = {k: np.bincount(g, np.concatenate([getattr(sets[p], k)[sets[p].mate == m] for p in pool]), n) / np.maximum(1, known) for k in ("subs", "ins", "dels")}
-    out = {}
+    out, gc = {}, windows(profile)
+    lean = {p: leaning(sets[p].depth, gc) for p in sets}
     for r in runs:
         s, row = sets[r], []
         for m in mates:
@@ -75,13 +98,15 @@ def characters(profile, runs, pool=None):
         for k in ("subs", "ins", "dels"):
             expected = sum((s.known[s.mate == m] * rate[m][k][np.searchsorted(edges[m], s.quality[s.mate == m], "right")]).sum() for m in mates)
             row.append(np.log((getattr(s, k).sum() + 1) / (expected + 1)))
+        if paired:
+            row.append(lean[r] - np.mean([lean[p] for p in pool]))
         out[r] = np.array(row)
     return out
 
 
 def titles(paired):
     return [*(["quality 1 slope", "quality 1 curve", "quality 2 slope", "quality 2 curve", "fragment slope", "fragment curve"] if paired else ["quality slope", "quality curve", "length slope", "length curve"]),
-            "substitutions", "insertions", "deletions"]
+            "substitutions", "insertions", "deletions", *(["GC and depth"] if paired else [])]
 
 
 def fresh(known, rng):
@@ -98,9 +123,12 @@ def dress(model, character):
     table = lambda k, *shape: np.array(p[k], float).reshape(*shape)
     if p["platform"] == "illumina":
         level, insert = table("level", INSERTS, LEVELS, LEVELS), table("insert", -1)
-        one, two = level.sum((0, 2)), level.sum((0, 1))
-        change = lambda usual, by: bent(usual, by, usual) / np.maximum(1e-12, usual)
-        p["level"] = (level * change(one, c[0:2])[None, :, None] * change(two, c[2:4])[None, None, :]).ravel().tolist()
+        share = np.bincount(np.minimum(np.arange(len(insert)) // 100, INSERTS - 1), insert, INSERTS)
+        level, share = level / level.sum((1, 2), keepdims=True), share / share.sum()
+        one, two = np.einsum("s,sab->a", share, level), np.einsum("s,sab->b", share, level)
+        p["level"] = fitted(level, share, bent(one, c[0:2], one), bent(two, c[2:4], two)).ravel().tolist()
+        gc = np.array(p["gc"], float) * np.exp(c[9] * (np.arange(101) / 100 - 0.45))
+        p["gc"] = (gc / gc.max()).tolist()
         p["insert"] = bent(insert, c[4:6], insert).tolist()
         p["lift"] = [x * float(np.exp(c[6])) for x in p["lift"]]
         for k, by in (("ins", c[7]), ("del", c[8])):
@@ -184,7 +212,7 @@ if __name__ == "__main__":
     if what == "measure":
         real, _ = names(profile, "mimik")
         found = characters(profile, real, [r for r in real if r.startswith("train-")] or real)
-        print("| Run | " + " | ".join(titles(len(next(iter(found.values()))) == 9)) + " |")
+        print("| Run | " + " | ".join(titles(len(next(iter(found.values()))) == 10)) + " |")
         for n, c in found.items():
             print(f"| {n} | " + " | ".join(f"{x:+.2f}" for x in c) + " |")
     elif what == "judge":

@@ -1,3 +1,4 @@
+pub mod adapter;
 pub mod align;
 pub mod bam;
 pub mod engine;
@@ -10,6 +11,7 @@ pub mod net;
 pub mod problem;
 pub mod rng;
 pub mod site;
+pub mod slips;
 pub mod tiles;
 pub mod uneven;
 
