@@ -11,7 +11,7 @@ they predict reads of a run that none of them saw. Building blocks come from dat
 amounts.
 
 python benchmark/saturation.py plan PROFILE           print the arms
-python benchmark/saturation.py run PROFILE [CORES]    train what is missing, one arm after another
+python benchmark/saturation.py run PROFILE [CORES [QUESTION ...]]    train what is missing, one arm after another
 python benchmark/saturation.py report [PROFILE ...]
 """
 
@@ -88,24 +88,27 @@ def sources(profile):
     return root, cells, unseen, sorted(runs.get("train", runs))
 
 
-def run(profile, cores="0-3"):
+def run(profile, cores="0-3", *questions):
+    """Trains what is missing. Models are kept, so that their reads can be compared later."""
     root, cells, unseen, runs = sources(profile)
     home = HOME / profile
     home.mkdir(parents=True, exist_ok=True)
     origin = dict(study=sha(STUDY), reads=sha(root / "train.bam"), reference=sha(root / "masked.fa"), unseen=sha(unseen))
-    for arm in arms(runs):
-        done, program = home / f"{arm['name']}.json", Path(LARGE) if arm["question"] == "capacity" else STUDY
+    wanted = [a for a in arms(runs) if not questions or a["question"] in questions]
+    for arm in sorted(wanted, key=lambda a: (home / f"{a['name']}.json").exists()):
+        done, model, program = home / f"{arm['name']}.json", home / f"{arm['name']}.mimik", Path(LARGE) if arm["question"] == "capacity" else STUDY
         if done.exists():
-            if json.loads(done.read_text())["origin"] == origin:
+            if json.loads(done.read_text())["origin"] == origin and model.exists():
                 continue
-            aside(done, "learned from other reads or by another program")
+            aside(done, "learned from other reads or by another program, or its model was not kept")
         bam = home / f"lane-{cores}.bam"
         kept = subset(root / "train.bam", bam, cells, set(arm["runs"]), arm["share"])
-        command = ["nice", "taskset", "-c", cores, str(program), platform(profile), str(root / "masked.fa"), str(bam), str(home / f"lane-{cores}.mimik"),
+        command = ["nice", "taskset", "-c", cores, str(program), platform(profile), str(root / "masked.fa"), str(bam), str(home / f"lane-{cores}.partial"),
                    f"unseen={unseen}", f"seed={arm['seed']}", f"budget={arm['budget']}", "threads=4", *(["guided=yes"] if platform(profile) == "nanopore" else [])]
         r = subprocess.run(command, capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"{arm['name']} failed: {r.stderr[-400:]}")
+        (home / f"lane-{cores}.partial").replace(model)
         done.write_text(json.dumps(dict(arm, kept=kept, origin=origin, result=json.loads(r.stdout))))
         print(profile, arm["name"], json.loads(r.stdout)["unseen"], flush=True)
 

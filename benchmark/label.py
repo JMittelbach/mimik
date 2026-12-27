@@ -14,8 +14,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def label(text, about):
-    """Put the description before the tables and replace an older one."""
-    head, tables = re.match(r'(\{"format":\d+,"mimik":"[^"]*",)(?:"about":\{[^{}]*\},)?("profile":\{.*)', text, re.S).groups()
+    """Put the description before the tables and replace an older one. What training recorded about itself stays."""
+    head, tables = re.match(r'(\{"format":\d+,"mimik":"[^"]*",)(?:"about":\{[^{}]*\},)?((?:"made":\{[^{}]*\},)?"profile":\{.*)', text, re.S).groups()
     return head + '"about":' + json.dumps(about, ensure_ascii=False) + "," + tables
 
 
