@@ -11,6 +11,7 @@ import pysam
 
 from acquire import DATA, REGISTRY, digest
 from metrics import mask_region
+from provenance import aside
 from run import measure
 from score import PANELS, publish
 
@@ -69,6 +70,15 @@ def molecules(path, item, profile):
     return out
 
 
+def masks(items, windows):
+    """Usable places to learn from and to judge by. Where samples are pooled, a base must be confident and free of variants in
+    all of them. Samples of validation runs count only for judging, so nothing about them shapes what models learn from."""
+    learned = {i["sample"] for i in items if not {i.get("flowcell"), i["sample"]} & set(i["validation"])}
+    each = {s: truth(s, windows) for s in sorted({i["sample"] for i in items})}
+    usable = lambda samples: {w["chrom"]: bytes(all(s == 1 for s in x) for x in zip(*(each[n][w["chrom"]] for n in sorted(samples)))) for w in windows}
+    return usable(learned), usable(each)
+
+
 def build(profile, limit=6000):
     """At most `limit` pairs per run and window for Illumina. Long reads are all kept."""
     if profile in json.loads(Path(__file__).with_name("pools.json").read_text()):
@@ -79,15 +89,14 @@ def build(profile, limit=6000):
     if not items:
         raise SystemExit(f"No training data for {profile}")
     root = ROOT / profile
-    root.mkdir(parents=True, exist_ok=True)
+    aside(root, "built again")
+    root.mkdir(parents=True)
     (root / "ref.fa").write_text("".join(f">{w['chrom']}\n{w['dna']}\n" for w in windows))
-    # Where several samples are pooled, a base must be confident and free of variants in all of them.
-    each = [truth(sample, windows) for sample in sorted({i["sample"] for i in items})]
-    status = {w["chrom"]: [1 if all(s == 1 for s in x) else 0 for x in zip(*(t[w["chrom"]] for t in each))] for w in windows}
-    (root / "truth.bin").write_bytes(b"".join(bytes(status[w["chrom"]]) for w in windows))
+    learn, judge = masks(items, windows)
+    (root / "truth.bin").write_bytes(b"".join(judge[w["chrom"]] for w in windows))
     # The trainer skips N, so known variants and unverified sequence cannot be learned as errors.
     (root / "masked.fa").write_text("".join(
-        f">{w['chrom']}\n{''.join(b if s == 1 else 'N' for b, s in zip(w['dna'], status[w['chrom']]))}\n" for w in windows))
+        f">{w['chrom']}\n{''.join(b if s == 1 else 'N' for b, s in zip(w['dna'], learn[w['chrom']]))}\n" for w in windows))
     chosen, table, cells = {"train": [], "valid": []}, {}, {}
     for item in items:
         if digest(DATA / item["file"]) != item["sha256"]:
@@ -118,9 +127,9 @@ def build(profile, limit=6000):
     print(profile, {k: {r: sum(v.values()) for r, v in t.items()} for k, t in table.items()}, flush=True)
 
 
-def panel(profile, pairs=20000, bases=20_000_000):
-    """The scorecard on training windows, with every run as one real dataset and competitors. No HG002 involved."""
-    from development import evaluate
+def panel(profile, pairs=20000, bases=20_000_000, rivals=True):
+    """The scorecard on training windows, with every run as one real dataset and competitors if wanted. No HG002 involved."""
+    from windows import compete, native, reals
     source, root = ROOT / profile, PANELS / f"{profile}-train"
     root.mkdir(parents=True, exist_ok=True)
     preset = preset_of(profile)
@@ -133,30 +142,21 @@ def panel(profile, pairs=20000, bases=20_000_000):
     data, mask = (root / "mask.bin").read_bytes(), {}
     for name, seq in ref.items():
         mask[name], data = data[:len(seq)], data[len(seq):]
-    names, cycles = [], 0
+    kept = {}
     cells = json.loads((source / "cells.json").read_text()) if (source / "cells.json").exists() else {}
     for split in ("valid", "train"):
         files = sorted(p for p in source.glob(f"{split}_[12].fq"))
         runs = defaultdict(list)
         for records in zip(*(pysam.FastxFile(str(f)) for f in files)):
             runs[cells.get(records[0].name) or label(records[0].name, profile, split)].append([f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in records])
-        for run, reads in sorted(runs.items()):
-            total = keep = 0
-            while keep < len(reads) and (keep < pairs if preset == "sr" else total < bases):
-                total += len(reads[keep][0].split("\n")[1])
-                keep += 1
-            folder = root / f"{split}-{run}"
-            folder.mkdir(exist_ok=True)
-            cycles = max(cycles, max(len(r[0].split("\n")[1]) for r in reads[:200])) if preset == "sr" else 0
-            local = [f"r{i + 1}.fq" for i in range(len(files))]
-            for name, records in zip(local, zip(*reads[:keep])):
-                (folder / name).write_text("".join(records))
-            if not (folder / "metrics.json").exists():
-                evaluate(folder, local, preset, ref, (), mask, wanted=None)
-            names.append(folder.name)
-    from windows import compete
-    tools, failed, insert, cycles = compete(root, profile, preset, ref, mask, bases, cycles, pairs, Path(os.environ["CONDA_PREFIX"]).parent)
-    publish(root, preset, names, tools, failed=failed, masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles, insert=insert)
+        kept.update({f"{split}-{run}": reads for run, reads in sorted(runs.items())})
+    names, wanted, left = reals(root, preset, kept, pairs if preset == "sr" else bases, ref, mask, native(profile))
+    rest = [], [], None, wanted.get("cycles", 0)
+    if rivals:
+        rest = compete(root, profile, preset, ref, mask, wanted.get("bases", 0), rest[3], wanted.get("pairs", 0), Path(os.environ["CONDA_PREFIX"]).parent)
+    tools, failed, insert, cycles = rest
+    publish(root, preset, names, tools, failed=failed, masked=True, target=dict(bases=wanted.get("bases", 0)), pairs=wanted.get("pairs", 0), cycles=cycles,
+            insert=insert, left_out=left)
 
 
 def label(name, profile, split):

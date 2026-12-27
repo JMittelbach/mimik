@@ -21,11 +21,10 @@ from pathlib import Path
 import numpy as np
 import pysam
 
-from development import evaluate
 from regions import ROOT as TRAINED
 from run import measure
 from score import PANELS, publish
-from windows import compete
+from windows import compete, native, reals
 
 FILE = Path(__file__).with_name("haploid.json")
 HOME = PANELS.parent / "haploid"
@@ -196,16 +195,9 @@ def test(profile, spec):
     mask = both([known(b, ref) for b in bams])
     (root / "mask.bin").write_bytes(b"".join(mask[n] for n in ref))
     measure(root, ["bwa", "index", "ref.fa"], "bwa.txt", "index")
-    cycles = 0
-    for run, bam in zip(spec["test"], bams):
-        folder = root / run
-        folder.mkdir(exist_ok=True)
-        reads = mapped(bam)[:PAIRS]
-        write(folder, ["r1.fq", "r2.fq"], reads)
-        cycles = max(cycles, len(reads[0][0].split("\n")[1]))
-        evaluate(folder, ["r1.fq", "r2.fq"], "sr", ref, (), mask, wanted=None)
-    names, failed, insert, cycles = compete(root, profile, "sr", ref, mask, 0, cycles, PAIRS, Path(os.environ["CONDA_PREFIX"]).parent)
-    publish(root, "sr", spec["test"], names, failed=failed, masked=True, target=dict(bases=2 * PAIRS * cycles), pairs=PAIRS, cycles=cycles, insert=insert)
+    runs, wanted, left = reals(root, "sr", {run: mapped(bam) for run, bam in zip(spec["test"], bams)}, PAIRS, ref, mask, native(profile))
+    names, failed, insert, cycles = compete(root, profile, "sr", ref, mask, 0, wanted["cycles"], wanted["pairs"], Path(os.environ["CONDA_PREFIX"]).parent)
+    publish(root, "sr", runs, names, failed=failed, masked=True, target=dict(bases=2 * wanted["pairs"] * cycles), **wanted, insert=insert, left_out=left)
 
 
 if __name__ == "__main__":

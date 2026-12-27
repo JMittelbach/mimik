@@ -16,13 +16,21 @@ from statistics import median
 
 from scipy.stats import wasserstein_distance
 
+import provenance
 import workload
 
 PANELS = Path("data/panel").resolve()
 
 
 def publish(root, preset, real, baselines, **info):
-    (root / "panel.json").write_text(json.dumps(dict(preset=preset, real=real, baselines=baselines, **info), indent=1))
+    """Finishes a panel, once every real run and every tool in it holds the same amount of reads."""
+    panel = dict(preset=preset, real=real, baselines=baselines, **info)
+    for name in [*real, *baselines]:
+        row = json.loads((root / name / "metrics.json").read_text())
+        workload.check(f"{root.name}/{name}", row, workload.of(panel, row))
+    if (root / "panel.json").exists() and json.loads((root / "panel.json").read_text()) != json.loads(json.dumps(panel)):
+        provenance.aside(root / "panel.json", "another panel takes its place")
+    (root / "panel.json").write_text(json.dumps(panel, indent=1))
 
 
 def w1(a, b):
@@ -185,6 +193,7 @@ def show(rows, info):
              "Cells give value (median gap to real). `=` means the gap is within the largest gap between real datasets. "
              "This is a development signal, not a test of equivalence.", "",
              *([f"Crashed and not scored: {', '.join(info['failed'])}.", ""] if info.get("failed") else []),
+             *([f"Real runs with another amount of reads than the tools: {', '.join(info['uneven'])}.", ""] if info.get("uneven") else []),
              "| Endpoint | Real | Real gap | " + " | ".join(names) + " |", "|---|---:|---:|" + "---:|" * len(names)]
     for r in rows:
         cells = []
@@ -218,8 +227,7 @@ def candidate(root, info, name, files, command):
     import pysam
 
     folder = root / f"candidate-{name}"
-    if folder.exists():
-        shutil.rmtree(folder)
+    provenance.numbers(folder)
     folder.mkdir()
     cost = None
     if command:
@@ -238,7 +246,8 @@ def candidate(root, info, name, files, command):
             mask[contig], data = data[:len(seq)], data[len(seq):]
     elif info.get("masked"):
         mask = hg_mask(ref)
-    row = evaluate(folder, local, info["preset"], ref, (), mask, wanted=wanted(root, info))
+    row = evaluate(folder, local, info["preset"], ref, (), mask, wanted=wanted(root, info),
+                   made=dict(command=command or files, files={p: provenance.sha(p) for p in command or files if p.startswith("/") and Path(p).is_file()}))
     if cost:
         cost["bases_per_s"] = row["bases"] / cost["wall_s"]
         (folder / "cost.json").write_text(json.dumps(cost))
@@ -266,7 +275,9 @@ def main(args):
 
     if len(args) > 2:
         groups[args[1]] = [load(f"candidate-{args[1]}")]
-    rows = table([load(n) for n in info["real"]], groups)
+    real = {n: load(n) for n in info["real"]}
+    info["uneven"] = workload.uneven(real, wanted(root, info))
+    rows = table([*real.values()], groups)
     text = show(rows, info)
     stem = args[1] if len(args) > 2 else "incumbents"
     (root / f"{stem}.md").write_text(text + "\n")

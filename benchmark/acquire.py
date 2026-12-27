@@ -81,7 +81,10 @@ def spots(item, out):
             out.write_text("".join(pool.map(block, starts(total, blocks))))
 
 
-def fetch(item):
+def fetch(item, first=False):
+    """Downloads an artifact. Only a `first` download may come without a checksum, and it must at least be whole."""
+    if "sha256" not in item and not first:
+        raise ValueError(f"no checksum for {item['file']}")
     path = DATA / item["file"]
     tmp = path.with_name("partial-" + path.name)
     url = item["url"]
@@ -109,7 +112,15 @@ def fetch(item):
             subprocess.run(cmd, check=True, timeout=900)
     else:
         download(url,tmp,item.get("prefix_bytes"),item.get("source_bytes",512*1024**2))
-    if digest(tmp) != item["sha256"]:
+    if tmp.suffix == ".bam":
+        # A dropped connection can leave a valid but shorter file, so every region must hold reads.
+        subprocess.run(["samtools", "quickcheck", str(tmp)], check=True)
+        subprocess.run(["samtools", "index", str(tmp)], check=True)
+        for region in item.get("region", "").split():
+            if not int(subprocess.run(["samtools", "view", "-c", str(tmp), region], check=True, capture_output=True, text=True).stdout):
+                raise ValueError(f"no reads of {region} in {path}")
+        Path(f"{tmp}.bai").unlink()
+    if digest(tmp) != item.get("sha256", digest(tmp)):
         raise ValueError(f"source changed for {path}")
     tmp.rename(path)
 

@@ -14,6 +14,7 @@ import pysam
 from acquire import DATA, acquire
 from downstream import assembly, polyester, quantify, remap, transcripts
 from metrics import alignments, reads, mask_region
+from provenance import stamp
 from run import measure
 from sv import call, variants
 from workload import check
@@ -90,8 +91,9 @@ def extract(path, folder, paired):
     return len(groups)
 
 
-def evaluate(folder, files, preset, ref, junctions, mask=None, *, wanted):
-    """Scores one set of reads. `wanted` is the amount that a tool was asked for, or None for real reads."""
+def evaluate(folder, files, preset, ref, junctions, mask=None, *, wanted, made=None):
+    """Scores one set of reads. `wanted` is the amount that it must hold, or None where nothing is compared. `made` tells what
+    the reads were made from, for `provenance.current`."""
     summary = reads([folder / f for f in files])
     if wanted is not None:
         check(folder.name, summary, wanted)
@@ -113,6 +115,8 @@ def evaluate(folder, files, preset, ref, junctions, mask=None, *, wanted):
         mapping=cost,
     )
     (folder / "metrics.json").write_text(json.dumps(row))
+    if made is not None:
+        stamp(folder, made)
     print(folder.name, summary["reads"], scores["identity"], flush=True)
     return row
 

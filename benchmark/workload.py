@@ -1,4 +1,4 @@
-"""The same amount of reads for every tool. Unequal amounts would show up as differences in quality."""
+"""The same amount of reads for every real run and every tool. Unequal amounts would show up as differences in quality."""
 
 import gzip
 import json
@@ -35,6 +35,53 @@ def check(name, summary, wanted):
         slack = max(0.02 * wanted[unit], max(lengths) if unit == "bases" else 0)
         if abs(found[unit] - wanted[unit]) > slack:
             raise ValueError(f"unmatched workload: {name} has {found[unit]:.0f} {unit} instead of {wanted[unit]:.0f}")
+
+
+def level(runs, most, paired, cap=None, share=0.5):
+    """Cuts real runs to one amount, the most that all of them can give, up to `most` pairs or bases. Runs with less than this
+    share of it are left out, and so are those of clearly shorter reads. `runs` holds lists of FASTQ records of one or two
+    mates in random order. Tools cannot write more than `cap` bases per read. Returns the reads, the amount that every tool then
+    has to write, and why runs were left out."""
+    size = lambda record: len(record.split("\n", 2)[1])
+    out, left, cycles = dict(runs), {}, None
+    if paired:
+        # The longest length that nine in ten pairs of a run have. Trimmed runs hold reads of several lengths.
+        native = {r: sorted(min(map(size, x)) for x in reads)[len(reads) // 10] for r, reads in out.items()}
+        longest = max(native.values())
+        for r in [r for r in out if native[r] < 0.95 * longest]:
+            left[r] = f"reads of {native[r]} bases where others have {longest}"
+            del out[r]
+        cycles = min([native[r] for r in out] + [cap] * bool(cap))
+        out = {r: [x for x in reads if min(map(size, x)) >= cycles] for r, reads in out.items()}
+    amount = {r: len(x) if paired else sum(size(y) for m in x for y in m) for r, x in out.items()}
+    for r in [r for r in out if amount[r] < share * most]:
+        left[r] = f"{amount[r]:,} {'pairs' if paired else 'bases'} where {most:,} are wanted"
+        del out[r]
+    if not out:
+        raise ValueError(f"no run is large enough: {left}")
+    target = min([most, *(amount[r] for r in out)])
+    for r, reads in out.items():
+        if paired:
+            cut = lambda record: "\n".join(line[:cycles] if i % 2 else line for i, line in enumerate(record.split("\n")))
+            out[r] = [tuple(map(cut, x)) for x in reads[:target]]
+            continue
+        n = total = 0
+        while total < target:
+            total += sum(map(size, reads[n]))
+            n += 1
+        out[r] = reads[:n]
+    return out, dict(cycles=cycles, pairs=target) if paired else dict(bases=target), left
+
+
+def uneven(rows, wanted):
+    """Names of saved results that do not hold the amount asked for. Panels built before real runs were cut have some."""
+    out = []
+    for name, row in rows.items():
+        try:
+            check(name, row, wanted)
+        except ValueError:
+            out.append(name)
+    return out
 
 
 def genomic(model, cycles):

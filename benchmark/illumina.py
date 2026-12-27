@@ -103,7 +103,7 @@ def job(root, name, tool, seed, size, env):
         return name, False
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         ref = {r.name: r.sequence for r in f}
-    evaluate(folder, files, "sr", ref, (), hg_mask(ref), wanted=dict(cycles=CYCLES, pairs=PAIRS) if tool else None)
+    evaluate(folder, files, "sr", ref, (), hg_mask(ref), wanted=dict(cycles=CYCLES, pairs=PAIRS))
     return name, True
 
 

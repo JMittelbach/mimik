@@ -1,9 +1,11 @@
 """HG002 panels on three 1 Mb windows for every platform. Competitors learn from the reads Mimik learns from.
-PROFILE:HG004 builds the same panel from another sample.
+PROFILE:HG004 builds the same panel from another sample. PROFILE:HG001 is that of the final test. Its sources are in
+final.json, and `python benchmark/windows.py fetch` downloads them. Both refuse to run before the protocol is frozen.
 
 python benchmark/windows.py PROFILE[:SAMPLE] ...
 """
 
+import hashlib
 import json
 import os
 import random
@@ -14,14 +16,17 @@ from subprocess import CalledProcessError
 
 import pysam
 
-from acquire import DATA, REGISTRY, digest
+from acquire import DATA, REGISTRY, digest, fetch
 from development import evaluate
+from freeze import frozen
+from provenance import aside, current, sha, stamp
 from regions import preset_of, ROOT as TRAINED, truth
 from run import measure
 from score import PANELS, publish
-from workload import check
+from workload import level
 
 DEPTH, PAIRS = 10, 20000
+FINAL, SEALED = Path(__file__).with_name("final.json"), "HG001"
 CYCSIM_BASES = 120e6  # its training needs about 35 bytes per base, and more than 6 GB is not available
 
 
@@ -44,6 +49,9 @@ def real(item, illumina):
                 continue
             text = f"@{r.query_name}\n{r.get_forward_sequence()}\n+\n{pysam.array_to_qualitystring(r.get_forward_qualities())}\n"
             run = run_of(r.query_name, item, illumina)
+            # The final test uses only the lanes that were sealed.
+            if "lane" in item and run not in {f"{f}-{item['lane']}" for f in item["flowcells"]}:
+                continue
             if not illumina:
                 out[run].append((text,))
             elif (mate := mates.pop(r.query_name, None)) is None:
@@ -165,28 +173,67 @@ def simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, con
     return ["r_R1.fastq", "r_R2.fastq"]
 
 
+def native(profile):
+    """Length of most reads that a platform learns from. No tool writes longer ones. None for long reads."""
+    if preset_of(profile) != "sr":
+        return None
+    with pysam.FastxFile(str(TRAINED / profile / "train_1.fq")) as f:
+        return Counter(len(r.sequence) for r, _ in zip(f, range(5000))).most_common(1)[0][0]
+
+
+def basis(root):
+    """What every score of a panel depends on."""
+    return {n: sha(root / n) for n in ("ref.fa", "mask.bin") if (root / n).exists()}
+
+
+def reals(root, preset, runs, most, ref, mask, cap=None):
+    """Scores real runs, all cut to one amount. Returns their names, the amount and why others were left out."""
+    kept, wanted, left = level(runs, most, preset == "sr", cap)
+    for run, why in left.items():
+        print(f"{root.name}: {run} left out, {why}", flush=True)
+    for run, reads in kept.items():
+        folder, text = root / run, {f"r{i + 1}.fq": "".join(x) for i, x in enumerate(zip(*reads))}
+        made = dict(reads={n: hashlib.sha256(t.encode()).hexdigest() for n, t in text.items()}, preset=preset, wanted=wanted, **basis(root))
+        if current(folder, made):
+            continue
+        folder.mkdir(exist_ok=True)
+        for name, records in text.items():
+            (folder / name).write_text(records)
+        evaluate(folder, list(text), preset, ref, (), mask, wanted=wanted, made=made)
+    return sorted(kept), wanted, left
+
+
 def compete(root, profile, preset, ref, mask, bases, cycles, pairs, env):
     # Panels of one platform share the models that competitors learned.
-    if not (root / "training").exists():
-        (TRAINED / profile / "competitors").mkdir(exist_ok=True)
-        (root / "training").symlink_to(TRAINED / profile / "competitors")
-    insert = learn(root / "training", profile, env, cycles)
-    if preset == "sr":
-        # Competitors cannot write longer reads than they learned from, so then every tool writes that length.
-        with pysam.FastxFile(str(root / "training/fq/train_1.fq")) as f:
-            cycles = min(cycles, len(next(f).sequence))
+    folder, link = TRAINED / profile / "competitors", root / "training"
+    if preset == "sr" and cycles < native(profile):
+        # InSilicoSeq always writes the length it learned from.
+        folder = folder.with_name(f"competitors-{cycles}")
+    made = dict(reads={f.name: sha(f) for f in sorted((TRAINED / profile).glob("train_[12].fq"))}, cycles=cycles)
+    if not current(folder, made, "made.json", ()):
+        if folder.exists() and any(folder.iterdir()):
+            aside(folder, "nothing tells what its models learned from")
+        folder.mkdir(exist_ok=True)
+        # Written first, so that learning goes on where it was interrupted.
+        stamp(folder, made, ())
+    if link.resolve() != folder.resolve():
+        aside(link, "the competitors learn anew")
+        link.symlink_to(folder)
+    insert = learn(link, profile, env, cycles)
+    models = {p.name: sha(p) for p in sorted(folder.iterdir()) if p.name in ("iss.npz", "model", "error.model", "qscore.model") or p.name.startswith("art") and p.suffix == ".txt"}
     wanted = dict(cycles=cycles, pairs=pairs) if preset == "sr" else dict(bases=bases)
     names, failed = [], []
     for tool in ("art", "iss") if preset == "sr" else ("badread", "cycsim") if profile.startswith("ont") else ("cycsim",):
         for seed in ("11", "23"):
             name = f"{tool}-{seed}"
-            folder = root / name
-            folder.mkdir(exist_ok=True)
+            made = dict(tool=tool, seed=seed, models=models, insert=insert, preset=preset, wanted=wanted, **basis(root))
+            if current(root / name, made):
+                names.append(name)
+                continue
+            (root / name).mkdir(exist_ok=True)
             try:
-                if (folder / "metrics.json").exists():
-                    check(f"{root.name}/{name}", json.loads((folder / "metrics.json").read_text()), wanted)
-                else:
-                    evaluate(folder, simulate(folder, profile, tool, seed, bases, cycles, insert, env, pairs, [len(s) for s in ref.values()]), preset, ref, (), mask, wanted=wanted)
+                evaluate(root / name, simulate(root / name, profile, tool, seed, bases, cycles, insert, env, pairs, [len(s) for s in ref.values()]), preset, ref, (), mask,
+                         wanted=wanted, made=made)
                 names.append(name)
             except CalledProcessError as error:
                 print(name, "failed", error.returncode, flush=True)
@@ -212,9 +259,15 @@ def again(profile):
 
 
 def build(profile, sample="HG002"):
+    if sample == SEALED:
+        frozen()
     registry = json.loads(REGISTRY.read_text())["development"]
     windows = [dict(i, dna=json.loads((DATA / i["file"]).read_text())["dna"]) for i in registry if i["file"].startswith("test-chr")]
+    if sample == SEALED:
+        registry += json.loads(FINAL.read_text())
     items = [i for i in registry if i.get("profile") == profile and i["sample"] == sample]
+    if not items:
+        raise SystemExit(f"No reads of {sample} for {profile} in datasets.json{' or final.json' if sample == SEALED else ''}")
     env = Path(os.environ["CONDA_PREFIX"]).parent
     illumina = preset_of(profile) == "sr"
     preset = preset_of(profile)
@@ -224,38 +277,43 @@ def build(profile, sample="HG002"):
     mask = truth(sample, windows)
     (root / "mask.bin").write_bytes(b"".join(bytes(mask[w["chrom"]]) for w in windows))
     ref = {w["chrom"]: w["dna"] for w in windows}
-    bases = DEPTH * sum(map(len, ref.values()))
+    if illumina:
+        measure(root, ["bwa", "index", "ref.fa"], "bwa.txt", "index")
     runs = {}
     for item in items:
         if digest(DATA / item["file"]) != item["sha256"]:
             raise ValueError(f"corrupt {item['file']}")
         for run, reads in real(item, illumina).items():
             random.Random(42).shuffle(reads)
-            total = keep = 0
-            while keep < len(reads) and (keep < PAIRS if illumina else total < bases):
-                total += len(reads[keep][0].split("\n")[1])
-                keep += 1
-            if illumina and keep < PAIRS // 2:
-                continue
-            runs[run] = reads[:keep], total
-    cycles = len(next(iter(runs.values()))[0][0][0].split("\n")[1]) if illumina else 0
-    yield_ = min(bases, round(sum(t for _, t in runs.values()) / len(runs)))
-    if illumina:
-        measure(root, ["bwa", "index", "ref.fa"], "bwa.txt", "index")
-    for run, (reads, _) in runs.items():
-        folder = root / run
-        if (folder / "metrics.json").exists():
-            continue
-        folder.mkdir(exist_ok=True)
-        files = [f"r{i + 1}.fq" for i in range(len(reads[0]))]
-        for name, records in zip(files, zip(*reads)):
-            (folder / name).write_text("".join(records))
-        evaluate(folder, files, preset, ref, (), mask, wanted=None)
-    names, failed, insert, cycles = compete(root, profile, preset, ref, mask, yield_, cycles, PAIRS, env)
-    publish(root, preset, sorted(runs), names, failed=failed, masked=True, target=dict(bases=yield_), pairs=PAIRS,
-            cycles=cycles, insert=insert)
+            runs[run] = reads
+    names, wanted, left = reals(root, preset, runs, PAIRS if illumina else DEPTH * sum(map(len, ref.values())), ref, mask, native(profile))
+    bases, pairs = wanted.get("bases", 0), wanted.get("pairs", 0)
+    tools, failed, insert, cycles = compete(root, profile, preset, ref, mask, bases, wanted.get("cycles", 0), pairs, env)
+    publish(root, preset, names, tools, failed=failed, masked=True, target=dict(bases=bases), pairs=pairs, cycles=cycles, insert=insert, left_out=left)
+
+
+def unseal():
+    """Downloads the sources of the final test. Checksums are written down at the first download and hold from then on."""
+    frozen()
+    items = json.loads(FINAL.read_text())
+    for item in items:
+        path = DATA / item["file"]
+        if not path.exists():
+            fetch(item, first=True)
+        item.setdefault("sha256", digest(path))
+        if digest(path) != item["sha256"]:
+            raise ValueError(f"corrupt {path}")
+        FINAL.write_text(json.dumps(items, indent=1) + "\n")
+
+
+def route(name):
+    """Only the HG002 panel of HiSeq 2500 is older than the others and keeps its GRCh37 reads."""
+    profile, _, sample = name.partition(":")
+    again(profile) if profile.startswith("hiseq") and sample in ("", "HG002") else build(profile, sample or "HG002")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["fetch"]:
+        raise SystemExit(unseal())
     for name in sys.argv[1:]:
-        again(name) if name.startswith("hiseq") else build(*name.split(":"))
+        route(name)

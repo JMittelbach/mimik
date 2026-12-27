@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Lock
@@ -16,7 +17,7 @@ from development import evaluate, hg_mask, prepare
 from metrics import alignments, reads
 from run import measure
 from score import PANELS, publish
-from workload import check
+from workload import check, level
 
 ARMS = "chr2L", "chr2R", "chr3L", "chr3R", "chr4", "chrX"
 A4 = {f"CM01054{i}.1": f"A4_{arm}" for i, arm in enumerate(("X", "2L", "2R", "3L", "3R", "4"), 1)}
@@ -58,16 +59,8 @@ def job(root, name, preset, tool, seed, target):
     ref = load(root)
     if tool:
         simulate(folder, tool, seed, target, sum(map(len, ref.values())))
-    else:
-        # Alternate spot blocks give two halves of one library, a floor on technical variation only.
-        _, mode, half = name.split("-")
-        with pysam.FastxFile(str(DATA / f"dmel-{mode}.fastq")) as f, (folder / "reads.fq").open("w") as out:
-            for i, r in enumerate(f):
-                if i // BLOCK % 2 == int(half):
-                    print(f"@{r.name}\n{r.sequence}\n+\n{r.quality}", file=out)
     summary = reads([folder / "reads.fq"])
-    if tool:
-        check(name, summary, dict(bases=target["bases"]))
+    check(name, summary, dict(bases=target["bases"]))
     with MAPPING:
         measure(folder, ["minimap2", "-t", "2", "-ax", preset, "../ref.fa", "reads.fq"], "map.sam", "map")
     row = dict(**summary, **alignments(folder / "map.sam", ref))
@@ -94,8 +87,12 @@ def human(root, training, env):
             if not (r.is_secondary or r.is_supplementary):
                 quality = pysam.array_to_qualitystring(r.get_forward_qualities())
                 cells.setdefault(r.query_name.split("/")[0], []).append(f"@{r.query_name}\n{r.get_forward_sequence()}\n+\n{quality}\n")
-    # Matched to the mean yield of one cell.
-    bases = round(sum(len(x.split("\n")[1]) for c in cells.values() for x in c) / len(cells))
+    # One amount for every cell and tool, at most the mean yield of a cell.
+    mean_yield = round(sum(len(x.split("\n")[1]) for c in cells.values() for x in c) / len(cells))
+    for c in cells.values():
+        random.Random(42).shuffle(c)
+    cells, wanted, left = level({n: [(x,) for x in c] for n, c in cells.items()}, mean_yield, False)
+    bases = wanted["bases"]
     tools = ["cycsim-11", "cycsim-23"]
     for name in [*cells, *tools]:
         folder = root / name
@@ -103,11 +100,11 @@ def human(root, training, env):
         if (folder / "metrics.json").exists():
             continue
         if name in cells:
-            (folder / "reads.fq").write_text("".join(cells[name]))
+            (folder / "reads.fq").write_text("".join(x for x, in cells[name]))
         else:
             simulate(folder, "cycsim", int(name.split("-")[1]), dict(bases=bases), len(ref["chr"]))
-        evaluate(folder, ["reads.fq"], "map-hifi", ref, (), hg_mask(ref), wanted=None if name in cells else dict(bases=bases))
-    publish(root, "map-hifi", sorted(cells), tools, masked=True, target=dict(bases=bases))
+        evaluate(folder, ["reads.fq"], "map-hifi", ref, (), hg_mask(ref), wanted=wanted)
+    publish(root, "map-hifi", sorted(cells), tools, masked=True, target=wanted, left_out=left)
 
 
 def main():
@@ -129,9 +126,17 @@ def main():
     human(PANELS / "sequel2-hifi", root / "training", env)
     target = {}
     for mode in ("clr", "hifi"):
+        # Alternate spot blocks give two halves of one library, a floor on technical variation only.
+        halves, n = {f"real-{mode}-0": [], f"real-{mode}-1": []}, []
         with pysam.FastxFile(str(DATA / f"dmel-{mode}.fastq")) as f:
-            n = [len(r.sequence) for r in f]
-        target[mode] = dict(bases=sum(n), mean=mean(n), sd=pstdev(n), max=max(n))
+            for i, r in enumerate(f):
+                halves[f"real-{mode}-{i // BLOCK % 2}"].append((f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n",))
+                n.append(len(r.sequence))
+        halves, wanted, _ = level(halves, sum(n) // 2, False)
+        for name, records in halves.items():
+            (root / name).mkdir(exist_ok=True)
+            (root / name / "reads.fq").write_text("".join(x for x, in records))
+        target[mode] = dict(**wanted, mean=mean(n), sd=pstdev(n), max=max(n))
     presets = dict(clr="map-pb", hifi="map-hifi")
     tools = dict(clr="pbsim", hifi="cycsim")
     real = {m: [f"real-{m}-{h}" for h in (0, 1)] for m in presets}

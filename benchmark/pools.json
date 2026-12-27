@@ -1,5 +1,5 @@
 {
- "note": "Runs for the comparison of one training run with several. The first run is the one-run set. Files hold the ten training windows of regions.py, cut with samtools view.",
+ "note": "Runs for the comparison of one training run with several. The first run is the one-run set. Files hold the ten training windows of regions.py, cut with samtools view. `known` lists the donors with known variants. Runs of other donors name the reads that show their variants. Those reads come from another platform, are deep enough to show variants, and are neither trained on nor judged by.",
  "files": {
   "data/real/HG005-nova.bam": {
    "url": "https://storage.googleapis.com/brain-genomics-public/research/sequencing/grch38/bam/novaseq/wgs_pcr_free/30x/HG005.novaseq.pcr-free.30x.dedup.grch38.bam",
@@ -60,15 +60,6 @@
  },
  "novaseq-6000": {
   "limit": 6000,
-  "donors": [
-   "HG003",
-   "HG005",
-   "HG006",
-   "HG007"
-  ],
-  "masked": [
-   "data/pools/HG008-bcm-nova.bam"
-  ],
   "train": [
    {
     "run": "HV3C3DSXX",
@@ -96,7 +87,11 @@
     "file": "data/pools/HG008-nygc-nova.bam",
     "machine": "A00132",
     "lab": "New York Genome Center",
-    "donor": "HG008"
+    "donor": "HG008",
+    "variants": [
+     "data/pools/HG008-bcm-revio.bam",
+     "data/pools/HG008-np-revio.bam"
+    ]
    }
   ],
   "valid": {
@@ -104,16 +99,20 @@
    "file": "data/pools/HG008-bcm-nova.bam",
    "machine": "A00733",
    "lab": "Baylor",
-   "donor": "HG008"
-  }
- },
- "ont-r10-hac": {
-  "donors": [
+   "donor": "HG008",
+   "variants": [
+    "data/pools/HG008-bcm-revio.bam",
+    "data/pools/HG008-np-revio.bam"
+   ]
+  },
+  "known": [
    "HG003",
    "HG005",
    "HG006",
    "HG007"
-  ],
+  ]
+ },
+ "ont-r10-hac": {
   "train": [
    {
     "run": "PAW87816",
@@ -157,15 +156,15 @@
    "donor": "HG007",
    "lab": "Oxford Nanopore",
    "basecaller": "dna_r10.4.1_e8.2_400bps_hac@v5.0.0"
-  }
+  },
+  "known": [
+   "HG003",
+   "HG005",
+   "HG006",
+   "HG007"
+  ]
  },
  "revio-hifi": {
-  "donors": [
-   "HG003"
-  ],
-  "masked": [
-   "data/pools/HG008-bcm-nova.bam"
-  ],
   "train": [
    {
     "run": "m84039_230928_220759_s4",
@@ -190,7 +189,10 @@
     "lab": "Baylor",
     "chemistry": "binding 102-739-100, sequencing 102-118-800",
     "basecaller": "5.0",
-    "barcode": "TGCGACGTGCGAGTAT"
+    "barcode": "TGCGACGTGCGAGTAT",
+    "variants": [
+     "data/pools/HG008-bcm-nova.bam"
+    ]
    },
    {
     "run": "m84059_240304_203144_s4",
@@ -199,7 +201,10 @@
     "lab": "Baylor",
     "chemistry": "binding 102-739-100, sequencing 102-118-800",
     "basecaller": "5.0",
-    "barcode": "TGCGACGTGCGAGTAT"
+    "barcode": "TGCGACGTGCGAGTAT",
+    "variants": [
+     "data/pools/HG008-bcm-nova.bam"
+    ]
    }
   ],
   "valid": {
@@ -208,8 +213,14 @@
    "donor": "HG008",
    "lab": "PacBio",
    "chemistry": "binding 102-739-100, sequencing 102-118-800",
-   "basecaller": "5.0"
-  }
+   "basecaller": "5.0",
+   "variants": [
+    "data/pools/HG008-bcm-nova.bam"
+   ]
+  },
+  "known": [
+   "HG003"
+  ]
  },
  "novaseq-x": {
   "train": [
