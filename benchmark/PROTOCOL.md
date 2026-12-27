@@ -1,12 +1,14 @@
 # Protocol of the final test
 
-This protocol says, before any sealed read is opened, what will be measured, on which runs, and which result counts as what. `protocol.json` holds every number, and the tests check that the code uses the same ones. **State: prepared and rehearsed on development data, not frozen, nothing sealed has been opened.**
+This protocol says, before any sealed read is opened, what will be measured, on which runs, and which result counts as what. `protocol.json` holds every number, and the tests check that the code uses the same ones. **State: rehearsed on development data, then frozen. `freeze.json` names the commit and holds the checksums of this text, the program, all ten models, the code and the tools. No sealed run was opened before. Results are in `FINAL.md`.**
 
 ## The question
 
 A simulator is good enough when its reads differ from a real run no more than another real run does. Real runs differ from each other, so a run is the unit of every verdict. Reads and seeds only make the measurement of one run sharper.
 
 Three answers are possible: close enough, too far, or **inconclusive**. Inconclusive is never reported as a pass.
+
+**What is judged is the default mode of `mimik dna`**, which writes the average run of a platform. With the option `--vary-run`, every seed gives a run of its own. Its reads go through panels A and C next to the others, with four seeds, but they are **only described**. They never get a verdict, and they never replace a result of the default mode. The option exists for three of the drawn platforms: NovaSeq 6000, MiSeq and HiSeq 2500. NovaSeq X and NextSeq 2000 know too few runs for it.
 
 ## Data
 
@@ -21,6 +23,8 @@ Three answers are possible: close enough, too far, or **inconclusive**. Inconclu
 - `manifest.json` lists every run that was considered, its part and the reasons against it. `catalogue.py` checks it. Accuracy is never a reason, or only flattering runs would remain.
 - Calibration and final runs were **drawn at random** from the public archive before a read was seen. No two of a platform share study, laboratory or day of release, as far as the archive tells.
 - A drawn run is dropped only by rules fixed here: names or quality values of another platform, adapter in half of the reads or more, fewer than 20,000 pairs, a flow cell that trained the model, or less than half of the genome in agreement with the reference. Dropped runs are listed with the reason and not replaced.
+- Damage of the DNA is no reason to drop a drawn run, although it is one for training runs. The archive holds such runs, so the test takes them as they come. Their share of damage is reported.
+- A download that fails is repeated. A run is never dropped for the network.
 - Runs are compared only with runs of the same genome.
 
 | Platform | Calibration and final runs | Genomes | What can be concluded |
@@ -29,10 +33,20 @@ Three answers are possible: close enough, too far, or **inconclusive**. Inconclu
 | MiSeq | 12 and 12 | five, with 5, 3, 2, 1 and 1 | All verdicts, but only about 52% of average runs would be recognised |
 | NovaSeq X, HiSeq 2500 | 2 and 2 | two | Description only |
 | NextSeq 2000 | 1 and 1 | one | Description only |
-| ONT HAC and SUP, Revio, Sequel II | none | | Description only, on the human development runs. Independent public runs with raw platform output are missing |
+| ONT HAC and SUP, Revio, Sequel II 11 kb and 20 kb | none | HG002, and HG004 for ONT SUP and Sequel II 20 kb | Description only, on the human development runs. Independent public runs with raw platform output are missing |
 | HG001, `final.json` | HiSeq 2500 1, Sequel II 1 | human | One donor and one run each, description only. Tells whether the models hold on a human genome that nothing was tuned on |
 
 ## Panels
+
+| Panel | Platforms | Counts as |
+|---|---|---|
+| A and C, drawn runs | the five Illumina platforms | verdict for NovaSeq 6000 and MiSeq, description for the others |
+| A and C, human genomes | HiSeq 2500, ONT HAC and SUP, Revio, Sequel II 11 kb and 20 kb on HG002 or HG004. HiSeq 2500 and Sequel II 20 kb on HG001 | description |
+| B | all but NextSeq 2000, which has no run that its model did not learn from | description |
+| D | NovaSeq 6000 and Sequel II 20 kb on HG003 | verdict for this sample only. For Sequel II the donor and the flow cells are new to the model. The NovaSeq 6000 reads come from other regions of a flow cell that trained the model, so its result shows the best case |
+| E | all ten | description |
+
+A panel without calibration runs of its own takes every second of its real runs in their place. Such a panel is always a description, whatever its numbers say.
 
 Every tool gets the same reference, the same number of bases or pairs, the same read length and the same mapping and scoring. Competitors learn from the same reads as Mimik. Real runs are cut to the same amount. A panel whose sets are unequal is refused by the program.
 
@@ -79,10 +93,11 @@ Every tool gets the same reference, the same number of bases or pairs, the same 
 ## Order of work
 
 1. Finish models, code and this protocol. Commit.
-2. Rehearse: `python benchmark/drawn.py rehearse novaseq-6000`, then panels A and C on it.
+2. Rehearse: `python benchmark/final.py rehearse` runs every step on training and development data. It uses the models of the former release, whose results are already known. The path of HiSeq 2500 was rehearsed with stand-in runs written by Mimik, as all its microbial runs are sealed.
 3. `python benchmark/freeze.py write`, commit `freeze.json`. From here on the programs refuse to open sealed runs if protocol, manifest, code, tools or models differ from the frozen state.
-4. `python benchmark/drawn.py final PROFILE` for the five Illumina platforms, `windows.py PROFILE:HG001` for HG001.
-5. Panels A to E. Every table is published, whatever it says.
+4. `python benchmark/final.py final` downloads the sealed runs and runs panels A to D. It goes on where it was interrupted and never repeats a finished step.
+5. `python benchmark/speed.py PROFILE` for panel E, one platform after another on an idle computer.
+   Every table is published, whatever it says. If a fault in a program makes a result invalid, the work stops and the fault is reported before anything is repeated.
 6. No model or method is changed on the strength of these results and then tested on the same runs. A later version needs a new draw.
 
 ## Known limits

@@ -31,7 +31,10 @@ The final test has its own [protocol](PROTOCOL.md), with every number in [protoc
 
 ```bash
 pixi run --locked catalogue                    # check all runs and their parts, show the coverage of each platform
-pixi run --locked drawn rehearse PROFILE       # panels from drawn training runs, to rehearse the final test
+pixi run --locked final rehearse               # every step of panels A to D on training and development data
+pixi run --locked final final                  # the test itself, once, after the freeze. Goes on where it was interrupted
+pixi run --locked final table                  # the results of all tools beside each other
+pixi run --locked drawn rehearse PROFILE       # only the panels of one platform, from runs that are not sealed
 pixi run --locked realism PANEL [TOOL ...]     # A: classifier, with controls
 pixi run --locked realism summary PANEL ...    # A: verdict over the panels of all genomes
 pixi run --locked custom PROFILE [MODEL]       # B: mimik train on one run, against the distributed model
@@ -42,7 +45,7 @@ pixi run --locked saturation plan PROFILE      # would more runs, reads, trainin
 pixi run --locked frozen                       # are the methods frozen, and what changed since
 ```
 
-`drawn final` and the HG001 panels refuse to start before `frozen write`.
+`final final`, `drawn final` and the HG001 panels refuse to start before `frozen write`. What a verdict is about is the default mode of `mimik dna`. The option `--vary-run` is only described.
 
 `hg002` writes a row to [hg002.tsv](hg002.tsv) or [lab.tsv](lab.tsv) each time. Panels ending in `-train` hold no HG002 and are not logged. Scripts in `research/` compare models and explain gaps. They read data written by `research/src`, a small exporter.
 

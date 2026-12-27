@@ -7,6 +7,7 @@ strand disagree. Systematic errors that strong on both strands are lost. This is
 python benchmark/haploid.py PROFILE ...
 """
 
+import fcntl
 import gzip
 import hashlib
 import json
@@ -14,6 +15,7 @@ import os
 import random
 import subprocess
 import sys
+import time
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -33,24 +35,37 @@ PAIRS, DEPTH, FLANK = 20000, 10, 5
 
 
 def lock(path):
-    """Records the digest of a new file and checks it on every later use."""
-    known = json.loads(FILE.read_text())
+    """Records the digest of a new file and checks it on every later use. Several programs may do so at once."""
     with path.open("rb") as f:
         found = hashlib.file_digest(f, "sha256").hexdigest()
-    if known["sha256"].setdefault(path.name, found) != found:
-        raise ValueError(f"{path.name} changed")
-    FILE.write_text(json.dumps(known, indent=2) + "\n")
+    with (HOME / "lock").open("w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        known = json.loads(FILE.read_text())
+        if known["sha256"].get(path.name, found) != found:
+            raise ValueError(f"{path.name} changed")
+        if path.name not in known["sha256"]:
+            known["sha256"][path.name] = found
+            fresh = FILE.with_suffix(".json.part")
+            fresh.write_text(json.dumps(known, indent=2) + "\n")
+            fresh.replace(FILE)
     return path
 
 
-def fetch(run, spots=None, most=MOST):
+def fetch(run, spots=None, most=MOST, tries=4):
     """Pairs from the middle of a run, away from the edge of the flow cell where files begin."""
     files = [HOME / f"{run}_{i}.fastq" for i in (1, 2)]
     if not all(f.exists() for f in files):
         spots = spots or json.loads(FILE.read_text())["spots"][run]
         first = max(0, spots - most) // 2 + 1
         dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
-        subprocess.run([str(dump), "--split-files", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(HOME / "part"), run], check=True)
+        cmd = [str(dump), "--split-files", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(HOME / "part"), run]
+        # A failing network says nothing about a run, so it is asked for again.
+        for i in range(tries):
+            if subprocess.run(cmd).returncode == 0:
+                break
+            time.sleep(20 * i)
+        else:
+            raise OSError(f"{run} could not be downloaded")
         for f in files:
             (HOME / "part" / f.name).rename(f)
     return [lock(f) for f in files]
@@ -141,8 +156,8 @@ def known(bam, ref):
         return {name: agrees(tally(f.fetch(name), len(seq)), seq) for name, seq in ref.items()}
 
 
-def mapped(bam):
-    """Pairs with both reads placed, in original orientation and random order."""
+def mapped(bam, most=None):
+    """Pairs with both reads placed, in original orientation and random order, up to `most`."""
     open_mates, out = {}, []
     with pysam.AlignmentFile(str(bam)) as f:
         for r in f:
@@ -156,7 +171,7 @@ def mapped(bam):
             else:
                 out.append((mate[1], text) if r.is_read2 else (text, mate[1]))
     random.Random(42).shuffle(out)
-    return out
+    return out[:most]
 
 
 def write(folder, names, reads):

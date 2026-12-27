@@ -2,7 +2,9 @@
  "version": 1,
  "date": "2026-12-27",
  "note": "Every number that decides a result. PROTOCOL.md explains them. test_final.py checks that the code uses the same.",
+ "judged": "mimik dna without --vary-run, the average run of a platform",
  "seeds": ["11", "23"],
+ "described": {"option": "--vary-run", "seeds": ["11", "23", "31", "41"]},
  "amount": {"pairs": 20000, "bases": 20000000},
  "realism": {"most": 6000, "repeats": 200, "margin": 0.05, "level": 0.05, "fewest": 4},
  "fidelity": {

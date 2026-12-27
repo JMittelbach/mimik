@@ -285,6 +285,8 @@ def closer(tables, tool, margin=MARGIN, level=LEVEL):
         real = {(r["a"], r["b"]): r["auc"] for r in rows if r["kind"] == "real/real"}
         ours += [np.mean([r["auc"] for r in rows if r["kind"] == "simulated" and r["b"] == j and r["a"].removeprefix("candidate-").rsplit("-", 1)[0] == tool]) for j in judged]
         theirs.append([[real[c, j] for j in judged] for c in others])
+    if not any(theirs):
+        return dict(verdict="description", why="no other real run to compare with", mean=float(np.mean(ours)), real=None)
     theirs, ours = together(theirs), np.array(ours)
     if min(theirs.shape) < FEWEST:
         return dict(verdict="inconclusive", why=f"{theirs.shape[1]} judged and {theirs.shape[0]} calibration runs, {FEWEST} of each are needed", mean=float(ours.mean()), real=float(np.nanmean(theirs)))
@@ -317,7 +319,7 @@ def summary(names):
     lines = ["| Tool | Area, tool against real | Area, real against real | Further away than a real run by (90% interval) | Verdict |", "|---|---:|---:|---|---|"]
     for t in tools:
         c = closer(tables, t)
-        lines.append(f"| {t} | {c['mean']:.3f} | {c['real']:.3f} | " + (f"{c['extra']:+.3f} ({c['low']:+.3f} to {c['high']:+.3f})" if "extra" in c else c["why"]) + f" | {c['verdict']} |")
+        lines.append(f"| {t} | {c['mean']:.3f} | {'-' if c['real'] is None else f"{c['real']:.3f}"} | " + (f"{c['extra']:+.3f} ({c['low']:+.3f} to {c['high']:+.3f})" if "extra" in c else c["why"]) + f" | {c['verdict']} |")
     return "\n".join([*lines, "", "Controls hold" if not failed else "Controls fail, so nothing above counts: " + "; ".join(failed)])
 
 

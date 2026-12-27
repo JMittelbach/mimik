@@ -68,3 +68,4 @@ art_modern-log.d/
 # The record of every use of the test samples
 !benchmark/hg002.tsv
 !benchmark/lab.tsv
+!benchmark/final.tsv

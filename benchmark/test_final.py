@@ -3,6 +3,7 @@
 import json
 import unittest
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -149,6 +150,15 @@ class Fidelity(unittest.TestCase):
         self.assertIsNotNone(found["Q30 %"][0])
         self.assertEqual(fidelity.judge({"unmapped %": (None, None)})["unmapped %"]["verdict"], "not applicable")
 
+    def test_borrowed_runs_give_a_description_and_never_a_verdict(self):
+        from unittest import mock
+        import fidelity
+        book = [dict(run="c", part="calibration"), dict(run="f", part="final"), dict(run="t", part="training")]
+        self.assertEqual(fidelity.split(["c", "f"], book), (["f"], ["c"], False))
+        self.assertEqual(fidelity.split(["valid-x", "train-t"], book), (["valid-x"], ["train-t"], True))
+        self.assertEqual(fidelity.split(["b", "a", "e", "d"], book), (["a", "d"], ["b", "e"], True))
+        self.assertEqual(fidelity.split(["only"], book), (["only"], [], True))
+
     def test_primary_measures_are_a_family_of_their_own(self):
         from fidelity import verdicts
         near = ([0.5] * 6, [[1.0 + 0.01 * (i + j) for j in range(6)] for i in range(6)])
@@ -165,9 +175,10 @@ class Fidelity(unittest.TestCase):
 
 class Protocol(unittest.TestCase):
     def test_code_uses_the_numbers_of_the_protocol(self):
-        import behaviour, custom, fidelity, haploid, hg002, realism, saturation, score
+        import behaviour, custom, drawn, fidelity, haploid, hg002, realism, saturation, score
         p = json.loads(Path(fidelity.__file__).with_name("protocol.json").read_text())
         self.assertEqual((tuple(p["seeds"]),) * 2, (hg002.SEEDS, custom.SEEDS))
+        self.assertEqual(tuple(p["described"]["seeds"]), drawn.OWN)
         self.assertEqual(p["amount"]["pairs"], haploid.PAIRS)
         self.assertEqual((fidelity.MARGIN, fidelity.LEVEL, fidelity.FEWEST), tuple(p["fidelity"][k] for k in ("margin", "level", "fewest")))
         self.assertEqual((realism.MARGIN, realism.LEVEL, realism.FEWEST, realism.MOST), tuple(p["realism"][k] for k in ("margin", "level", "fewest", "most")))
@@ -203,11 +214,48 @@ class Drawn(unittest.TestCase):
         book = json.loads(FILE.read_text())
         for profile, d in book["draws"].items():
             part = {r[0]: r[3] for r in d["runs"]}
-            self.assertLessEqual({part[x[0]] for runs in chosen(profile, "rehearse", book).values() for x in runs}, {"training"})
+            seen = {r["run"]: r["part"] for r in book["runs"]} | part
+            self.assertLessEqual({seen[x[0]] for runs in chosen(profile, "rehearse", book).values() for x in runs}, {"training", "development"})
             last = chosen(profile, "final", book)
             self.assertEqual({part[x[0]] for runs in last.values() for x in runs}, {"calibration", "final"})
             for genome in last:
                 self.assertTrue(named(genome))
+
+
+    def test_files_that_arrive_together_are_all_recorded(self):
+        import haploid
+        with TemporaryDirectory() as d:
+            home = Path(d)
+            (home / "haploid.json").write_text('{"sha256": {}}')
+            for i in range(12):
+                (home / f"{i}.fq").write_text(str(i))
+            with mock.patch.object(haploid, "HOME", home), mock.patch.object(haploid, "FILE", home / "haploid.json"):
+                with ThreadPoolExecutor(6) as pool:
+                    list(pool.map(haploid.lock, sorted(home.glob("*.fq"))))
+                self.assertEqual(len(json.loads((home / "haploid.json").read_text())["sha256"]), 12)
+                (home / "3.fq").write_text("changed")
+                self.assertRaisesRegex(ValueError, "3.fq changed", haploid.lock, home / "3.fq")
+
+    def test_the_final_test_waits_for_the_freeze_and_goes_on_where_it_stopped(self):
+        import final
+        with TemporaryDirectory() as d, mock.patch.object(final, "HOME", Path(d)):
+            with mock.patch.object(final, "frozen", side_effect=SystemExit("sealed")), mock.patch.object(final, "step", side_effect=AssertionError("opened a sealed run")):
+                self.assertRaisesRegex(SystemExit, "sealed", final.main, "final")
+            done = []
+
+            def pretend(home, name, command):
+                done.append(name)
+                return name, int(name.startswith("realism")), 1
+            with mock.patch.object(final, "step", side_effect=pretend):
+                self.assertRaisesRegex(SystemExit, "Stopped after classifier", final.main, "rehearse")
+            self.assertFalse([n for n in done if n.startswith("custom")])
+            home = Path(d)
+            (home / "x.done").touch()
+            self.assertEqual(final.step(home, "x", ["nothing.py"]), ("x", 0, 0))
+        for part in ("rehearse", "final"):
+            commands = [c for _, _, jobs in final.steps(part) for _, c in jobs]
+            self.assertFalse([c for c in commands if "SAMN02199429" in " ".join(c)])
+            self.assertTrue(all((final.HERE / c[0]).exists() for c in commands))
 
 
 class Behaviour(unittest.TestCase):
@@ -336,6 +384,8 @@ class Realism(unittest.TestCase):
         self.assertEqual([f["verdict"] for f in found], ["as close", "inconclusive", "further"])
         self.assertEqual(found[0]["runs"], [12, 12])
         self.assertEqual(self.tool.closer([table(0.0, 3)], "mimik")["verdict"], "inconclusive")
+        alone = [r for r in table(0.0, 1) if r["kind"] == "simulated"]
+        self.assertEqual((self.tool.closer([alone], "mimik")["verdict"], self.tool.closer([alone], "mimik")["real"]), ("description", None))
 
     def test_folds_never_share_a_place(self):
         rng = np.random.default_rng(2)

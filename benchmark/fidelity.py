@@ -118,14 +118,14 @@ def together(blocks):
 
 
 def split(names, book):
-    """Judged and calibration runs of a panel. Without calibration runs of their own, development panels borrow training runs,
-    which only serves to test this program."""
+    """Judged and calibration runs of a panel. Without calibration runs of their own, development panels borrow training runs, or
+    else every second run. That is enough for a description, never for a verdict."""
     part = {r["run"]: r["part"] for r in book}
     run = lambda n: n.split("-", 1)[1] if n.startswith(("train-", "valid-")) else n
     calibration = [n for n in names if part.get(run(n)) == "calibration"]
     borrowed = not calibration
     if borrowed:
-        calibration = [n for n in names if n.startswith("train-")]
+        calibration = [n for n in names if n.startswith("train-")] or sorted(names)[1::2]
     judged = [n for n in names if n not in calibration]
     return judged, calibration, borrowed
 
@@ -152,12 +152,15 @@ def panel(tool, *names):
         sets.append([load(x) for x in (ours, judged, calibration)])
         runs, loose = [runs[0] + judged, runs[1] + calibration], loose or borrowed
     primary = json.loads(here.with_name("protocol.json").read_text())["fidelity"]["primary"]["short" if info["preset"] == "sr" else "long"]
-    return dict(panels=names, tool=tool, judged=runs[0], calibration=runs[1], borrowed=loose, measures=verdicts(measures(sets), primary))
+    found = verdicts(measures(sets), primary)
+    if loose:  # borrowed runs never decide
+        found = {n: dict(m, verdict=m["verdict"] if m["verdict"] == "not applicable" else "description") for n, m in found.items()}
+    return dict(panels=names, tool=tool, judged=runs[0], calibration=runs[1], borrowed=loose, measures=found)
 
 
 def show(result):
     f = lambda x: "-" if x is None else f"{x:.2f}"
-    lines = [f"# {', '.join(result['panels'])}: {result['tool']}", "", f"Judged runs: {', '.join(result['judged'])}. Calibration runs: {', '.join(result['calibration'])}{' (borrowed from training, so nothing can be concluded)' if result['borrowed'] else ''}.", "",
+    lines = [f"# {', '.join(result['panels'])}: {result['tool']}", "", f"Judged runs: {', '.join(result['judged'])}. Calibration runs: {', '.join(result['calibration'])}{' (borrowed, so this is a description)' if result['borrowed'] else ''}.", "",
              "| Measure | Gap to real runs, in gaps between real runs | 90% interval | Verdict |", "|---|---:|---|---|"]
     for name, m in result["measures"].items():
         interval = f"{f(m['low'])} to {f(m['high'])}" if "low" in m else "-"

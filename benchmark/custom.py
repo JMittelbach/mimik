@@ -66,7 +66,7 @@ def fasta(path, places, sequence, label):
 
 def build(profile, model):
     paired, preset = preset_of(profile) == "sr", preset_of(profile)
-    source = next(p for p in (TRAINED / f"{profile}-many", TRAINED / profile) if (p / "valid.bam").exists())
+    source = next(p for p in (TRAINED / f"{profile}{x}" for x in ("-judge", "-many", "")) if (p / "valid.bam").exists())
     with pysam.FastxFile(str(source / "ref.fa")) as f:
         ref = {r.name: r.sequence for r in f}
     data, good = np.frombuffer((source / "truth.bin").read_bytes(), np.uint8), {}
