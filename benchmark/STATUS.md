@@ -176,6 +176,17 @@ All ten models were trained again. *Unseen runs* is the mean score over all char
 - By the rules of the protocol the answer for the bacteria is still *inconclusive* (-0.03, from -0.17 to +0.12), as only four runs judge. All measures of `fidelity.py` that apply are inconclusive or equal there too. The final test has more runs.
 - The share of unmapped reads was taken out of the comparison. Real reads enter a panel because they map.
 
+**Training on a run of one's own, Revio** (`custom.py`, classifier on all features, two simulations each):
+
+| | Before this round | Now |
+|---|---:|---:|
+| Trained on the run itself | 0.809, 0.835 | **0.724, 0.777** |
+| Model of several flow cells | 0.820, 0.808 | **0.745, 0.742** |
+| CycSim | 1.000, 1.000 | 1.000, 1.000 |
+| Two halves of the real run | 0.509 | 0.507 |
+
+Both are harder to spot than before, and still tie with each other.
+
 ### How much of a result is chance? (seven models and 16 simulated sets of each platform)
 
 Only one thing was changed at a time. Other training runs means another choice of two of four runs (MiSeq) or two of five (HAC). Numbers are standard deviations, in units of the spread between real runs or of the distance between two real runs:
