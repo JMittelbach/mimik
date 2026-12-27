@@ -244,5 +244,39 @@ class Stability(unittest.TestCase):
         self.assertLess(np.median(none), 0.15)
 
 
+class Study(unittest.TestCase):
+    def test_runs_are_tied_by_what_they_share(self):
+        from study import kinship, tied
+        run = lambda library, donor, study: dict(library=library, donor=donor, study=study)
+        a = run("L", "D", "S")
+        self.assertEqual([tied(a, b) for b in (a, run("M", "D", "S"), run("M", "E", "S"), run("L", "D", "T"))],
+                         ["same library", "same donor", "same study", "study differs"])
+        # Seven flow cells of one library: no pair may count as anything else.
+        import study
+        cells = ["H2YVCBCXX", "H2YHCBCXX", "H2YVKBCXX"]
+        kept, study.read = study.read, lambda profile, name: {"each": {f"train-{c}": {"x": i, "same": 1, "none": None} for i, c in enumerate(cells)}}
+        try:
+            row = kinship("hiseq-2500", "final")
+        finally:
+            study.read = kept
+        self.assertEqual(row[:5], ["hiseq-2500", "3", "1", "1", "1"])
+        self.assertEqual(row[5:], ["1.33 (3)", "-", "-", "-"])
+
+    def test_runs_left_out_are_scored_by_distance_and_spread(self):
+        import character
+        # An average that is always the same misses a run by its distance. Values on both sides of it earn credit for their spread.
+        self.assertAlmostEqual(character.miss([1.0, 1.0], 3.0), 2.0)
+        narrow, wide = np.linspace(2, 4, 101), np.linspace(-3, 9, 101)
+        self.assertLess(character.miss(narrow, 3.0), character.miss(wide, 3.0))
+        self.assertGreater(character.miss(narrow, 8.0), character.miss(wide, 8.0))
+        # Two numbers that always go together: only the joint score notices when they are drawn apart.
+        rng = np.random.default_rng(3)
+        x = rng.normal(size=(400, 1)) * [1, -1]
+        apart = np.stack([rng.permutation(c) for c in x.T], 1)
+        real = rng.normal(size=(200, 1)) * [1, -1]
+        self.assertAlmostEqual(np.mean([character.miss(x[:, 0], r[0]) for r in real]), np.mean([character.miss(apart[:, 0], r[0]) for r in real]))
+        self.assertLess(np.mean([character.afar(x, r) for r in real]), 0.95 * np.mean([character.afar(apart, r) for r in real]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,262 @@
 
 Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
 
+## Third round, 27 December 2026: last development before the final test
+
+Nothing sealed was opened in this round: no HG001 read, no SEQC sample, no drawn calibration or final run. HG002 and HG004 were not scored again.
+
+### Every reported issue
+
+| Issue | Finding | What was done |
+|---|---|---|
+| Validation data in training masks | **Confirmed, and wider than reported.** MiSeq 163 places, ONT HAC 13,642. For NovaSeq 6000, the held-out run itself decided the places (58% usable, now 69%). ONT SUP used the known variants of a held-out donor. NovaSeq X: none | Masks for learning come from training runs only, masks for judging from all. MiSeq, NovaSeq 6000, HAC and SUP trained again |
+| `pools.py` returns too few values | **Confirmed** | One code path for all panels, with a test |
+| HiSeq HG001 goes to the HG002 builder | **Confirmed** | Only the HG002 panel uses the old builder, with a test |
+| Unequal amounts | **Confirmed.** NovaSeq real runs held 29,936 or 40,000 reads, HAC 13 to 20 Mb, Sequel II 14.7 to 19.4 Mb for 16.5 | All real runs are cut to one length and amount. Unequal panels are refused |
+| Short stretches of the reference | **Confirmed, with a worse fault behind it.** Asked for 20x, short stretches got 0 to 0.5x and the longest 40x | Every stretch gets its depth, now 19.7 to 20.1x. Stretches too short for a read give none and do not count |
+| Empty output at very low depth | **Confirmed** | At least one read, and a warning |
+| HAC model and `mimik train` differ | **Confirmed** | No separate setting is justified (below). The released HAC model is now trained the way `mimik train` does it |
+| Old results used again, overwritten, or without origin | **Confirmed** | A result is used again only if reads, reference, masks, model, code and tools are identical. Older ones are set aside. Each holds its origin |
+| Downloads not fully checked | **Confirmed** | A checksum is needed after the first download, and BAMs must be complete |
+| Training pieces shrink with more data | **Mechanism confirmed, harm not found** (below) | Pieces hold at least 1,000 steps. Present trainings do not change |
+
+### Do long reads need long training pieces?
+
+The trainer takes a fixed number of steps from all reads, so more reads mean shorter pieces. Loss on an unseen run (errors / qualities), always the same number of steps, a tenth of the usual training, seeds 1 and 2:
+
+| Longest piece | HAC, seed 1 | HAC, seed 2 | Revio, seed 1 | Revio, seed 2 |
+|---|---:|---:|---:|---:|
+| 15 | 0.06506 / 2.5566 | 0.06605 / 2.5529 | 0.00863 / 0.3815 | 0.00833 / 0.3776 |
+| 50 | 0.06484 / 2.5511 | 0.06590 / 2.5483 | 0.00863 / 0.3797 | 0.00833 / 0.3758 |
+| 128 | 0.06484 / 2.5493 | 0.06590 / 2.5471 | 0.00864 / 0.3795 | 0.00832 / 0.3751 |
+| 400 | 0.06498 / 2.5518 | 0.06592 / 2.5482 | 0.00864 / 0.3792 | 0.00833 / 0.3746 |
+| 1,000 | 0.06486 / 2.5529 | 0.06596 / 2.5493 | 0.00865 / 0.3792 | 0.00833 / 0.3752 |
+| whole reads | 0.06535 / 2.5648 | 0.06630 / 2.5574 | 0.00867 / 0.3797 | 0.00832 / 0.3753 |
+
+- Pieces of 50 to 1,000 steps are equally good. Pieces of 15 steps lose 0.2 to 0.3% on HAC and 0.6% on the qualities of Revio. Whole reads lose 0.4 to 0.7% on HAC, as fewer different reads fit in, and next to nothing on Revio.
+- **The feared harm is far away.** Pieces are now 1,680 steps long on average for SUP, the shortest of all long-read platforms measured, and 9,800 for HAC. SUP would need more than thirty times its present reads to reach 50 steps.
+- A minimum of 1,000 steps now rules it out. It costs nothing and changes no present training.
+- The loss asks how well a model follows a real read. Whether long simulated reads drift was not tested here.
+
+### Which runs may be used for what
+
+`manifest.json` now lists all 123 runs that were considered, with part, origin and the reasons against them. `python benchmark/catalogue.py` checks the rules.
+
+- **Hidden ties found.** The NovaSeq 6000 reads of HG002 and HG004 come from flow cell HV3C3DSXX, which also trained the model. The held-out runs of HiSeq 2500 and Sequel II share the library of the training runs. All are marked as dependent and cannot count as a test of a new run.
+- **Runs for the final test were drawn at random** from the public archive, from its records alone. The first draw took one run per study. Half of its NovaSeq 6000 runs were one institute, which files every library as a study of its own. It was drawn again before any read was seen, with one run per laboratory and day of release. Of 263 NovaSeq 6000 studies, only 89 are independent by this rule.
+- **Too few independent runs exist** for NextSeq 2000 (3), HiSeq 2500 at 2 x 250 (6) and NovaSeq X (7). Long reads have none yet. For these platforms no claim of equivalence will be possible.
+
+### What the final test can prove
+
+The old score counted measures "within real variation", with the largest gap between any two real runs as the limit. One odd run made every tool pass. The new test fixes the margin beforehand, uses runs as units and may answer *inconclusive*. Simulations with a tool that writes exactly the average run:
+
+| Calibration and final runs, each | Recognised as equivalent |
+|---|---:|
+| 4 of one genome | 4% |
+| 8 of one genome | 56% |
+| 12 of one genome | 99% |
+| 6 and 6 of two genomes (NovaSeq 6000) | 95% |
+| 5, 3, 2, 1 and 1 of five genomes (MiSeq) | 52% |
+
+A tool exactly on the margin passes wrongly in 1 to 2% of cases and fails wrongly in 4 to 8%. **All earlier counts such as "19 of 26" rest on one to six real runs and prove no equivalence.** They remain useful to compare tools with each other.
+
+### Do variant callers behave the same? (HG003, reads of the second round)
+
+Errors of the caller with simulated reads, divided by those with real reads. *Easier* and *harder* need an interval completely outside 0.80 to 1.25, *alike* one completely inside.
+
+| Reads | Easier | Harder | Alike | Inconclusive |
+|---|---|---|---|---|
+| Mimik, NovaSeq 6000 | bcftools: missed indels 0.54, false SNVs 0.21, false indels 0.40. Clair3: false SNVs 0.55 | none | none | four, all between 0.70 and 0.78 |
+| ART, NovaSeq 6000 | bcftools: all four, 0.21 to 0.64 | none | none | Clair3: all four, 0.64 to 0.86 |
+| Mimik, Sequel II 20 kb | none | bcftools: false indels 2.41 | bcftools: missed indels 1.01 | six |
+| CycSim, Sequel II 20 kb | bcftools: missed indels 0.61, false indels 0.37 | missed SNVs 5.2 (bcftools), missed indels 4.3 (Clair3) | none | four |
+
+- **NovaSeq reads of Mimik are too easy for variant callers**, as those of ART are. Whoever tests a pipeline with them will see too few errors.
+- **The regions are too small to prove much.** Two halves of the same real run come out as alike in one of 16 comparisons and as inconclusive in the others. The 10 Mb must grow about fourfold before *alike* can be expected for a perfect simulator.
+
+### Should HAC models learn quality courses, as SUP models do?
+
+`mimik train` lets qualities follow short courses of real reads on all nanopore data, but the released HAC model was older. Three seeds of each, on training places free of the leak, judged by flow cell PAY12990, which none saw:
+
+| | With courses | Without |
+|---|---:|---:|
+| Loss on errors | **0.06170, 0.06408, 0.06297** | 0.06198, 0.06442, 0.06333 |
+| Loss on qualities | **2.5126, 2.5101, 2.5055** | 2.5168, 2.5162, 2.5107 |
+| Classifier on whole reads, 0.5 is best | 0.859, 0.878, 0.855 | 0.869, 0.873, 0.842 |
+| Gap in Q30 to six real cells, points | 2.35 | **1.85** |
+| Gap in qualities to six real cells, Phred | 0.84 | **0.71** |
+
+- **With courses the loss is lower with every seed**, by 0.5% on errors and 0.2% on qualities. The classifier sees no difference (0.864 and 0.861, real cells 0.609). The overall level of quality is slightly further off with every seed.
+- **Decision: a tie, so no new setting.** One way for all nanopore data is simpler, and the released model then equals what users get from `mimik train`.
+
+### How real are the reads, one by one? (four questions asked before the final test)
+
+`benchmark/anatomy.py` cuts every real run of a platform to one amount, maps it like simulated reads and measures every read. `portrait.py` compares the sets, `character.py` holds the prototype for runs that differ, `stability.py` measures what chance alone changes. Only development and validation runs were read.
+
+**Two faults of the measurement were found first.**
+
+- **Margins.** The pieces of genome in the training folders have margins of 45 kb on both sides, where no real read lies and nothing can be judged. Simulated reads covered them evenly. In the development panels of NovaSeq 6000 and Revio, 23 to 26% of the simulated reads lay there and 1 to 8% of the real ones. A classifier can find such reads by their place alone, and they counted as free of errors. The classifier and all comparisons now use only places where both sets have reads and half the bases can be judged. The scoring panels have no such margins, so **all scores stand**, but earlier development values of the classifier for these two platforms were too pessimistic.
+- **Trimmed ends.** A quarter of the real HiSeq reads miss one base, a sixteenth two and a sixty-fourth three. That is what a trimming program leaves that cuts any end resembling the first bases of the adapter. It is the laboratory's program and not the machine, so Mimik keeps writing untrimmed reads.
+
+**Faults of Mimik that averages had hidden, and what was done:**
+
+| Fault | Real | Mimik before | Change |
+|---|---|---|---|
+| Illumina: errors that both mates of a pair share, per Mb | 75 to 366 | 4 to 34 | The molecule itself carries errors, learned from overlapping mates |
+| Illumina: reads with exactly one error (NovaSeq 6000) | 6.8 to 9.1% | 5.6% | Reads with one or two errors get exactly as many |
+| Long reads: a wrong base inside a run of equal bases stands beside the base it resembles | 35 to 65% | 90% | The place is learned |
+| Long reads: a second wrong base in the same run (SUP) | 6 to 19 in 10,000 | 1 to 4 | Learned |
+| Nanopore: insertions of 100 bases and more, per Mb | 0.7 to 1.9 | 0 | Loops of short repeats and long jumps are learned |
+| Reads joined from two unrelated molecules | nanopore 1.2 to 2.0%, HiFi 0.2 to 2.2% | 0 | Learned. Breaks that several reads share are variants and do not count |
+| Nanopore: bases beyond the end of the molecule | damaged adapter, quality 8 to 9 | random bases, quality 15 to 16 | The adapter is found in the reads |
+| HiFi: reads that promise more than 1% errors | none | 2.0 to 2.7%, with 10 to 13% of all errors | Such reads are written again, as the machine never gives them out |
+
+**More faults that averages had hidden, found on the way:**
+
+| Fault | Real | Mimik before | Change |
+|---|---|---|---|
+| Illumina: insertions and deletions in long runs of one base (NovaSeq 6000, runs of 7 and more) | 400 to 1,100 per Mb | about 8 per Mb | Each length borrowed 20 expected events from shorter ones, which drowned what was seen. Rates now follow a trend over lengths |
+| Nanopore: stretches of 30 to 100 bases that have nothing to do with the molecule (SUP) | 6.4 to 8.0 per Mb | 0.7 to 0.8 | Learned by read quality, mostly in poor reads. Now 5.9 |
+| Nanopore: a wrong base depends on whether a C and G stand side by side | up to 2-fold | ignored | The place of a wrong base is learned with its neighbours |
+
+**Three faults that this round itself had brought in.** All were found by the same comparisons before anything was released, and each has a test now:
+
+- **Errors of the molecule were counted twice.** The network had learned from all errors, and the molecule's came on top. HiSeq and NextSeq then showed too many errors early in the read. Errors of the machine now keep their own places.
+- **Short fragments are damaged about twice as often.** Only their mates overlap, so only they show errors of the molecule, and their rate had been used for all reads. Wrong bases of good quality were 1.4 to 2 times too frequent. The rate is now scaled to what all reads show, and coincidences are taken off.
+- **Masked bases counted as garbled.** In HiFi reads all 64 to 77 "garbled stretches" were places masked in the reference. Error clusters came out three times too frequent. HiFi reads have none now, and SUP keeps 396 of 495.
+
+**Long reads ignored GC content.** Real Revio cells read regions of 60 to 70% GC 20 to 35% less often, all five alike, and nanopore cells 10 to 15% less. Mimik spread long reads evenly, as only the short-read model knew GC. `mimik train` now compares the GC share under whole reads with places drawn evenly. A long read has few independent places in a genome, so a smooth curve is fitted, held back when little was seen and level beyond what was seen. A test learns a known curve back within 8% and finds no effect where there is none.
+
+| GC and coverage | Distance to real runs before (1 = two real runs) | after | All characteristics on unseen runs before (lower is better) | after |
+|---|---:|---:|---:|---:|
+| ONT SUP | 2.10 | **1.71** | 0.900 | **0.889** |
+| ONT HAC | 1.13 | **0.95** | 0.865 | **0.854** |
+| Revio | 3.20 | **2.11** | 1.271 | **1.242** |
+| Sequel II, 11 kb | below 1.4 | | 0.668 | **0.664** |
+| Sequel II, 20 kb | below 1.4 | | 1.377 | **1.345** |
+
+Each step is small, but all five go the same way. Revio stays twice as far from real cells as they are from each other.
+
+### Result of the study on whole reads
+
+All ten models were trained again. *Unseen runs* is the mean score over all characteristics of a run, on runs that no training saw. Lower is better. For comparison, the average of the other real runs scores 0.86 to 1.02 on a run left out. Better and worse count only what is more than luck. Every number, by run, is in [STUDY.md](STUDY.md).
+
+| Profile | Unseen runs, before | after | after, as a run of its own | Unseen runs | Relationships better / worse / luck | Properties of a run better / worse / luck | Still more than 1.5 times as far as two real runs |
+|---|---:|---:|---:|---:|---|---|---|
+| novaseq-6000 | 0.95 | 0.95 | 0.93 | 1 | 3 / 2 / 8 | 6 / 5 / 12 | none |
+| novaseq-x | 21.89 | 18.68 | 19.34 | 2 | 11 / 1 / 1 | 14 / 8 / 2 | insert size and adapter 5.5; insert size and errors 5.4; read position and errors 5.1 |
+| miseq | 0.99 | 0.79 | 1.00 | 1 | 2 / 1 / 10 | 14 / 3 / 7 | none |
+| nextseq-2000 | 1.52 | 1.55 | 2.10 | 2 | 5 / 2 / 6 | 11 / 5 / 8 | insert size and errors 1.9; quality of mate 1 and mate 2 1.6 |
+| hiseq-2500 | 2.92 | 2.59 | 2.64 | 2 | 5 / 2 / 6 | 13 / 6 / 5 | insert size and adapter 14.6; sequence context and errors 2.1; read quality and errors 1.9 |
+| ont-r10-sup | 0.93 | 0.88 | 0.94 | 3 | 2 / 0 / 8 | 3 / 1 / 18 | sequence context and errors 3.4; GC and coverage 1.7; reported quality and errors 1.6 |
+| ont-r10-hac | 0.93 | 0.86 | 0.83 | 3 | 3 / 0 / 7 | 1 / 2 / 19 | sequence context and errors 4.9 |
+| revio-hifi | 1.23 | 1.17 | 1.07 | 1 | 1 / 0 / 9 | 5 / 0 / 17 | errors in the worst 100 bases 2.9; GC and coverage 2.1; read quality and errors 1.6 |
+| sequel2-hifi | 0.87 | 0.64 | 0.74 | 2 | 0 / 2 / 8 | 5 / 3 / 14 | reported quality and errors 1.9; errors in the worst 100 bases 1.5 |
+| sequel2-hifi-20kb | 1.35 | 0.93 | 0.74 | 2 | 3 / 0 / 7 | 5 / 0 / 17 | reported quality and errors 1.5 |
+
+**Reading the table.**
+
+- **Nine of ten platforms foresee unseen runs better than before or equally well.** NovaSeq 6000 is a tie, and NextSeq 2000 is 2% worse on its two runs.
+- **Losses.** Sequel II 11 kb gained on unseen cells, but two relationships are worse: quality along the read (1.0 to 1.3) and indels in long runs (1.0 to 1.2). HiSeq mates share fewer errors than real ones, because only short fragments overlap, those are damaged twice as often, and Mimik gives all fragments one rate.
+- **Errors now rise too little along HiSeq and NextSeq reads.** From the first to the last third they grow 6.7-fold in real HiSeq reads, 6.1-fold before this round and 5.3-fold now. For NextSeq it is 3.1, 2.8 and 2.0. Errors of the molecule are spread evenly over the read, and the network learned the rise from all errors together. NextSeq mates also agree less in quality (0.56 real, 0.54 before, 0.47 now).
+- **Qualities of nanopore reads fall too little towards the end** (SUP by 0.62 in real reads, 0.34 in Mimik, 0.26 before), and poor reads and errors go together too tightly (-0.69 real, -0.76).
+- **NovaSeq X looks bad for a reason outside the model.** Its two comparison runs come from one laboratory, machine and strain and are nearly alike, so the unit of measurement is tiny. Its five training runs differ 13-fold in confident errors (59 to 760 per Mb), each with a pattern of its own.
+- **One of the seven MiSeq libraries was oxidised.** SRR33838381 has 1,270 confident errors per Mb, nearly all G to T or C to A, against 140 to 235 in the other six. This was found after training, by looking at the figures. A run is never refused for its errors, so it stays. The MiSeq model writes about twice as many confident errors as a typical run.
+- **Extreme reads.** Nanopore: dense clusters were 20 times too rare on SUP and are now 1.25% of reads against 0.84 to 0.97%. Reads with extremely many errors are still too rare (0.69 against 1.0%). Revio: clusters remain five times too rare.
+
+**Classifier, NovaSeq 6000, 0.5 is best.**
+
+| Judged by | Mimik | Another real run | ART | InSilicoSeq |
+|---|---:|---:|---:|---:|
+| Human, flow cell HV5TMDSX7, seen by no training | 0.738, 0.744 | 0.717, 0.722, 0.726, 0.742 | | |
+| *E. coli* and *M. tuberculosis*, four runs drawn at random from the training part | 0.795 | 0.822 | 1.000 | 0.969 |
+
+- **Mimik is about as hard to tell from a run as another real run is.** The new model did not change this. The former one had 0.74 to 0.76 on the human cell.
+- By the rules of the protocol the answer for the bacteria is still *inconclusive* (-0.03, from -0.17 to +0.12), as only four runs judge. All measures of `fidelity.py` that apply are inconclusive or equal there too. The final test has more runs.
+- The share of unmapped reads was taken out of the comparison. Real reads enter a panel because they map.
+
+### How much of a result is chance? (seven models and 16 simulated sets of each platform)
+
+Only one thing was changed at a time. Other training runs means another choice of two of four runs (MiSeq) or two of five (HAC). Numbers are standard deviations, in units of the spread between real runs or of the distance between two real runs:
+
+| | Other training runs | Other training seed | Other simulation seed |
+|---|---:|---:|---:|
+| MiSeq: properties of a run, median of 24 | **0.468** | 0.001 | 0.022 |
+| MiSeq: relationships, median of 13 | **0.272** | 0.007 | 0.025 |
+| MiSeq: classifier, area under the curve (mean 0.969) | 0.007 | 0.002 | 0.001 |
+| HAC: properties of a run, median | **0.640** | 0.000 | 0.321 |
+| HAC: relationships, median | **0.314** | 0.019 | 0.105 |
+| HAC: classifier, area under the curve (mean 0.926) | 0.009 | **0.023** | 0.003 |
+
+- **Which runs a model learns from matters most**, on both platforms. One set of runs is not enough to judge a platform.
+- **The training seed does nothing on MiSeq.** On HAC it moves the classifier by 0.023, and little else. The loss on errors moves by up to 4%.
+- **One simulated set of long reads is a noisy measurement.** It holds a few thousand reads, so another simulation seed alone moves its properties by a third of the spread between real flow cells. Four sets per model halve that. For MiSeq one set is enough.
+- These numbers decide in [STUDY.md](STUDY.md) which changes are more than luck: those above two standard errors of the difference. MiSeq stands in for the other short-read platforms and HAC for the other long-read ones.
+
+**Long reads: a bad seed costs realism.** ONT SUP, same reads, same program, judged by flow cells that no training saw. Eight simulations of each seed and four of the model before the GC effect:
+
+| Model | Loss on errors | All characteristics on three unseen flow cells (lower is better) |
+|---|---:|---:|
+| Seed 2 | **0.0322** | 0.875 |
+| Before the GC effect, tables otherwise alike | 0.0331 | 0.889 |
+| Seed 3 | 0.0336 | **0.856** |
+| Seed 1 | 0.0346 | 0.983 |
+| Model before this round | | 0.929 |
+
+- One seed of three is clearly worse, the others are alike.
+- Revio, judged by the one cell that no training saw: losses 0.00801, 0.00814 and 0.00814, characteristics **1.17**, 1.88 and 1.43. The model before this round has 1.23.
+- Sequel II 20 kb, two unseen cells: losses 0.0183, 0.0179 and 0.0183, characteristics 1.37, **0.93** and 0.91. Before this round 1.35.
+- Sequel II 11 kb, two unseen cells: losses 0.0122, 0.0119 and 0.0122, characteristics 0.70, **0.65** and 0.71. Before this round 0.87.
+- ONT HAC, three unseen cells: losses 0.0626, 0.0637 and 0.0635, characteristics **0.86**, 0.86 and 0.88. Before this round 0.93.
+- **The seed with the lowest loss was a good one each time. But the loss does not find every bad one**: on 20 kb reads seeds 1 and 3 lose the same and differ by half in realism.
+- **Rule, set after SUP and before the other platforms were seen: long-read models are the best of three seeds by the loss on errors of the validation run.** Results on that run are slightly flattered by the choice. The final test uses other runs.
+- Earlier comparisons of long-read models with one seed each cannot show differences below about 5% in loss.
+
+### Do more independent runs help? (MiSeq, four against seven)
+
+The MiSeq model had learned from four runs, all of *E. coli* K-12, although four more had been drawn for training. Three of them joined: *E. coli* BL21, *Caulobacter* and one more K-12. The fourth, a yeast, is a cross of two strains, and only 11.6% of its genome could be judged. Both sides got the same number of reads, 225,700, and were judged by SRR27106981, which neither had seen.
+
+| | Four runs, seeds 1 to 3 | Seven runs, seeds 1 to 3 | Falls by, 95% interval |
+|---|---:|---:|---:|
+| Loss on errors | 0.0546, 0.0533, 0.0540 | **0.0524, 0.0529, 0.0531** | 2.2% (-0.2 to 4.6) |
+| Loss on qualities | 1.251, 1.241, 1.239 | **1.231, 1.218, 1.232** | 1.3% (0.0 to 2.7) |
+
+- **Every model of seven runs beats every model of four**, but three seeds each do not exclude chance by the rule set beforehand. By the tie rule the model of more runs is released.
+- One run gave 0.063 on average, two 0.059, four 0.054 to 0.055, seven 0.053. The gain gets smaller but has not ended.
+- **The other platforms have hardly anything to add.** Of six more training runs drawn for NovaSeq X, NextSeq 2000 and HiSeq 2500, five were refused: one is in truth a NovaSeq 6000, one comes from a machine with other quality values, one is another substrain, and both HiSeq runs use only seven quality values, unlike the present model. Reasons are in `manifest.json`.
+- **The three new runs have shorter fragments.** In two of them 30 and 37% of the fragments are shorter than the read, against 0 to 5% before. Average reads of the new model therefore run into the adapter more often: 3.8% of reads are clipped by more than a third, against 0.9% before and 4.0% in its seven training runs. Mimik has no option for the length of fragments. Whoever has longer ones can train on a run of their own.
+
+**NovaSeq X, four against five runs.** One of three more runs drawn for training fits (SRR34500970, a second *M. tuberculosis*). Same number of reads, judged by SRR39853573:
+
+| | Four runs, seeds 1 to 3 | Five runs, seeds 1 to 3 | Falls by, 95% interval |
+|---|---:|---:|---:|
+| Loss on errors | 0.00567, 0.00574, 0.00581 | **0.00556, 0.00568, 0.00567** | 1.9% (-0.9 to 4.5) |
+| Loss on qualities | 0.0955, 0.0933, 0.0948 | 0.0919, 0.0939, 0.0968 | 0.4% (-5.1 to 5.8) |
+
+A tie by the numbers, so the model of more runs is released.
+
+**ONT HAC, one to five flow cells** at a fifth of the usual training and the same number of reads. From two flow cells on, more of them bring nothing: from 4 to 5 the loss on errors changes by -1.2% (-3.1 to 0.8), which rules out a gain of 1%. All cells come from one study with one protocol. More cells of the same kind are not worth collecting. Whether cells of other laboratories help was not tested.
+
+### Every proposed change, and what became of it
+
+| Change | Evidence on development runs | Recommendation |
+|---|---|---|
+| Errors of the molecule, shared by both mates | Distance to real runs falls on all five short-read platforms (novaseq-6000 4.9 to 0.7; novaseq-x 9.0 to 2.5; miseq 1.4 to 0.7; nextseq-2000 2.0 to 0.8; hiseq-2500 9.6 to 1.7) | **Taken** |
+| Indels in long runs of one base follow a trend over lengths | NovaSeq 6000: misfit of insertions 55 to 9, of deletions 19 to 7. HiSeq: 38 to 19, 24 to 9 | **Taken** |
+| Garbled stretches, loops and jumps, joined molecules, real adapters in long reads | Error clusters of nanopore reads: ont-r10-sup 2.5 to 1.3; ont-r10-hac 2.5 to 1.3 | **Taken** |
+| HiFi reads that promise more than 1% errors are written again | The machine never gives them out, Mimik wrote 2 to 3% | **Taken** |
+| GC content under whole long reads | Better on all five platforms, by 0.4 to 2.3% | **Taken** |
+| More independent runs, MiSeq 7 and NovaSeq X 5 instead of 4 | Loss lower with every seed for errors, within chance by the rule set beforehand | **Taken**, by the tie rule |
+| Best of three seeds for long reads | A bad seed costs up to a tenth in realism on SUP and more on Revio | **Taken** for the models here. `mimik train` still trains one |
+| A run of its own for every simulation | Foresees every one of 52 runs left out better than the average does, on eight platforms. On unseen runs of other laboratories it is no better | **Prototype only.** Worth an option for users who need several different runs. Not for NextSeq 2000 and NovaSeq X, where two or fewer comparable runs exist |
+| Keeping the characteristics of a run together, such as low quality and many errors | Judged jointly, runs left out are foreseen better than by characteristics drawn apart in only 19 of 52 cases. The first version of this test could not have seen a difference, as it judged each characteristic alone | **Cannot be shown** with 5 to 8 runs. The prototype keeps them together, which costs next to nothing (joint score up to 2% worse) |
+| Errors counted down within a read, in full or simply | No gain in realism | **Rejected** |
+| Longer training pieces | No difference from 50 steps on | **Rejected** |
+| Sharper sequence context for nanopore | The network blurs rates of rare contexts. Better than before, still 3.4 and 4.9 times as far as two real runs | **Open**, needs another network input |
+| More flow cells for HAC | A gain of 1% is ruled out from 4 to 5 cells | **Not worth it** |
+
+**What the data cannot tell.** All flow cells of HiSeq 2500 and of each Sequel II group come from one library of one person. A distance of 1 is a strict test there, and says nothing about other libraries. MiSeq runs come from different studies, so 1 is a loose test. NextSeq 2000 has two runs in all. The two runs that judge NovaSeq X share laboratory, machine and strain, so distances look large whatever a model does. Revio has one flow cell of a library that no model saw.
+
 ## Second round, 25 and 26 December 2026
 
 In short:

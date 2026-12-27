@@ -219,9 +219,17 @@ def miss(ensemble, value):
     return np.abs(x - value).mean() - np.abs(x[:, None] - x).sum() / (2 * len(x) * (len(x) - 1))
 
 
+def afar(ensemble, value):
+    """Energy score: the same for all characteristics at once. Only it sees whether they go together as in real runs."""
+    x = np.asarray(ensemble, float)
+    between = np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1)).sum() / (len(x) * (len(x) - 1))
+    return np.sqrt(((x - value) ** 2).sum(-1)).mean() - between / 2
+
+
 def loo(profile, times=400):
     """Every run is left out once and predicted from the others: by their average, as a pooled model does, by a new character, and by a
-    character whose numbers are drawn apart from each other. Mean score over all characteristics, in units of their spread."""
+    character whose numbers are drawn apart from each other. Mean score over all characteristics, in units of their spread. The
+    last two can only differ in the joint score."""
     real = names(profile, "mimik")[0]
     x = np.array(list(characters(profile, real, [r for r in real if r.startswith("train-")] or real).values()))
     if len(x) < 4:
@@ -233,6 +241,7 @@ def loo(profile, times=400):
         ways = dict(average=np.repeat(rest.mean(0)[None], times, 0), character=new, apart=np.stack([rng.permutation(c) for c in new.T], 1))
         for way, y in ways.items():
             out[way].append(float(np.mean([miss(y[:, j], x[i, j]) for j in range(x.shape[1])])))
+            out.setdefault(f"{way}, jointly", []).append(float(afar(y, x[i])))
     return out
 
 
@@ -260,7 +269,8 @@ if __name__ == "__main__":
     elif what == "loo":
         found = loo(profile)
         gain = np.array(found["average"]) - found["character"]
-        print(f"{profile}: {len(gain)} runs, " + ", ".join(f"{k} {np.mean(v):.3f}" for k, v in found.items()) + f"; the character is better for {(gain > 0).sum()} runs")
+        print(f"{profile}: {len(gain)} runs, " + ", ".join(f"{k} {np.mean(v):.3f}" for k, v in found.items()) + f"; the character is better than the average for {(gain > 0).sum()} runs, "
+              f"and better than one drawn apart for {(np.array(found['apart, jointly']) > found['character, jointly']).sum()}")
         (HOME / profile / "loo.json").write_text(json.dumps(found))
     elif what == "judge":
         found = judge(profile, *rest)

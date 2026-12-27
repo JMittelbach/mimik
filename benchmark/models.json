@@ -9,9 +9,9 @@
   "miseq": {
     "instrument": "MiSeq",
     "chemistry": "2 x 301, kit not stated",
-    "reads_from": "E. coli K-12, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805",
+    "reads_from": "E. coli K-12, E. coli BL21 and Caulobacter, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805, SRR33838381, SRR9962839, SRR14561568",
     "licence": "public in the Sequence Read Archive",
-    "limits": "MiSeq runs differ a lot in error rate. The model writes their average."
+    "limits": "MiSeq runs differ a lot in error rate and fragment length. The model writes their average. In two of the seven runs a third of the fragments are shorter than the read. One of the seven libraries was oxidised, so confident G to T errors are about twice as frequent as in a typical run."
   },
   "nextseq-2000": {
     "instrument": "NextSeq 2000",
@@ -24,11 +24,11 @@
     "chemistry": "PCR-free",
     "reads_from": "human, Google brain-genomics-public and HG008, four flow cells: HV3C3DSXX, HWYJHDSXX, HWWK3DSXX, H3LLJDSXC",
     "licence": "public data, terms of the sources apply",
-    "limits": "Errors cluster too little. Mates that overlap share no errors, while real ones share some."
+    "limits": "The most extreme one in a thousand reads are too tame. Regions that are hard to call stay too easy for variant callers."
   },
   "novaseq-x": {
     "instrument": "NovaSeq X",
-    "reads_from": "E. coli, P. aeruginosa, M. tuberculosis and S. pombe, one run each: SRR33540975, SRR41893973, SRR31892396, SRR35259559",
+    "reads_from": "E. coli, P. aeruginosa, M. tuberculosis (two) and S. pombe, one run each: SRR33540975, SRR41893973, SRR31892396, SRR34500970, SRR35259559",
     "licence": "public in the Sequence Read Archive",
     "limits": "Learned from microbes only and not tested on human reads."
   },
@@ -38,7 +38,7 @@
     "basecaller": "dna_r10.4.1_e8.2_400bps_hac@v5.0.0",
     "reads_from": "Oxford Nanopore Open Data giab_2025.01, five flow cells: PAW87816, PAY87794, PAY87954, PAY77227, PBA16846",
     "licence": "CC BY-NC 4.0, Oxford Nanopore Technologies. Not for commercial use",
-    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them."
+    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them. Best of three training seeds by the loss on a validation run."
   },
   "ont-r10-sup": {
     "instrument": "PromethION",
@@ -46,7 +46,7 @@
     "basecaller": "dna_r10.4.1_e8.2_400bps_sup@v5.0.0",
     "reads_from": "Oxford Nanopore Open Data giab_2025.01, five flow cells: PAW87816, PAY87794, PAY87954, PAY77227, PBA16846",
     "licence": "CC BY-NC 4.0, Oxford Nanopore Technologies. Not for commercial use",
-    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them."
+    "limits": "Writes the average of its flow cells. A better or worse flow cell is not matched, so train on your own reads where you have them. Reads with very many errors are a little too rare. Best of three training seeds by the loss on a validation run."
   },
   "revio-hifi": {
     "instrument": "Revio",
@@ -54,7 +54,7 @@
     "basecaller": "5.0",
     "reads_from": "human, four SMRT cells: m84039_230928_220759_s4, m84039_231006_220627_s2, m84059_240304_183205_s3, m84059_240304_203144_s4",
     "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common, so variant callers report more false indels than with real reads."
+    "limits": "Lone, confident wrong bases are too common, so variant callers report more false indels than with real reads. Dense clusters of errors are too rare. Best of three training seeds by the loss on a validation run."
   },
   "sequel2-hifi": {
     "instrument": "Sequel II",
@@ -62,7 +62,7 @@
     "basecaller": "5.0.0",
     "reads_from": "GIAB HG005, four SMRT cells: m64011_190322_203904, m64011_190324_024600, m64011_190410_223303, m64013_190327_045517",
     "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common. For libraries of 15 to 20 kb use sequel2-hifi-20kb."
+    "limits": "Lone, confident wrong bases are too common. For libraries of 15 to 20 kb use sequel2-hifi-20kb. Best of three training seeds by the loss on a validation run."
   },
   "sequel2-hifi-20kb": {
     "instrument": "Sequel II",
@@ -70,6 +70,6 @@
     "basecaller": "5.0.0",
     "reads_from": "GIAB HG005, five SMRT cells: m64017_200730_190124, m64017_200801_011415, m64017_200802_073944, m64109_200304_195708, m64109_200309_192110",
     "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common."
+    "limits": "Lone, confident wrong bases are too common. Best of three training seeds by the loss on a validation run."
   }
 }

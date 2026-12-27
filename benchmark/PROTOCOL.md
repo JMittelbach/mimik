@@ -55,6 +55,7 @@ Every tool gets the same reference, the same number of bases or pairs, the same 
 
 - **Margin 1.25.** At this value the simulated reads lie 1.3 standard deviations from the average real run. About one in five real runs lies further away. The margin was fixed from this calculation and not from any run.
 - *Equivalent* if the ratio is surely below the margin, *outside* if surely above, each at 5% after correction for the eight primary measures (Holm). Otherwise *inconclusive*. *Not applicable* where a platform has no such measure.
+- The share of unmapped reads is left out. Real reads enter a panel because they map to its genome, so theirs is always 0.
 - **Eight primary measures** for each kind of read decide and are listed in `protocol.json`. All others are described, corrected as a second family.
 - Simulations of the procedure itself: a tool exactly on the margin passes wrongly in 1 to 2% of cases, and fails wrongly in 4 to 8%. The second is above 5%, so *outside* results near the margin need care.
 - The former count of measures "within real variation" is shown for continuity only. It took the largest gap between any two real runs as the limit, so one odd run made every tool pass.

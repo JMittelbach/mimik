@@ -87,6 +87,10 @@ def judge(measures, margin=MARGIN, level=LEVEL):
     return {n: out[n] for n in measures}
 
 
+# Real reads enter a panel because they map to its genome, so no share of unmapped ones can be compared.
+CHOSEN = {"unmapped %"}
+
+
 def measures(sets):
     """Gaps for every measure of the scorecard. `sets` holds simulated, judged and calibration runs for each genome. Seeds of a
     tool are averaged, they are no independent runs."""
@@ -100,7 +104,7 @@ def measures(sets):
             known = [j for j in range(len(a[0])) if all(row[j] is not None for row in [*a, *b])]
             ours += [float(np.mean([row[j] for row in a])) for j in known]
             blocks += [[[row[j] for j in known] for row in b]] if known else []
-        out[name] = (ours, together(blocks)) if ours else (None, None)
+        out[name] = (ours, together(blocks)) if ours and name not in CHOSEN else (None, None)
     return out
 
 

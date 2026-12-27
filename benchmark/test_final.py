@@ -110,6 +110,16 @@ class Fidelity(unittest.TestCase):
         self.assertLess(margin["equivalent"], 0.05)
         self.assertLess(margin["outside"], 0.13)
 
+    def test_real_reads_chosen_by_mapping_say_nothing_on_unmapped_ones(self):
+        from unittest import mock
+        import fidelity
+        rows = [{"unmapped %": x, "Q30 %": 90 + x} for x in (0.2, 0.1, 0.3, 0.0, 0.1, 0.2)]
+        with mock.patch("score.gaps", lambda a, b: {k: abs(a[k] - b[k]) for k in a}), mock.patch("score.scalars", lambda r: r), mock.patch("score.SHAPES", ()):
+            found = fidelity.measures([(rows[:2], rows[2:4], rows[4:])])
+        self.assertEqual(found["unmapped %"], (None, None))
+        self.assertIsNotNone(found["Q30 %"][0])
+        self.assertEqual(fidelity.judge({"unmapped %": (None, None)})["unmapped %"]["verdict"], "not applicable")
+
     def test_primary_measures_are_a_family_of_their_own(self):
         from fidelity import verdicts
         near = ([0.5] * 6, [[1.0 + 0.01 * (i + j) for j in range(6)] for i in range(6)])

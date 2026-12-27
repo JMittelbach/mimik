@@ -14,6 +14,19 @@ pixi run --locked haploid PROFILE              # E. coli or yeast runs from othe
 pixi run --locked hg002 PANEL MODEL NOTE       # two seeds of Mimik beside them, logged
 ```
 
+How real single reads are, and how much runs differ, is measured on development runs. [STUDY.md](STUDY.md) holds the results. Run these from the project root, after `pixi shell`:
+
+```bash
+python benchmark/anatomy.py real PROFILE                 # all real runs, cut to one amount and mapped alike
+python benchmark/anatomy.py simulate PROFILE LABEL MODEL SEED ...
+python benchmark/portrait.py ties|tails|spread|plots PROFILE LABEL   # relationships, extreme reads, differences between runs, figures
+python benchmark/character.py draw PROFILE MODEL LABEL COUNT         # prototype: every simulation is a run of its own
+python benchmark/character.py loo|judge PROFILE [LABEL ...]          # does it foresee runs left out, and unseen ones?
+python benchmark/stability.py PROFILE                    # what other data, another training seed and another simulation seed change
+python benchmark/stability.py change PROFILE OLD NEW     # was a change more than luck?
+python benchmark/study.py OLD NEW [CHARACTER]            # writes STUDY.md and a page with figures for every profile
+```
+
 The final test has its own [protocol](PROTOCOL.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
 
 ```bash

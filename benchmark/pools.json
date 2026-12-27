@@ -247,6 +247,12 @@
     "reference": "pombe",
     "flowcell": "LH00600 22HN5KLT4",
     "lab": "PRJNA1315931"
+   },
+   {
+    "run": "SRR34500970",
+    "reference": "h37rv",
+    "flowcell": "22HTY5LT4",
+    "lab": "PRJNA1290405"
    }
   ],
   "valid": {

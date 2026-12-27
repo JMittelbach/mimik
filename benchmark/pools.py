@@ -121,7 +121,7 @@ def strains(profile, spec, limit=225_000):
         with pysam.AlignmentFile(str(bam[r])) as b: near = {x.query_name for x in b if not x.flag & 0x90c and (x.reference_name not in g or x.reference_end > len(g[x.reference_name]))}
         out = [p for p in haploid.mapped(bam[r]) if p[0][1:].split('\n', 1)[0] not in near]; cycles[r] = len(out[0][0].split('\n')[1]); return out[:n]
     first = spec['train'][0]['run']; haploid.HOME.mkdir(exist_ok=True); many = [x['run'] for x in spec['train']]; v = spec['valid']['run']; size = max(x.query_length for x, _ in zip(pysam.AlignmentFile(str(bam[first])), range(1000)))
-    limit = limit * 151 // max(151, size); same = [x['run'] for x in spec.get('more', [])] or many
+    limit = limit * 151 // max(151, size); same = [x['run'] for x in spec.get('more', [])] or [r for r in many if runs[r]['reference'] == spec['valid']['reference']]
     for name, split in {'one': dict(train={first: limit}), 'many': dict(train={r: limit // len(many) for r in many}), 'judge': dict(train={r: limit // len(same) for r in same}, valid={v: limit})}.items():
         root = ROOT/f'{profile}-{name}'; aside(root, 'built again'); root.mkdir(parents=True); cells, table = {}, {}; learn = judge if name == 'judge' else mask; used = list(dict.fromkeys(runs[r]['reference'] for w in split.values() for r in w)); all_ = {n: q for u in used for n, q in genome[u].items()}
         (root/'ref.fa').write_text(''.join(f'>{n}\n{q}\n' for n, q in all_.items())); (root/'truth.bin').write_bytes(b''.join(judge[n].tobytes() for n in all_))

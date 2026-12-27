@@ -1,4 +1,4 @@
-"""The development study on whole reads, as pages. Run anatomy.py, portrait.py and character.py first.
+"""The development study on whole reads, as pages. Run anatomy.py, portrait.py, character.py and stability.py first.
 
 python benchmark/study.py OLD NEW [CHARACTER]   e.g. mimik final char
 
@@ -108,6 +108,16 @@ def kinship(profile, new):
     return [profile, str(len(real)), *many, *(f"{np.mean(apart[k]):.2f} ({len(apart[k])})" if k in apart else "-" for k in ("same library", "same donor", "same study", "study differs"))]
 
 
+def luck(profile, old, new):
+    """Which measures moved by more than another training or simulation would move them."""
+    d = read(profile, f"change-{old}-{new}")
+    if d is None:
+        return [profile, *["-"] * 7]
+    count = lambda kind, v: str(sum(r["verdict"] == v for k, r in d["rows"].items() if k.startswith(kind)))
+    worse = sorted(((r["after"] - r["before"], k.split(": ", 1)[1], r) for k, r in d["rows"].items() if r["verdict"] == "worse"), reverse=True)[:3]
+    return [profile, *(count(kind, v) for kind in ("tie: ", "run: ") for v in ("better", "worse", "luck")), "; ".join(f"{k} {r['before']:.2f} → {r['after']:.2f}" for _, k, r in worse) or "none"]
+
+
 def page(profile, labels):
     lines = [f"# {profile}", "", "Sets named `train-` are runs that the model learned from, `new-` are runs that it never saw."]
     for what, title in (("ties", "Relationships between properties"), ("tails", "Distributions and extreme reads"), ("spread", "Differences between runs"), ("gaps", "Long insertions and deletions")):
@@ -138,6 +148,10 @@ def main(old, new, *more):
              f"Distance to real runs, `{old}` → `{new}`. 1 is the distance between two real runs, so values up to about 1 cannot be told from a real run.", ""]
     for some in (short, long):
         lines += before_after(some, old, new) if some else []
+    if any(read(p, f"change-{old}-{new}") for p in done):
+        lines += ["### Is that more than luck?", "", "A change counts if it is larger than two standard errors of what another training seed and simulation seed change. Relationships are distances to real runs, properties of a run their distance "
+                  "from the mean of real runs in SDs.", ""]
+        lines += table(["Profile", "Relationships better", "worse", "luck", "Run properties better", "worse", "luck", "Largest losses"], [luck(p, old, new) for p in done])
     lines += ["## Rare and extreme reads", "", "Limits hold 1% of the reads of the training runs. Shares in percent. Real is the range over runs, simulated the mean over seeds.", ""]
     lines += table(["Profile", "Extreme in", "Limit", "Real reads beyond", "Reads, real", old, new, "Errors, real", old, new], [r for p in done for r in rare(p, old, new)])
     lines += [f"## Run properties that `{new}` still misses", "", "Properties whose simulated mean lies outside the range of all real runs.", ""]

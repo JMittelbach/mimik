@@ -60,7 +60,7 @@ enum Command {
         /// New .mimik file
         #[arg(long)]
         output: PathBuf,
-        /// Another number gives another, equally good model. The same one repeats a training
+        /// Another number gives another model. For long reads they differ in quality. The same one repeats a training
         #[arg(long, default_value_t = 1)]
         seed: u64,
         /// How much the network learns from, times the usual amount. Time and memory grow with it

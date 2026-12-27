@@ -22,7 +22,7 @@ To imitate one run of your own, train on its reads. On nanopore data this came c
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
 
-Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another, equally good one, which shows how much of a difference is chance. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
+Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another one. For short reads they are equally good. For long reads chance matters: models of three seeds differed by up to 7% in how well they foresaw an unseen run, and the worst one also wrote less realistic reads. The long-read models here are the best of three by that measure, and `mimik models --info` tells the seed. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
 
 `--read-length` writes shorter Illumina reads, any length up to the longest that the model learned. A shorter read is the beginning of the longest one.
 
@@ -30,7 +30,7 @@ Depth and sampling count the same bases: known ones in stretches that hold the s
 
 The same seed gives the same files at any number of threads.
 
-Models trained from 27 December 2026 on also write what happens rarely, as often as the training reads showed it: errors of the molecule that both Illumina mates share, reads of two molecules joined by accident, adapters left at the ends of long reads, long insertions of short repeats and long deletions. None of it comes from the genome, so a variant caller should not report it. A read in two parts, joined or folded back, lists both origins in the order in which they were read: `ref=chr1:101-900,chr7:51-450 strand=+,-`. Variants that all reads of the training sample share are left out.
+Models trained from 27 December 2026 on also write what happens rarely, as often as the training reads showed it: errors of the molecule that both Illumina mates share, reads of two molecules joined by accident, adapters left at the ends of long reads, long insertions of short repeats and long deletions. Long reads cover regions of high GC less often, as they do in the training reads. None of it comes from the genome, so a variant caller should not report it. A read in two parts, joined or folded back, lists both origins in the order in which they were read: `ref=chr1:101-900,chr7:51-450 strand=+,-`. Variants that all reads of the training sample share are left out.
 
 ## Models
 
