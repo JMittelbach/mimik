@@ -1,6 +1,6 @@
 use super::simulate::{agreement, slot, SLOTS};
 use super::flaws::{Half, Shared};
-use super::{ADAPTER, ahead, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
+use super::{ADAPTER, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -104,7 +104,7 @@ impl Lesson<'_> {
         }
         (checked * 10 >= fallen * 9).then(|| {
             // The class is the last row and was written as unknown.
-            data.ticks[begin..].iter_mut().zip(ahead(&wrong, fallen)).for_each(|(t, class)| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
+            data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[ROWS - 1] = (t.rows[ROWS - 1] as usize + class - CLEAN) as u16);
             clean(wrong.len())
         })
     }
@@ -324,7 +324,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
 
     data.close();
     let mut made = Made::of(&data, effort);
-    let mut net = Net::train(&data, effort.seed, entries(cycles, k), EXTRAS, k, ROUNDS, |share, loss| {
+    let mut net = Net::train(&data, effort.seed, entries(cycles, k) + STATES, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });

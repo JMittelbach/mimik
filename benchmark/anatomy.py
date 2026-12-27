@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pysam
 
-from provenance import HERE, sha
+from provenance import HERE, aside, sha
 
 CODE = np.full(256, 4, np.uint8)
 CODE[[65, 67, 71, 84]] = range(4)
@@ -227,18 +227,23 @@ def simulate(profile, label, model, seed):
     from workload import genomic
     home, paired = HOME / profile, preset_of(profile) == "sr"
     folder, amount = home / f"{label}-{seed}", json.loads((home / "amount.json").read_text())["amount"]
-    if (folder / "map.sam").exists():
+    program = HERE.parent / "target/release/mimik"
+    made = dict(model=sha(model), program=sha(program), reference=sha(home / "ref.fa"), amount=amount)
+    if (folder / "map.sam").exists() and (folder / "made.json").exists() and json.loads((folder / "made.json").read_text()) == made:
         return folder
-    folder.mkdir(exist_ok=True)
+    if folder.exists():
+        aside(folder, "made by another model or program")
+    folder.mkdir()
     with pysam.FastxFile(str(home / "ref.fa")) as f:
         size = sum(len(r.sequence) for r in f)
     first = next(p for p in home.iterdir() if p.name.startswith(("new-", "train-")) and (p / "map.sam").exists())
     with pysam.AlignmentFile(str(first / "map.sam")) as bam:
         cycles = max(r.query_length for _, r in zip(range(1000), bam) if r.query_length)
     depth = (2 * amount * cycles * genomic(model, cycles) if paired else amount) / size
-    measure(folder, [str(Path("target/release/mimik").resolve()), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{depth:.6f}", "--seed", str(seed), "--threads", "2",
+    measure(folder, [str(program), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{depth:.6f}", "--seed", str(seed), "--threads", "2",
                      "--output", "m", *(["--read-length", str(cycles)] if paired else [])], "out.txt", "generate")
     align(folder, ["m_R1.fastq.gz", "m_R2.fastq.gz"] if paired else ["m.fastq.gz"], profile)
+    (folder / "made.json").write_text(json.dumps(made))
     return folder
 
 

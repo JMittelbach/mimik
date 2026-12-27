@@ -30,6 +30,8 @@ Depth and sampling count the same bases: known ones in stretches that hold the s
 
 The same seed gives the same files at any number of threads.
 
+Models trained from 27 December 2026 on also write what happens rarely, as often as the training reads showed it: errors of the molecule that both Illumina mates share, reads of two molecules joined by accident, adapters left at the ends of long reads, long insertions of short repeats and long deletions. None of it comes from the genome, so a variant caller should not report it. A read in two parts, joined or folded back, lists both origins in the order in which they were read: `ref=chr1:101-900,chr7:51-450 strand=+,-`. Variants that all reads of the training sample share are left out.
+
 ## Models
 
 `mimik models` lists the models at hand, and `mimik models --info novaseq-6000` tells where one comes from: instrument, chemistry, basecaller, read lengths, origin and licence of the reads, and known limits. `--info` also takes the path of a `.mimik` file. What nobody recorded is shown as such. Mimik looks into the folders named in `MIMIK_MODELS`, into `models` beside the program and into `data/models` of this project.

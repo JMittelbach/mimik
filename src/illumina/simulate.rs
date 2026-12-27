@@ -180,7 +180,7 @@ struct Mate {
     mate: usize,
     level: usize,
     class: usize,
-    /// Whether the class counts the errors still to come.
+    /// Whether the class follows the errors.
     exact: bool,
     /// First cycle after a collapse.
     fall: usize,
@@ -233,7 +233,7 @@ impl Mate {
         // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
         let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
-        *self = Mate { rng, mate, level, class, exact: m.exact && class < super::EXACT, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level, class, exact: m.exact, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -269,7 +269,7 @@ impl Mate {
             if self.at < self.real { x.push((self.at as u32, self.seq.len() as u32, site::errors([3, code(base) as u8, 0], code(real)))) }
         }
         self.call = if base != truth { Call::Wrong } else if gap { Call::AfterGap } else { Call::Right };
-        if self.exact && self.call == Call::Wrong { self.class = self.class.saturating_sub(1) }
+        if self.exact && self.call == Call::Wrong { self.class = super::next(self.class) }
         if self.at < self.real {
             self.aligned += 1;
             self.genomic += 1;

@@ -69,7 +69,7 @@ def names(profile, label):
     home = HOME / profile
     real = json.loads((home / "amount.json").read_text())["runs"]
     done = lambda n: (home / n / "rows.npz").exists()
-    return [n for n in real if done(n)], sorted((p.name for p in home.glob(f"{label}-*") if done(p.name)), key=lambda n: int(n.rsplit("-", 1)[1]))
+    return [n for n in real if done(n)], sorted((p.name for p in home.glob(f"{label}-*") if "@" not in p.name and done(p.name)), key=lambda n: int(n.rsplit("-", 1)[1]))
 
 
 def rank(x, y):

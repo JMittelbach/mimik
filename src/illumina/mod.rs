@@ -19,16 +19,24 @@ pub fn clean(errors: usize) -> usize {
     if errors < 3 { errors } else { ((errors - 1).ilog2() as usize + 2).min(CLEAN - 1) }
 }
 
-/// Reads with fewer errors than this get exactly as many as their class says: at each cycle it tells how many are still to come.
-/// Those with more keep one class, as they would run out of cycles before the last error was written.
-pub const EXACT: usize = 3;
+/// Reads with one or two errors get exactly as many. Besides the classes, which then mean that all their errors are still to
+/// come, three states tell what was written: the only error, the first of two, both. Reads with more errors keep one class, as
+/// they would run out of cycles before the last one was written.
+pub const STATES: usize = 3;
+const DONE: [usize; STATES] = [FALLEN + 1, FALLEN + 2, FALLEN + 3];
 
-/// Class at each cycle of a read. `wrong` lists the cycles with an error.
-pub fn ahead(wrong: &[usize], cycles: usize) -> Vec<usize> {
-    if wrong.len() >= EXACT { return vec![clean(wrong.len()); cycles] }
-    let mut left = vec![0; cycles];
-    for &w in wrong { left[..=w].iter_mut().for_each(|x| *x += 1) }
-    left
+/// Class of a read after one more error.
+pub fn next(class: usize) -> usize {
+    match class { 1 => DONE[0], 2 => DONE[1], x if x == DONE[1] => DONE[2], x => x }
+}
+
+/// Class at each cycle of a read. `wrong` lists the cycles with an error, in order.
+pub fn course(wrong: &[usize], cycles: usize) -> Vec<usize> {
+    let (mut class, mut left) = (clean(wrong.len()), wrong.iter().peekable());
+    (0..cycles).map(|t| {
+        while left.next_if(|&&w| w < t).is_some() { class = next(class) }
+        class
+    }).collect()
 }
 
 /// Fragment length groups of 100 bases. Long fragments sequence worse.
@@ -83,8 +91,8 @@ pub struct Illumina {
     /// models made before 27 December 2026.
     #[serde(default)]
     pub flaws: Vec<f32>,
-    /// Whether classes of reads with few errors count down, see `EXACT`. In models made before 27 December 2026 they do not, and
-    /// reads often get one error more or less.
+    /// Whether reads with one or two errors get exactly as many, see `STATES`. In models made before 27 December 2026 they often get
+    /// one more or less.
     #[serde(default)]
     pub exact: bool,
 }
@@ -156,7 +164,7 @@ impl Illumina {
         let sizes = [
             (self.gc.len(), 101),
             (self.level.len(), SPANS * LEVELS * LEVELS),
-            (self.net.entries, entries(self.lengths[0], k)),
+            (self.net.entries, entries(self.lengths[0], k) + if self.exact { STATES } else { 0 }),
             (self.net.extras, EXTRAS),
             (self.net.values, k),
             (self.clean.len(), 2 * LEVELS * CLEAN),
@@ -197,11 +205,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_class_tells_the_errors_to_come() {
-        assert_eq!(ahead(&[1, 3], 5), [2, 2, 1, 1, 0]);
-        assert_eq!(ahead(&[], 3), [0; 3]);
-        assert_eq!(ahead(&[0, 1, 2, 3, 4], 6), [clean(5); 6]);
-        assert!((0..EXACT).all(|n| clean(n) == n));
+    fn the_class_tells_which_errors_were_written() {
+        assert_eq!(course(&[1, 3], 6), [2, 2, DONE[1], DONE[1], DONE[2], DONE[2]]);
+        assert_eq!(course(&[0], 3), [1, DONE[0], DONE[0]]);
+        assert_eq!(course(&[], 3), [0; 3]);
+        assert_eq!(course(&[0, 1, 2, 3, 4], 6), [clean(5); 6]);
+        // No state of a read with few errors looks like that of another one, and each has a row of its own.
+        assert_eq!(rows(&[0; 40], 0, 0, 0, 0, DONE[2], [0; 2], Call::Right, 10, 4)[ROWS - 1] as usize, entries(10, 4) + STATES - 1);
     }
 
     #[test]

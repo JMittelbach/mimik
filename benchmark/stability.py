@@ -9,6 +9,7 @@ against a run that no model saw, characteristics of the whole run, extreme reads
 than these differences may be luck.
 
 python benchmark/stability.py PROFILE [SOURCE=NAME=MODEL ...]     as JSON and table
+python benchmark/stability.py change PROFILE OLD NEW              was a change of the program more than luck?
 """
 
 import json
@@ -111,7 +112,52 @@ def show(d):
     return "\n".join(lines)
 
 
+# Where chance was measured, for platforms whose own models were not trained several times.
+LIKE = {"sr": "miseq", "map-ont": "ont-r10-hac", "map-hifi": "ont-r10-hac"}
+
+
+def verdict(before, after, luck):
+    """A change counts if it is larger than two standard errors of the difference between two trainings."""
+    if abs(before - after) <= 2 * 2 ** 0.5 * luck:
+        return "luck"
+    return "better" if after < before else "worse"
+
+
+def change(profile, old, new):
+    """Relationships in distances between two real runs and characteristics in standard deviations between them, before and after."""
+    from portrait import spread, ties
+    own = HOME / profile / "stability.json"
+    source = own if own.exists() else HOME / LIKE[preset_of(profile)] / "stability.json"
+    chance = json.loads(source.read_text())["rows"]
+    rows = {}
+    a, b = ties(profile, old), ties(profile, new)
+    for k in a["rows"]:
+        rows[f"tie: {k}"] = [x["rows"][k]["ratio"] for x in (a, b)], (len(a["ours"]), len(b["ours"]))
+    a, b = spread(profile, old), spread(profile, new)
+    for k in a["rows"]:
+        if k in b["rows"]:
+            rows[f"run: {k}"] = [abs(x["rows"][k]["off"]) if x["rows"][k]["off"] is not None else None for x in (a, b)], (len(a["ours"]), len(b["ours"]))
+    out = {}
+    for k, ((x, y), n) in rows.items():
+        if k in chance and None not in (x, y) and np.isfinite([x, y]).all():
+            luck = float(np.sqrt(chance[k]["seed"] ** 2 + chance[k]["simulation"] ** 2 * 2 / sum(n)))
+            out[k] = dict(before=float(x), after=float(y), luck=luck, verdict=verdict(x, y, luck))
+    return dict(profile=profile, old=old, new=new, chance=str(source.parent.name), rows=out)
+
+
+def tell(d):
+    lines = [f"{d['profile']}, {d['old']} and {d['new']}. Chance as measured on {d['chance']}", "", "| Measure | Before | After | One standard deviation of chance | |", "|---|---:|---:|---:|---|"]
+    lines += [f"| {k} | {r['before']:.2f} | {r['after']:.2f} | {r['luck']:.2f} | {r['verdict']} |" for k, r in d["rows"].items()]
+    count = lambda kind, v: sum(r["verdict"] == v for k, r in d["rows"].items() if k.startswith(kind))
+    return "\n".join([*lines, "", *(f"{title}: {count(kind, 'better')} better, {count(kind, 'worse')} worse, {count(kind, 'luck')} not more than luck" for kind, title in (("tie: ", "Relationships"), ("run: ", "Characteristics")))])
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "change":
+        found = change(*sys.argv[2:])
+        (HOME / found["profile"] / f"change-{found['old']}-{found['new']}.json").write_text(json.dumps(found, indent=1))
+        print(tell(found))
+        sys.exit()
     profile, *chosen = sys.argv[1:]
     result = study(profile, chosen)
     (HOME / profile / "stability.json").write_text(json.dumps(result, indent=1))

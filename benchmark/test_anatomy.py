@@ -1,5 +1,13 @@
 """python -m unittest test_anatomy, in benchmark/"""
+import gzip
+import json
+import random
+import re
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import pysam
@@ -146,6 +154,66 @@ class Character(unittest.TestCase):
         self.assertLess(score(1.0), score(3.0))
 
 
+class Origin(unittest.TestCase):
+    def test_a_set_of_another_model_is_not_used_again(self):
+        written = []
+
+        def fake(folder, *_):
+            written.append(folder.name)
+
+        def align(folder, *_):
+            (folder / "map.sam").write_text("reads")
+
+        with TemporaryDirectory() as tmp, patch.object(anatomy, "HOME", Path(tmp)), patch.object(anatomy, "align", align), patch("run.measure", fake), patch("workload.genomic", lambda *_: 1.0), \
+                patch.object(anatomy, "sha", lambda p: Path(p).name + Path(p).read_text() if Path(tmp) in Path(p).parents else "program"):
+            home = Path(tmp) / "ont-r10-sup"
+            (home / "new-a").mkdir(parents=True)
+            (home / "new-a/map.sam").write_text("@SQ\tSN:c\tLN:9\nr\t0\tc\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n")
+            (home / "amount.json").write_text('{"amount": 9, "runs": ["new-a"]}')
+            (home / "ref.fa").write_text(">c\nACGTACGTA\n")
+            model = Path(tmp) / "m.mimik"
+            for text, runs in (("one", 1), ("one", 1), ("two", 2)):
+                model.write_text(text)
+                anatomy.simulate("ont-r10-sup", "x", model, 1)
+                self.assertEqual(len(written), runs, text)
+            self.assertEqual(len([p for p in home.iterdir() if p.name.startswith("x-1@")]), 1)
+
+
+class Joined(unittest.TestCase):
+    MIMIK, MODEL = (Path(__file__).resolve().parent.parent / p for p in ("target/release/mimik", "data/models/sequel2-hifi.mimik"))
+
+    @unittest.skipUnless(MIMIK.exists() and MODEL.exists(), "needs the program and a model")
+    def test_both_molecules_come_from_where_the_header_says(self):
+        rng = random.Random(1)
+        genome = {c: "".join(rng.choices("ACGT", k=60_000)) for c in ("one", "two")}
+        with gzip.open(self.MODEL) as f:
+            model = json.load(f)
+        model["profile"].update(glue=1.0, glued=[0.1, 0.5, 0.9])
+        with TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "g.fa").write_text("".join(f">{c}\n{x}\n" for c, x in genome.items()))
+            (tmp / "m.mimik").write_bytes(gzip.compress(json.dumps(model).encode()))
+            files = []
+            for threads in ("1", "3"):
+                subprocess.run([str(self.MIMIK), "dna", "--reference", str(tmp / "g.fa"), "--model", str(tmp / "m.mimik"), "--coverage", "4", "--seed", "1", "--threads", threads, "--output", str(tmp / threads)], check=True, capture_output=True)
+                files.append((tmp / f"{threads}.fastq.gz").read_bytes())
+        self.assertEqual(*files)
+        lines = gzip.decompress(files[0]).decode().split("\n")
+        self.assertGreater(len(lines), 80)
+        for head, seq in zip(lines[::4], lines[1::4]):
+            places, strands = (re.search(rf"{k}=(\S+)", head)[1].split(",") for k in ("ref", "strand"))
+            self.assertEqual(len(places), 2)
+            at = 0
+            for place, strand in zip(places, strands):
+                contig, start, end = re.fullmatch(r"(.+):(\d+)-(\d+)", place).groups()
+                source = genome[contig][int(start) - 1:int(end)]
+                if strand == "-":
+                    source = source[::-1].translate(str.maketrans("ACGT", "TGCA"))
+                part, known = seq[at:at + len(source)], {source[i:i + 15] for i in range(len(source))}
+                at += len(source)
+                self.assertGreater(np.mean([part[i:i + 15] in known for i in range(0, max(1, len(part) - 15), 5)]), 0.6)
+
+
 class Crowded(unittest.TestCase):
     def test_classes_hold_as_many_errors_as_asked(self):
         clean = np.random.default_rng(5).dirichlet(np.array([80, 8, 3, 2, 2, 1, 1, 0.5, 0.2, 0.1]), 64)
@@ -159,6 +227,9 @@ class Crowded(unittest.TestCase):
 
 
 class Stability(unittest.TestCase):
+    def test_a_change_counts_only_beyond_luck(self):
+        self.assertEqual([stability.verdict(*x) for x in ((4.9, 0.7, 0.1), (0.7, 0.9, 0.1), (0.5, 0.9, 0.1))], ["better", "luck", "worse"])
+
     def test_the_spread_of_models_leaves_out_that_of_their_sets(self):
         rng = np.random.default_rng(7)
         found = np.array([stability.parts([rng.normal(m, 0.5, 4) for m in rng.normal(0, 1.0, 6)], 0.25) for _ in range(400)])
