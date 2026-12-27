@@ -133,6 +133,12 @@ pub struct Long {
     /// Share of reads that fold back, and seen folds as relative length, bases missed at the turn and read group.
     pub fold: f32,
     pub folds: Vec<(f32, u16, u8)>,
+    /// Share of reads made of two molecules that were joined by accident, and seen lengths of one against the other. Models made
+    /// before 27 December 2026 have none.
+    #[serde(default)]
+    pub glue: f32,
+    #[serde(default)]
+    pub glued: Vec<f32>,
     /// Spread of coverage and of errors from place to place, see `uneven` and `site`.
     pub uneven: [f32; 3],
     pub site: [f32; SPREADS],
@@ -199,6 +205,9 @@ impl Long {
         if !(0.0..=1.0).contains(&self.fold) || (self.fold > 0.0 && self.folds.is_empty())
             || self.folds.iter().any(|f| !(0.0..=1.0).contains(&f.0) || f.2 as usize >= READS) {
             return Err("folded reads are invalid");
+        }
+        if !(0.0..=1.0).contains(&self.glue) || (self.glue > 0.0 && self.glued.is_empty()) || self.glued.iter().any(|x| !(0.0..=1000.0).contains(x)) {
+            return Err("joined reads are invalid");
         }
         Ok(())
     }
@@ -520,6 +529,14 @@ fn extra(tag: usize, last: usize) -> [u16; EXTRA] {
 }
 
 /// Evenly spaced entries when there are more than `most`.
+/// Relative lengths of the second molecules, from long good clips with their places. A sample that differs from the reference
+/// clips many reads at one place, joined molecules only one. A handful says nothing.
+fn joined(clips: &[((usize, usize), f32)]) -> Vec<f32> {
+    let single = slips::lonely(&clips.iter().map(|x| x.0).collect::<Vec<_>>());
+    let out: Vec<f32> = clips.iter().zip(single).filter(|x| x.1).map(|x| x.0.1).collect();
+    if out.len() < 5 { Vec::new() } else { out }
+}
+
 fn thin<T>(all: Vec<T>, most: usize) -> Vec<T> {
     let step = all.len().div_ceil(most).max(1);
     all.into_iter().step_by(step).collect()
@@ -703,7 +720,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let (mut ragged, mut ragged_seen, mut ragged_size, mut ragged_quality) = ([0f32; 2], 0f32, vec![0f32; 2 * RAGGED], vec![0f32; 2 * (k + 1) * k]);
     let (mut stands, mut more) = (vec![0f32; 9 * RUNS], [(0f32, 0f32); RUNS]);
     let (mut clips, mut slips) = ([Vec::new(), Vec::new()], slips::Seen::default());
-    let mut folds = Vec::new();
+    let (mut folds, mut glued) = (Vec::new(), Vec::new());
     let mut courses = vec![Vec::new(); READS];
     let mut trials: Vec<(Vec<u8>, usize, usize)> = Vec::new();
     let mut middles = Middles::new(reference);
@@ -790,9 +807,14 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             ragged_seen += 1.0;
             let (n, usual) = (r.ops.len(), mean(r.aligned()));
             for (at, (kind, size)) in [(0, r.ops[0]), (1, r.ops[n - 1])] {
-                if kind != Kind::SoftClip || size >= ragged_edge(RAGGED) { continue }
+                if kind != Kind::SoftClip { continue }
                 let clip = if at == 0 { &r.qual[..size] } else { &r.qual[r.qual.len() - size..] };
-                // Long clips of good bases come from a sample that differs from the reference.
+                if size >= 200 && mean(clip) >= 0.75 * usual {
+                    let place = if at == 0 { steps[0].start } else { steps[ends].start };
+                    glued.push(((r.contig, place), size as f32 / (r.qual.len() - size).max(1) as f32));
+                }
+                if size >= ragged_edge(RAGGED) { continue }
+                // Other long clips of good bases come from a sample that differs from the reference.
                 if size <= 100 || mean(clip) < usual / 2.0 {
                     let end = at ^ r.reverse as usize;
                     ragged[end] += 1.0;
@@ -868,7 +890,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         histogram[((x * LENGTHS as f64) as usize).min(LENGTHS - 1)] += 1.0;
     }
     normalise(&mut histogram);
+    let glued = joined(&glued);
     let mut model = Long {
+        glue: glued.len() as f32 / ragged_seen.max(1.0), glued: thin(glued, FOLDS),
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         stretch, courses: if guided { courses.into_iter().map(|x| thin(x, COURSES)).collect() } else { Vec::new() },
         stands, more: more.iter().map(|x| x.0 / x.1.max(1.0)).collect(),
@@ -997,7 +1021,10 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
         let mut rng = Rng::new(seed, (first + i) as u64);
         let (place, total) = (&places.places[place as usize], n as usize);
         let fold = (rng.unit() < m.fold as f64).then(|| m.folds[rng.below(m.folds.len())]);
-        let n = fold.map_or(total, |f| ((total as f64 / (1.0 + f.0 as f64)) as usize).max(1));
+        let glued = (fold.is_none() && m.glue > 0.0 && rng.unit() < m.glue as f64).then(|| m.glued[rng.below(m.glued.len())]);
+        let mut n = fold.map(|f| f.0).or(glued).map_or(total, |ratio| ((total as f64 / (1.0 + ratio as f64)) as usize).max(1));
+        // Either molecule may come first.
+        if glued.is_some() && n < total && rng.below(2) == 0 { n = total - n }
         let whole = &place.contig.seq;
         let start = place.accepted(n, &mut rng, |s| uneven::keep(&m.uneven, place.key, s + n / 2));
         let forward = rng.next() >> 63 == 0;
@@ -1016,7 +1043,22 @@ fn block(m: &Long, t: &Tables, places: &Genome, first: usize, plan: &[(u32, u32)
             flip(&mut back);
             parts.push(Part { from: 0, length: back.len(), group: Some(group), ends: [false, true], template: back });
         }
-        parts.push(Part { from: 0, length: n, group: None, ends: [true, parts.is_empty()], template });
+        let mut group = None;
+        if glued.is_some() && n < total {
+            // The header names one haplotype, so both molecules come from it.
+            let other = (0..100).map(|_| &places.places[places.index(&mut rng)]).find(|x| x.hap == place.hap).unwrap_or(place);
+            let size = (total - n).min(other.len);
+            let start = other.accepted(size, &mut rng, |s| uneven::keep(&m.uneven, other.key, s + size / 2));
+            let forward = rng.below(2) == 0;
+            let mut more = other.contig.seq[start..start + size].to_vec();
+            if !forward { flip(&mut more) }
+            write!(head, ",{}:{}-{}", other.contig.name, start + 1, start + size).unwrap();
+            strand = format!("{strand},{}", sign(forward));
+            // The same pore or well reads both, equally well.
+            group = Some(t.groups.sample(m.spans.partition_point(|&x| x <= total), &mut rng));
+            parts.push(Part { from: 0, length: size, group, ends: [false, true], template: more });
+        }
+        parts.push(Part { from: 0, length: n, group, ends: [true, parts.is_empty()], template });
         (format!("{head} strand={strand}\n"), parts, rng)
     };
     let (heads, pens): (Vec<_>, _) = (0..plan.len()).map(start).map(|(head, parts, rng)| (head, Pen::new(parts, rng))).unzip();
@@ -1391,6 +1433,16 @@ mod tests {
         assert_eq!((steps[2].sub, steps[2].subs), (Some((3, b'T')), 1));
         walk(&read(0, b"CGATGACG", vec![(Kind::Match, 8)]), b"CGAAAACG", &mut steps, &mut bases);
         assert_eq!((steps[2].sub, steps[2].subs), (Some((3, b'T')), 2));
+    }
+
+    #[test]
+    fn joined_molecules_are_told_from_differences_of_the_sample() {
+        let mut clips: Vec<_> = (0..6).map(|i| ((0, 10_000 * i), 0.1 * i as f32)).collect();
+        assert_eq!(joined(&clips).len(), 6);
+        // Three reads that break at one place carry a variant.
+        clips.extend([((0, 5000), 0.5), ((0, 5010), 0.6), ((0, 5020), 0.7), ((1, 5010), 0.9)]);
+        assert_eq!(joined(&clips), [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.9]);
+        assert!(joined(&clips[..4]).is_empty());
     }
 
     #[test]

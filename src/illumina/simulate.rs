@@ -180,8 +180,8 @@ struct Mate {
     mate: usize,
     level: usize,
     class: usize,
-    /// Errors still to come, where the model counts them.
-    left: Option<usize>,
+    /// Whether the class counts the errors still to come.
+    exact: bool,
     /// First cycle after a collapse.
     fall: usize,
     /// What the molecule offers, the length of the homopolymer at each place and the bases before the adapter.
@@ -208,7 +208,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, left: None, fall: 0, template: Vec::new(), trio: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, fall: 0, template: Vec::new(), trio: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -229,12 +229,11 @@ impl Mate {
         let row = mate * LEVELS + level;
         let mut class = t.clean.sample(row, &mut rng);
         if !m.flaws.is_empty() { class = flaws::rest(class, flaws.iter().filter(|x| x.0 < length).count(), [m.clean[row * CLEAN], m.clean[row * CLEAN + 1]], t.flawed(length), &mut rng) }
-        let left = (!m.number.is_empty()).then(|| super::number(&m.number, class, &mut rng));
         let part = t.fall.sample(mate * LEVELS + level, &mut rng);
         // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
         let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
-        *self = Mate { rng, mate, level, class, left, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level, class, exact: m.exact && class < super::EXACT, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -270,7 +269,7 @@ impl Mate {
             if self.at < self.real { x.push((self.at as u32, self.seq.len() as u32, site::errors([3, code(base) as u8, 0], code(real)))) }
         }
         self.call = if base != truth { Call::Wrong } else if gap { Call::AfterGap } else { Call::Right };
-        if self.call == Call::Wrong { self.left = self.left.map(|n| n.saturating_sub(1)) }
+        if self.exact && self.call == Call::Wrong { self.class = self.class.saturating_sub(1) }
         if self.at < self.real {
             self.aligned += 1;
             self.genomic += 1;
@@ -290,7 +289,7 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
         rows.clear();
         for (x, gap) in mates.iter_mut().zip(&mut gaps) {
             *gap = cycle > 0 && x.indel(t);
-            rows.push(super::rows(&x.trio, x.at, cycle, x.mate, x.level, if cycle < x.fall { x.left.map_or(x.class, super::clean) } else { FALLEN }, x.last, x.call, m.lengths[0], k));
+            rows.push(super::rows(&x.trio, x.at, cycle, x.mate, x.level, if cycle < x.fall { x.class } else { FALLEN }, x.last, x.call, m.lengths[0], k));
         }
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);

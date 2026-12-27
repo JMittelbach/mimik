@@ -121,7 +121,7 @@ impl Seen {
 }
 
 /// Whether no other place is near.
-fn lonely(places: &[(usize, usize)]) -> Vec<bool> {
+pub fn lonely(places: &[(usize, usize)]) -> Vec<bool> {
     let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by_key(|&i| places[i]);
     let near = |a: usize, b: usize| places[a].0 == places[b].0 && places[a].1.abs_diff(places[b].1) < NEAR;

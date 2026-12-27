@@ -58,6 +58,22 @@ def fitted(level, share, one, two, rounds=30):
     return level
 
 
+# Middle numbers of errors of the classes of a read, see CLEAN in src/illumina/mod.rs.
+CLASSES = 10
+ERRORS = np.array([0, 1, 2, *(1.5 * 2.0 ** np.arange(1, CLASSES - 2))])
+
+
+def crowded(clean, factor):
+    """Classes of reads with `factor` times as many errors in all. Where classes say how many errors a read gets, no other table
+    can change that. Every level of quality is tilted alike, so better reads stay better."""
+    tilted = lambda s: (lambda x: x / x.sum(1, keepdims=True))(clean * np.exp(s * np.log1p(ERRORS)))
+    wanted, low, high = factor * (clean / clean.sum(1, keepdims=True) @ ERRORS).sum(), -3.0, 3.0
+    for _ in range(50):
+        middle = (low + high) / 2
+        low, high = (middle, high) if (tilted(middle) @ ERRORS).sum() < wanted else (low, middle)
+    return tilted(low)
+
+
 def leaning(depth, gc):
     """Change of the logarithm of depth with the GC share, by weighted least squares over places of 1 kb."""
     ok = np.isfinite(gc)
@@ -130,7 +146,10 @@ def dress(model, character):
         gc = np.array(p["gc"], float) * np.exp(c[9] * (np.arange(101) / 100 - 0.45))
         p["gc"] = (gc / gc.max()).tolist()
         p["insert"] = bent(insert, c[4:6], insert).tolist()
-        p["lift"] = [x * float(np.exp(c[6])) for x in p["lift"]]
+        if p.get("exact"):
+            p["clean"] = crowded(table("clean", -1, CLASSES), float(np.exp(c[6]))).ravel().tolist()
+        else:
+            p["lift"] = [x * float(np.exp(c[6])) for x in p["lift"]]
         for k, by in (("ins", c[7]), ("del", c[8])):
             p[k] = np.minimum(np.array(p[k], float) * np.exp(by), 0.5).tolist()
     else:

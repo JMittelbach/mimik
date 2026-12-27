@@ -146,6 +146,18 @@ class Character(unittest.TestCase):
         self.assertLess(score(1.0), score(3.0))
 
 
+class Crowded(unittest.TestCase):
+    def test_classes_hold_as_many_errors_as_asked(self):
+        clean = np.random.default_rng(5).dirichlet(np.array([80, 8, 3, 2, 2, 1, 1, 0.5, 0.2, 0.1]), 64)
+        for factor in (0.7, 1.0, 1.4):
+            new = character.crowded(clean, factor)
+            np.testing.assert_allclose(new.sum(1), 1)
+            self.assertAlmostEqual((new @ character.ERRORS).sum() / (clean @ character.ERRORS).sum(), factor, places=4)
+        # Levels keep their order.
+        a, b = clean @ character.ERRORS, character.crowded(clean, 1.4) @ character.ERRORS
+        self.assertGreater(np.corrcoef(a, b)[0, 1], 0.95)
+
+
 class Stability(unittest.TestCase):
     def test_the_spread_of_models_leaves_out_that_of_their_sets(self):
         rng = np.random.default_rng(7)

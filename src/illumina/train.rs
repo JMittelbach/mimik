@@ -1,6 +1,6 @@
 use super::simulate::{agreement, slot, SLOTS};
 use super::flaws::{Half, Shared};
-use super::{ADAPTER, ahead, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, MOST, ROOM, RUN, SPANS};
+use super::{ADAPTER, ahead, clean, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -67,8 +67,8 @@ struct Lesson<'a> {
 
 impl Lesson<'_> {
     /// Adds all cycles of a read of this level. From `wrong_end` on it resembles the reference no more, and at `fallen` it
-    /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the number
-    /// of errors of the read, where enough of it is known.
+    /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the class
+    /// of the read by its errors, where enough of it is known.
     #[allow(clippy::too_many_arguments)]
     fn add(&mut self, r: &Read, level: usize, wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
         let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
@@ -104,8 +104,8 @@ impl Lesson<'_> {
         }
         (checked * 10 >= fallen * 9).then(|| {
             // The class is the last row and was written as unknown.
-            data.ticks[begin..].iter_mut().zip(ahead(&wrong, fallen)).for_each(|(t, left)| t.rows[ROWS - 1] -= (CLEAN - clean(left)) as u16);
-            wrong.len()
+            data.ticks[begin..].iter_mut().zip(ahead(&wrong, fallen)).for_each(|(t, class)| t.rows[ROWS - 1] -= (CLEAN - class) as u16);
+            clean(wrong.len())
         })
     }
 }
@@ -202,7 +202,6 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut data = Data::with_room(sample.min(total as usize * cycles));
     let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), path: Vec::new() };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
-    let mut number = vec![0f32; MOST + 1];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
@@ -247,9 +246,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let fallen = falls_at(wrong_end, len);
         if reliable(r) { fall[(r.mate * LEVELS + c) * (FALLS + 1) + if fallen < len { fallen * FALLS / len } else { FALLS }] += 1.0 }
         if rng.unit() < keep {
-            if let Some(errors) = lesson.add(r, c, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
-                classes[(r.mate * LEVELS + c) * CLEAN + clean(errors)] += 1.0;
-                number[errors.min(MOST)] += 1.0;
+            if let Some(class) = lesson.add(r, c, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
+                classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
             }
         }
         if !reliable(r) {
@@ -391,7 +389,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         ins_size,
         del_size,
         flaws: shared.learn(),
-        number,
+        exact: true,
     };
     let real = Agreement::real(&data);
     // The comparison needs room of its own.
