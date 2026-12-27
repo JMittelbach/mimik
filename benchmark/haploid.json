@@ -23,6 +23,30 @@
     "pombe": {
       "url": "https://ftp.ensemblgenomes.ebi.ac.uk/pub/fungi/release-58/fasta/schizosaccharomyces_pombe/dna/Schizosaccharomyces_pombe.ASM294v2.dna.toplevel.fa.gz",
       "organism": "Schizosaccharomyces pombe 972h-"
+    },
+    "subtilis": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AL009126.3&rettype=fasta",
+      "organism": "Bacillus subtilis 168"
+    },
+    "putida": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE015451.2&rettype=fasta",
+      "organism": "Pseudomonas putida KT2440"
+    },
+    "aureus": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP000253.1&rettype=fasta",
+      "organism": "Staphylococcus aureus NCTC 8325"
+    },
+    "caulobacter": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP001340.1&rettype=fasta",
+      "organism": "Caulobacter vibrioides NA1000"
+    },
+    "bl21": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP001509.3&rettype=fasta",
+      "organism": "Escherichia coli BL21(DE3)"
+    },
+    "typhimurium": {
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE006468.2&rettype=fasta",
+      "organism": "Salmonella Typhimurium LT2"
     }
   },
   "profiles": {

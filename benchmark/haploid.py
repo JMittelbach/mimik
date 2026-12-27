@@ -43,14 +43,14 @@ def lock(path):
     return path
 
 
-def fetch(run):
+def fetch(run, spots=None, most=MOST):
     """Pairs from the middle of a run, away from the edge of the flow cell where files begin."""
     files = [HOME / f"{run}_{i}.fastq" for i in (1, 2)]
     if not all(f.exists() for f in files):
-        spots = json.loads(FILE.read_text())["spots"][run]
-        first = max(0, spots - MOST) // 2 + 1
+        spots = spots or json.loads(FILE.read_text())["spots"][run]
+        first = max(0, spots - most) // 2 + 1
         dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
-        subprocess.run([str(dump), "--split-files", "--origfmt", "-N", str(first), "-X", str(first + MOST - 1), "-O", str(HOME / "part"), run], check=True)
+        subprocess.run([str(dump), "--split-files", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(HOME / "part"), run], check=True)
         for f in files:
             (HOME / "part" / f.name).rename(f)
     return [lock(f) for f in files]

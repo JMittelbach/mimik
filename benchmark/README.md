@@ -14,6 +14,23 @@ pixi run --locked haploid PROFILE              # E. coli or yeast runs from othe
 pixi run --locked hg002 PANEL MODEL NOTE       # two seeds of Mimik beside them, logged
 ```
 
+The final test has its own [protocol](PROTOCOL.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
+
+```bash
+pixi run --locked catalogue                    # check all runs and their parts, show the coverage of each platform
+pixi run --locked drawn rehearse PROFILE       # panels from drawn training runs, to rehearse the final test
+pixi run --locked realism PANEL [TOOL ...]     # A: classifier, with controls
+pixi run --locked realism summary PANEL ...    # A: verdict over the panels of all genomes
+pixi run --locked custom PROFILE [MODEL]       # B: mimik train on one run, against the distributed model
+pixi run --locked fidelity TOOL PANEL ...      # C: equivalent, outside or inconclusive for each measure
+pixi run --locked behaviour FOLDER ...         # D: variant calling, folders of data/calling
+pixi run --locked speed PROFILE [quick]        # E: time, memory and disk. Close other programs first
+pixi run --locked saturation plan PROFILE      # would more runs, reads, training or size help? Then run and report
+pixi run --locked frozen                       # are the methods frozen, and what changed since
+```
+
+`drawn final` and the HG001 panels refuse to start before `frozen write`.
+
 `hg002` writes a row to [hg002.tsv](hg002.tsv) or [lab.tsv](lab.tsv) each time. Panels ending in `-train` hold no HG002 and are not logged. Scripts in `research/` compare models and explain gaps. They read data written by `research/src`, a small exporter.
 
 ## Setup

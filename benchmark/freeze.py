@@ -12,13 +12,15 @@ from provenance import HERE, code, git, sha
 
 FILE = HERE / "freeze.json"
 MODELS = HERE.parent / "data/models"
-DOCUMENTS = ("PROTOCOL.md", "protocol.json", "manifest.json", "datasets.json", "pools.json", "haploid.json", "models.json")
+DOCUMENTS = ("PROTOCOL.md", "protocol.json", "manifest.json", "datasets.json", "pools.json", "models.json")
 
 
 def now():
-    """Everything that shapes a result. Of final.json only its sources count, as checksums follow at the first download."""
+    """Everything that shapes a result. Of final.json and haploid.json only the sources count, as checksums follow at the first
+    download."""
     final = [{k: v for k, v in item.items() if k != "sha256"} for item in json.loads((HERE / "final.json").read_text())]
-    return dict(documents={n: sha(HERE / n) for n in DOCUMENTS}, final=final, code=code(sorted(p.name for p in HERE.glob("*.py"))), tools=sha(HERE.parent / "pixi.lock"),
+    microbes = {k: v for k, v in json.loads((HERE / "haploid.json").read_text()).items() if k != "sha256"}
+    return dict(documents={n: sha(HERE / n) for n in DOCUMENTS}, final=final, microbes=microbes, code=code(sorted(p.name for p in HERE.glob("*.py"))), tools=sha(HERE.parent / "pixi.lock"),
                 simulator=sha(HERE.parent / "target/release/mimik"), models={p.name: sha(p) for p in sorted(MODELS.glob("*.mimik"))})
 
 

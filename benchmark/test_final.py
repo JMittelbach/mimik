@@ -1,0 +1,301 @@
+"""The parts of the final test: they must find what is there and must not find what is not."""
+
+import json
+import unittest
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import numpy as np
+
+
+
+class Catalogue(unittest.TestCase):
+    def row(self, run, part, **more):
+        return dict(dict(run=run, part=part, profile="miseq", donor="d", source="s", licence="l", flowcell=run, lab="L", library=run, seen=dict(names="M00001")), **more)
+
+    def test_manifest_keeps_all_rules(self):
+        from catalogue import FILE, PLATFORMS, check, check_draws
+        book = json.loads(FILE.read_text())
+        self.assertEqual(check(book["runs"]) + check_draws(book["draws"], book["runs"]), [])
+        self.assertEqual({r["profile"] for r in book["runs"]}, set(PLATFORMS))
+        # Flow cell HV3C3DSXX trained the NovaSeq 6000 model, so its other samples must not pass for a test.
+        tied = [r["run"] for r in book["runs"] if r.get("flowcell") == "HV3C3DSXX" and r["part"] == "development"]
+        self.assertEqual(len(tied), 2)
+        self.assertTrue(all(r.get("dependent") for r in book["runs"] if r["run"] in tied))
+
+    def test_ties_between_parts_are_found(self):
+        from catalogue import check
+        a = self.row("a", "training")
+        self.assertEqual(check([a, self.row("b", "final")]), [])
+        for tie in (dict(flowcell="a"), dict(library="a"), dict(same="a")):
+            self.assertRegex(check([a, self.row("b", "final", **tie)])[0], "shares")
+            self.assertEqual(check([a, self.row("b", "development", dependent=True, **tie)]), [])
+            self.assertRegex(" ".join(check([a, self.row("b", "final", dependent=True, **tie)])), "wrongly marked")
+        self.assertRegex(check([a, self.row("b", "development", dependent=True)])[0], "wrongly marked")
+        # Libraries of different labs may carry the same name.
+        self.assertEqual(check([a, self.row("b", "final", library="a", lab="other")]), [])
+
+    def test_reasons_never_include_accuracy(self):
+        from catalogue import check, verdict
+        cases = [(dict(licence=None), "licence"), (dict(seen=dict(names="A00001")), "MiSeq"), (dict(seen=dict(names="M00001", adapter=0.7)), "adapter"),
+                 (dict(seen=dict(names="M00001", pairs=10)), "only"), (dict(changed="qualities recalibrated"), "changed")]
+        for more, why in cases:
+            self.assertRegex(" ".join(verdict(self.row("a", "training", **more))[0]), why)
+            self.assertRegex(check([self.row("a", "training", **more)])[0], "in spite of")
+        self.assertEqual(verdict(self.row("a", "training", seen=dict(names="M00001", identity=0.8, q30=0.1)))[0], [])
+        self.assertRegex(verdict(self.row("a", "training", profile="novaseq-6000", seen=dict(names="A00001", values=[2, 12, 24, 40])))[0][0], "quality values")
+        self.assertRegex(check([self.row("a", "none")])[0], "without a reason")
+
+    def test_draws_are_random_but_repeatable(self):
+        from catalogue import check_draws, order, share
+        rows = [dict(run_accession=f"R{i}", study_accession=f"S{i // 3}", tax_id=("511145", "208964")[i // 3 % 2], strain="", read_count="9") for i in range(180)]
+        first = order(rows, "x")
+        self.assertEqual(first, order(rows[::-1], "x"))
+        self.assertNotEqual(first, order(rows, "y"))
+        self.assertEqual(len({r["study_accession"] for r in first}), len(first))
+        # A growing archive does not change the order of what was there.
+        grown = [r for r in order(rows + [dict(rows[0], run_accession="new", study_accession="new")], "x") if r["study_accession"] != "new"]
+        self.assertEqual(grown, first)
+        parts = share(first)
+        self.assertEqual(Counter(x[3] for x in parts), dict(calibration=12, final=12, training=24))
+        self.assertEqual(*(Counter(x[2] for x in parts if x[3] == p) for p in ("calibration", "final")))
+        self.assertEqual(check_draws(dict(p=dict(runs=parts)), []), [])
+        self.assertRegex(check_draws(dict(p=dict(runs=[["r", "S", "", "training", None, 1]]), q=dict(runs=[["t", "S", "", "other", None, 1]])), [])[0], "but the study")
+        self.assertRegex(check_draws(dict(p=dict(runs=[["r", "S", "g", "final", None, 1]])), [])[0], "different genomes")
+
+    def test_one_laboratory_is_drawn_once(self):
+        """Half of an earlier draw was one institute, which files each library as a study of its own."""
+        from catalogue import check_draws, order
+        row = lambda i, **more: dict(dict(run_accession=f"R{i}", study_accession=f"S{i}", center_name="", library_name=f"lib-{i}", first_public=f"2020-01-{i:02d}"), **more)
+        self.assertEqual(len(order([row(i) for i in range(1, 9)], "x")), 8)
+        for same in (dict(center_name="Some University"), dict(library_name="GZXTG"), dict(first_public="2022-06-29")):
+            self.assertEqual(len(order([row(i, **same) for i in range(1, 9)], "x")), 1, same)
+        self.assertEqual(len(order([row(i, center_name=f"SUB{i}", library_name="GZXTG") for i in range(1, 9)], "x")), 8)
+        self.assertRegex(check_draws(dict(p=dict(runs=[["a", "S", "g", "training", "x", 1], ["b", "T", "g", "training", "x", 1]])), [])[0], "come from x")
+
+    def test_archive_records_are_checked(self):
+        from catalogue import eligible, reference
+        good = dict(read_count="1000000", base_count="600000000", library_selection="RANDOM", tax_id="562", strain="K-12 substr. MG1655")
+        self.assertIsNone(eligible(good, "miseq"))
+        self.assertEqual(reference(good), "U00096.3")
+        for change in (dict(read_count="5"), dict(base_count="100000000"), dict(library_selection="cDNA"), dict(strain="clinical"), dict(tax_id="32644;511145")):
+            self.assertTrue(eligible(dict(good, **change), "miseq"), change)
+
+
+class Fidelity(unittest.TestCase):
+    def test_wrong_verdicts_are_rare_and_right_ones_common(self):
+        from fidelity import power
+        margin = power(8, 8, 1.34, family=1, repeats=800)
+        self.assertLess(margin["equivalent"], 0.05)
+        self.assertLess(margin["outside"], 0.12)
+        self.assertGreater(power(12, 12, 0, family=8, repeats=40)["equivalent"], 0.8)
+        self.assertGreater(power(12, 12, 4, family=8, repeats=40)["outside"], 0.8)
+        # With few runs nothing is proven, not even for a perfect tool.
+        self.assertGreater(power(4, 4, 0, family=8, repeats=60)["inconclusive"], 0.8)
+
+    def test_runs_of_different_genomes_are_not_compared(self):
+        from fidelity import power, ratio, together
+        table = together([[[1.0, 3.0]], [[2.0], [4.0]]])
+        self.assertEqual(np.isnan(table).tolist(), [[False, False, True], [True, True, False], [True, True, False]])
+        self.assertAlmostEqual(np.exp(ratio([2.0, 2.0, 2.0], table)[0]), 6 / 7)
+        # Fewer comparisons cost some power but must not let bad tools pass.
+        margin = power(12, 12, 1.34, family=1, repeats=600, genomes=[5, 3, 2, 1, 1])
+        self.assertLess(margin["equivalent"], 0.05)
+        self.assertLess(margin["outside"], 0.13)
+
+    def test_primary_measures_are_a_family_of_their_own(self):
+        from fidelity import verdicts
+        near = ([0.5] * 6, [[1.0 + 0.01 * (i + j) for j in range(6)] for i in range(6)])
+        found = verdicts(dict(a=near, b=near, c=near), ["a", "missing"])
+        self.assertEqual({k: (v["primary"], v["verdict"]) for k, v in found.items()}, dict(a=(True, "equivalent"), missing=(True, "not applicable"), b=(False, "equivalent"), c=(False, "equivalent")))
+
+    def test_verdicts_of_plain_cases(self):
+        from fidelity import holm, judge
+        near = [[1.0 + 0.01 * (i + j) for j in range(6)] for i in range(6)]
+        found = judge(dict(same=([0.5] * 6, near), far=([9.0] * 6, near), few=([1.0], [[1.0]]), none=(None, None), exact=([0.0] * 6, [[0.0] * 6] * 6), off=([1.0] * 6, [[0.0] * 6] * 6)))
+        self.assertEqual({k: v["verdict"] for k, v in found.items()}, dict(same="equivalent", far="outside", few="inconclusive", none="not applicable", exact="equivalent", off="outside"))
+        np.testing.assert_allclose(holm([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06])
+
+
+class Protocol(unittest.TestCase):
+    def test_code_uses_the_numbers_of_the_protocol(self):
+        import behaviour, custom, fidelity, haploid, hg002, realism, saturation, score
+        p = json.loads(Path(fidelity.__file__).with_name("protocol.json").read_text())
+        self.assertEqual((tuple(p["seeds"]),) * 2, (hg002.SEEDS, custom.SEEDS))
+        self.assertEqual(p["amount"]["pairs"], haploid.PAIRS)
+        self.assertEqual((fidelity.MARGIN, fidelity.LEVEL, fidelity.FEWEST), tuple(p["fidelity"][k] for k in ("margin", "level", "fewest")))
+        self.assertEqual((realism.MARGIN, realism.LEVEL, realism.FEWEST, realism.MOST), tuple(p["realism"][k] for k in ("margin", "level", "fewest", "most")))
+        self.assertEqual(behaviour.MARGIN, p["behaviour"]["margin"])
+        self.assertEqual((saturation.WORTH, list(saturation.SEEDS)), (p["saturation"]["worth"], p["saturation"]["seeds"]))
+        for kind, names in p["fidelity"]["primary"].items():
+            self.assertEqual(len(set(names)), 8, kind)
+            for n in names:
+                self.assertTrue(n.startswith("homopolymer") or f'"{n}"' in Path(score.__file__).read_text(), n)
+
+    def test_changes_after_the_freeze_are_found(self):
+        import freeze
+        with TemporaryDirectory() as tmp, mock.patch.object(freeze, "FILE", Path(tmp) / "freeze.json"):
+            self.assertIsNone(freeze.changes())
+            self.assertRaisesRegex(SystemExit, "not frozen", freeze.frozen)
+            state = dict(protocol="a", models=dict(x="1"))
+            with mock.patch.object(freeze, "now", lambda: state):
+                freeze.FILE.write_text(json.dumps(dict(commit="c", state=state)))
+                freeze.frozen()
+            with mock.patch.object(freeze, "now", lambda: dict(state, models=dict(x="2"))):
+                self.assertRaisesRegex(SystemExit, "models", freeze.frozen)
+
+
+class Drawn(unittest.TestCase):
+    def test_sealed_runs_wait_for_the_freeze(self):
+        import drawn
+        with mock.patch.object(drawn, "frozen", side_effect=SystemExit("sealed")), mock.patch.object(drawn.haploid, "fetch", side_effect=AssertionError("opened a sealed run")):
+            self.assertRaisesRegex(SystemExit, "sealed", drawn.build, "miseq", "final")
+
+    def test_a_rehearsal_takes_training_runs_only(self):
+        from catalogue import FILE
+        from drawn import chosen, named
+        book = json.loads(FILE.read_text())
+        for profile, d in book["draws"].items():
+            part = {r[0]: r[3] for r in d["runs"]}
+            self.assertLessEqual({part[x[0]] for runs in chosen(profile, "rehearse", book).values() for x in runs}, {"training"})
+            last = chosen(profile, "final", book)
+            self.assertEqual({part[x[0]] for runs in last.values() for x in runs}, {"calibration", "final"})
+            for genome in last:
+                self.assertTrue(named(genome))
+
+
+class Behaviour(unittest.TestCase):
+    def calls(self, n, step=1):
+        empty = dict(snv=[], indel=[])
+        return {c: dict(found=empty, missed=dict(snv=[f"c:{i * 7919 * step % 10_000_000}" for i in range(n)], indel=[]), false=empty) for c in ("bcftools", "clair3")}
+
+    def test_easier_and_harder_reads_are_named(self):
+        from behaviour import behave
+        found = behave({"real-a": self.calls(1000), "real-b": self.calls(1000, 3), "same-1": self.calls(1000, 7), "easy-1": self.calls(300, 11), "hard-1": self.calls(3000, 13)})
+        kind = "bcftools missed snv"
+        self.assertEqual({t: found[t][kind]["verdict"] for t in found}, dict(real="alike", same="alike", easy="easier", hard="harder"))
+        self.assertEqual(found["same"]["bcftools false snv"]["why"], "too few errors")
+
+
+class Saturation(unittest.TestCase):
+    def test_arms_change_one_thing_at_a_time(self):
+        from saturation import arms
+        for n in (2, 4, 5):
+            runs = [f"r{i}" for i in range(n)]
+            found = arms(runs)
+            self.assertEqual(len({a["name"] for a in found}), len(found))
+            for a in found:
+                amount = a["share"] * len(a["runs"])
+                if a["question"] == "diversity":
+                    self.assertAlmostEqual(amount, 1)
+                    self.assertAlmostEqual(a["budget"], 1 / n)
+                elif a["question"] == "volume":
+                    self.assertEqual(a["runs"], runs)
+                    self.assertAlmostEqual(a["budget"] * n, amount)
+                else:
+                    self.assertEqual((a["runs"], a["share"], a["budget"]), (runs, 1, 2))
+            taken = Counter(r for a in found if a["question"] == "diversity" and a["level"] == 2 for r in a["runs"])
+            self.assertLessEqual(max(taken.values()) - min(taken.values()), 1 if n != 5 else 2)
+
+    def test_no_visible_gain_is_not_saturation(self):
+        from saturation import gain, verdict
+        noisy, exact = gain([1.0, 1.2, 0.8], [1.0, 0.75, 1.25]), gain([1.0, 1.001, 0.999], [1.0, 0.999, 1.001])
+        self.assertEqual((verdict(*noisy[1:]), verdict(*exact[1:])), ("unclear", "saturated"))
+        self.assertEqual(verdict(*gain([1.0, 1.01, 0.99], [0.8, 0.81, 0.79])[1:]), "helps")
+        self.assertEqual(verdict(*gain([1.0], [0.8])[1:]), "too few trainings")
+
+
+class Speed(unittest.TestCase):
+    def test_table_and_repeats(self):
+        from speed import jobs, repeatable, show
+        found = jobs("revio-hifi", False)
+        self.assertEqual(found, jobs("revio-hifi", False))
+        self.assertNotEqual([j["repeat"] for j in found], sorted(j["repeat"] for j in found))
+        row = lambda t, wall, code: dict(tool="mimik", work="simulate", bases=1e6, threads=t, wall_s=wall, cpu_s=wall, peak_kib=1024, peak_growth_bytes=1e6, files=code)
+        rows = [row(1, 4, "x"), row(1, 6, "x"), row(2, 2.5, "x")]
+        self.assertIn("| mimik | simulate | 1 | 2 | 1 | 2.50 (2.50 to 2.50) | 0.4 | 2.50 | 2.00 | 1 | 1.0 |", show("p", rows))
+        self.assertIn("the same bytes", repeatable(rows)[0])
+        self.assertIn("2 different", repeatable([*rows, row(4, 1, "y")])[0])
+
+
+class Pieces(unittest.TestCase):
+    def test_parts_of_a_run_share_no_place(self):
+        from custom import pieces
+        parts = pieces([("a", 300), ("b", 301), ("c", 100)])
+        covered = sorted(x for p in parts.values() for x in p)
+        for name, size in (("a", 300), ("b", 301), ("c", 100)):
+            mine = [(a, b) for n, a, b in covered if n == name]
+            self.assertEqual((mine[0][0], mine[-1][1], all(x[1] == y[0] for x, y in zip(mine, mine[1:]))), (0, size, True))
+        self.assertEqual([sorted(n for n, _, _ in p) for p in parts.values()], [["a", "b", "c"]] * 3)
+
+
+class Realism(unittest.TestCase):
+    def setUp(self):
+        import realism
+        self.tool, tmp = realism, TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, rng = Path(tmp.name), np.random.default_rng(1)
+        self.ref = {"c": rng.integers(0, 4, 1_000_000).astype(np.uint8)}
+        self.mask = {"c": np.ones(1_000_000, bool)}
+
+    def reads(self, name, seed, rate=0.02, low=20, rename=str, order=1):
+        """Reads whose quality falls at their errors, unless `low` equals the usual 35."""
+        rng, rows = np.random.default_rng(seed), []
+        for i in range(600):
+            start = int(rng.integers(0, 999_000))
+            seq, wrong = self.ref["c"][start:start + 200].copy(), rng.random(200) < rate
+            seq[wrong] = (seq[wrong] + 1) % 4
+            q = np.where(wrong, low, 35) + rng.integers(-3, 4, 200)
+            rows.append(f"{rename(i)}\t{16 * (i % 2)}\tc\t{start + 1}\t60\t200M\t*\t0\t0\t{''.join('ACGT'[x] for x in seq)}\t{''.join(chr(33 + x) for x in q)}\n")
+        (self.root / name).mkdir()
+        (self.root / name / "map.sam").write_text("@SQ\tSN:c\tLN:1000000\n" + "".join(rows[::order]))
+        return self.tool.load(self.root / name, self.ref, self.mask, False)
+
+    def test_finds_differences_and_only_those(self):
+        a, b = self.reads("a", 1), self.reads("b", 2)
+        ask = lambda x, y, g="all", **more: self.tool.tell(x, y, [1_000_000], g, repeats=20, **more)
+        same = ask(a, b)
+        self.assertLess(abs(same["auc"] - 0.5), 0.07)
+        self.assertGreater(ask(a, self.reads("worse", 3, rate=0.05), "alignment")["auc"], 0.8)
+        # The link between quality and errors is broken, which neither shows alone.
+        blind = self.reads("blind", 4, low=35)
+        self.assertGreater(ask(a, blind)["auc"], 0.9)
+        self.assertLess(abs(ask(a, blind, "sequence")["auc"] - 0.5), 0.07)
+        self.assertLess(abs(ask(a, blind, shuffled=True)["auc"] - 0.5), 0.08)
+
+    def test_names_and_order_give_nothing_away(self):
+        a = self.reads("a", 1)
+        renamed = self.reads("renamed", 1, rename=lambda i: f"simulated_{i}")
+        found = self.tool.tell(a, renamed, [1_000_000], repeats=20)
+        self.assertAlmostEqual(found["auc"], 0.5, places=6)
+        for x, y in zip(a[0], self.reads("turned", 1, order=-1)[0]):
+            np.testing.assert_array_equal(x, y[::-1])
+
+    def test_a_tool_is_compared_with_other_real_runs(self):
+        rng = np.random.default_rng(3)
+        def table(extra, n=6, genome="g"):
+            real = [dict(kind="real/real", features="all", a=f"{genome}c{i}", b=f"{genome}j{j}", auc=0.6 + 0.01 * rng.normal()) for i in range(n) for j in range(n)]
+            return real + [dict(kind="simulated", features="all", a=f"candidate-mimik-{s}", b=f"{genome}j{j}", auc=0.6 + extra + 0.01 * rng.normal()) for s in (11, 23) for j in range(n)]
+        found = [self.tool.closer([table(e, genome="g"), table(e, genome="h")], "mimik") for e in (0.0, 0.05, 0.2)]
+        self.assertEqual([f["verdict"] for f in found], ["as close", "inconclusive", "further"])
+        self.assertEqual(found[0]["runs"], [12, 12])
+        self.assertEqual(self.tool.closer([table(0.0, 3)], "mimik")["verdict"], "inconclusive")
+
+    def test_folds_never_share_a_place(self):
+        rng = np.random.default_rng(2)
+        start = rng.integers(0, 900_000, 3000)
+        places = np.stack([np.zeros(3000, int), start, start + rng.integers(100, 30_000, 3000)], 1)
+        fold, across, _ = self.tool.folds(places, [1_000_000])
+        spans = [places[(fold == f) & ~across] for f in range(5)]
+        for f in range(5):
+            for g in range(f):
+                cover = np.zeros(1_000_001, int)
+                for _, a, b in spans[f]:
+                    cover[a:b] = 1
+                self.assertEqual(sum(cover[a:b].any() for _, a, b in spans[g]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

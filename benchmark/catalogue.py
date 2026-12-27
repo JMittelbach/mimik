@@ -161,13 +161,26 @@ MODELS = {"miseq": ("Illumina MiSeq",), "nextseq-2000": ("NextSeq 2000",), "nova
 CYCLES = {"miseq": (290, 305), "nextseq-2000": (149, 152), "novaseq-x": (149, 152), "novaseq-6000": (149, 152), "hiseq-2500": (245, 252)}
 
 
+def lab(row):
+    """The laboratory as far as the archive tells. Many entries hold only the number of a submission. The Joint Genome Institute
+    leaves the field empty and files every library as a study of its own, under a code of four or five capitals."""
+    centre = row.get("center_name", "").strip()
+    if centre and not re.fullmatch(r"SUB\d+", centre):
+        return centre.lower()
+    return "jgi" if not centre and re.fullmatch(r"[A-Z]{4,5}", row.get("library_name", "")) else None
+
+
 def order(rows, seed):
-    """One run per study in random order. The hash of a name does not change when the archive grows."""
+    """Runs in random order, none of which shares study, laboratory or day of release with an earlier one. The hash of a name
+    does not change when the archive grows."""
     rank = lambda x: hashlib.sha256(f"{seed}:{x}".encode()).hexdigest()
-    first = {}
-    for r in sorted(rows, key=lambda r: rank(r["run_accession"])):
-        first.setdefault(r["study_accession"], r)
-    return sorted(first.values(), key=lambda r: rank(r["study_accession"]))
+    taken, out = set(), []
+    for r in sorted(rows, key=lambda r: (rank(r["study_accession"]), rank(r["run_accession"]))):
+        keys = {("study", r["study_accession"]), ("lab", lab(r)), ("day", r.get("first_public"))} - {("lab", None), ("day", None), ("day", "")}
+        if not keys & taken:
+            taken |= keys
+            out.append(r)
+    return out
 
 
 def reference(row):
@@ -204,22 +217,34 @@ def draw(profile, wanted, seed="mimik-1", known=()):
         why = "study already used" if row["study_accession"] in known else eligible(row, profile)
         refused.update([re.sub(r"\d+", "N", why)] if why else [])
         good += [row] * (not why)
-    return order(good, seed)[:wanted], dict(found=len(found), fit=len(good), studies=len({r["study_accession"] for r in good}), refused=dict(refused.most_common()))
+    return order(good, seed)[:wanted], dict(found=len(found), fit=len(good), studies=len({r["study_accession"] for r in good}), independent=len(order(good, seed)), refused=dict(refused.most_common()))
 
 
-def share(found, seed="mimik-1", most=40):
-    """Parts of drawn runs by their random rank, settled before a single read is seen. Calibration and the final test take
-    turns until each has ten, the rest may train."""
-    return [[r["run_accession"], r["study_accession"], reference(r), ("calibration", "final")[i % 2] if i < 20 else "training"] for i, r in enumerate(found[:most])]
+def share(found, each=12, most=48):
+    """Parts of drawn runs by their random rank, settled before a single read is seen. Runs are compared on one genome only, and
+    many genomes with few runs prove little (fidelity.py power). So the most common genomes give up to six pairs of a calibration
+    and a final run each, until there are twelve pairs. The rest may train."""
+    part, pairs = {}, 0
+    for genome, _ in Counter(map(reference, found)).most_common():
+        mine = [r["run_accession"] for r in found if reference(r) == genome]
+        for a, b in list(zip(mine[::2], mine[1::2]))[:min(6, each - pairs)]:
+            part[a], part[b], pairs = "calibration", "final", pairs + 1
+    rows = [[r["run_accession"], r["study_accession"], reference(r), part.get(r["run_accession"], "training"), lab(r), int(r["read_count"])] for r in found]
+    drawn = [r for r in rows if r[3] != "training"]
+    return drawn + [r for r in rows if r[3] == "training"][:most - len(drawn)]
 
 
 def check_draws(draws, rows):
-    """A study may serve only one part, and none that is already in use."""
+    """A study may serve only one part, and none that is already in use. A laboratory gives one run to a platform."""
     used, out = {r["study"]: "in use" for r in rows if r.get("study")}, []
     for profile, d in draws.items():
-        for run, study, _, part in d["runs"]:
-            if used.setdefault((study), f"{part} of {profile}") != f"{part} of {profile}":
+        labs = Counter(r[4] for r in d["runs"] if r[4])
+        out += [f"{n} runs of {profile} come from {name}" for name, n in labs.items() if n > 1]
+        for run, study, _, part, *_ in d["runs"]:
+            if used.setdefault(study, f"{part} of {profile}") != f"{part} of {profile}":
                 out.append(f"{run} of {study} for {part} of {profile}, but the study is {used[study]}")
+        genomes = [Counter(r[2] for r in d["runs"] if r[3] == p) for p in ("calibration", "final")]
+        out += [f"calibration and final runs of {profile} are of different genomes"] * (genomes[0] != genomes[1])
     return out
 
 
@@ -258,7 +283,7 @@ def main():
         if sys.argv[4:] == ["keep"]:
             if sys.argv[2] in book.setdefault("draws", {}):
                 raise SystemExit("Already drawn. Drawing again until the runs look good would not be random")
-            taken = {study for d in book["draws"].values() for _, study, _, _ in d["runs"]}
+            taken = {r[1] for d in book["draws"].values() for r in d["runs"]}
             book["draws"][sys.argv[2]] = dict(seed="mimik-1", date=time.strftime("%Y-%m-%d"), **counts, runs=share([r for r in got if r["study_accession"] not in taken]))
             save(book)
         print(json.dumps(counts))
