@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{extend, extra, flaws, span, trios, Call, Illumina, CLEAN, COURSE, FALLEN, FALLS, LEVELS, PAIR, ROOM, RUN};
+use super::{cuts, suits, extend, extra, flaws, span, trios, Call, Illumina, CLEAN, COURSE, FALLEN, FALLS, LEVELS, PAIR, ROOM, RUN};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::memory;
@@ -76,10 +76,26 @@ impl Tables {
         }
     }
 
-    /// A real pair with these levels.
-    fn pair<'a>(&self, m: &'a Illumina, one: usize, two: usize, rng: &mut Rng) -> Option<&'a [u8]> {
-        let &(from, to) = self.pairs.get(one * LEVELS + two)?;
-        Some(&m.pairs[(from as usize + rng.below((to - from) as usize)) * PAIR..][..PAIR])
+    /// Levels of both reads of a molecule.
+    fn levels(&self, size: usize, rng: &mut Rng) -> [usize; 2] {
+        let one = self.one.sample(span(size), rng);
+        [one, self.two.sample(span(size) * LEVELS + one, rng)]
+    }
+
+    /// A real pair with these levels, or one of others that suits the letters of the molecule better.
+    fn pair<'a>(&self, m: &'a Illumina, mut levels: [usize; 2], molecule: &[u8], forward: bool, rng: &mut Rng) -> Option<&'a [u8]> {
+        if self.pairs.is_empty() { return None }
+        let pull = suits::pull(&m.suits, &suits::letters(molecule, forward, m.lengths[0]));
+        let (mut out, mut sum) = (None, 0.0);
+        for i in 0..suits::TRIES {
+            if i > 0 { levels = self.levels(molecule.len(), rng) }
+            let (from, to) = self.pairs[levels[0] * LEVELS + levels[1]];
+            let pair = &m.pairs[(from as usize + rng.below((to - from) as usize)) * PAIR..][..PAIR];
+            let weight = suits::weight(&m.suits, &pull, pair);
+            sum += weight;
+            if out.is_none() || rng.unit() * sum < weight { out = Some(pair) }
+        }
+        out
     }
 
     /// Share of reads that meet a flaw of their molecule.
@@ -157,10 +173,9 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
             let source = &place.contig.seq[start..start + size];
             // Either strand can carry read one.
             let forward = rng.next() >> 63 == 0;
-            let one = t.one.sample(span(size), &mut rng);
-            let levels = [one, t.two.sample(span(size) * LEVELS + one, &mut rng)];
+            let levels = t.levels(size, &mut rng);
             let source = &flaws::molecule(source, &job.model.flaws, &mut rng, &mut wrong)[..];
-            let pair = t.pair(job.model, levels[0], levels[1], &mut rng);
+            let pair = t.pair(job.model, levels, source, forward, &mut rng);
             for (mate, x) in mates.iter_mut().enumerate() {
                 let plus = forward == (mate == 0);
                 x.begin(job.model, t, job.length, mate, levels[mate], pair, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), mate as u64));
@@ -193,7 +208,9 @@ fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result
         if rng.unit() >= uneven::keep(&job.model.uneven, place.key, start + size / 2) {
             continue;
         }
-        let seq = &place.contig.seq[start..start + size];
+        let (whole, cuts) = (&place.contig.seq, &job.model.cuts);
+        if !cuts.is_empty() && rng.unit() >= cuts::keep(cuts, whole, start, true) * cuts::keep(cuts, whole, start + size, false) { continue }
+        let seq = &whole[start..start + size];
         if rng.unit() < t.gc[gc_percent(seq).unwrap_or(50)] as f64 {
             return Ok((place, start, size));
         }
@@ -397,9 +414,8 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
             let (first, size) = (x + rng.below(length), t.fragment(&mut rng));
             let from = if plus { Some(first) } else { (first + 1).checked_sub(size) };
             let Some(source) = from.and_then(|a| seq.get(a..a + size)).filter(|s| !s.contains(&b'N')) else { continue };
-            let one = t.one.sample(span(size), &mut rng);
-            let levels = [one, t.two.sample(span(size) * LEVELS + one, &mut rng)];
-            let pair = t.pair(m, levels[0], levels[1], &mut rng);
+            let levels = t.levels(size, &mut rng);
+            let pair = t.pair(m, levels, source, plus == (mate == 0), &mut rng);
             let mut read = Mate { drawn: Some(Vec::new()), ..Mate::default() };
             let source = &flaws::molecule(source, &m.flaws, &mut rng, &mut wrong)[..];
             read.begin(m, &t, length, mate, levels[mate], pair, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), 0));

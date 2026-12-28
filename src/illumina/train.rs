@@ -1,4 +1,6 @@
 use super::simulate::{agreement, ending, slot, Ends, SLOTS};
+use super::cuts::{self, Cuts};
+use super::suits::{self, Known};
 use super::flaws::{Clear, Half, Shared};
 use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, LEVELS, PAIR, ROOM, RUN, SEGMENTS, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
@@ -131,7 +133,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     // Called bases in the middle and at the end of reads by mate and length.
     let mut called: HashMap<(usize, usize), [[u64; 5]; 2]> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
-    let mut segments = means.clone();
+    // Of every part of either read, so that each has grades of its own.
+    let mut segments = vec![vec![0u64; 100 * 64]; 2 * SEGMENTS];
     let mut used = [false; 94];
     // First and last base covered on every contig, and the bases that are covered well and free of variants.
     let mut spans = vec![(usize::MAX, 0); reference.len()];
@@ -150,7 +153,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             let seen = called.entry((r.mate, r.seq.len())).or_default();
             for (at, seen) in [r.seq.len() / 2, r.seq.len().saturating_sub(1)].into_iter().zip(seen) { seen[called_base(r, at)] += 1 }
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
-            for x in segment_means(r, r.seq.len()) { segments[r.mate][(x * 64.0) as usize] += 1 }
+            for (h, x) in segments[r.mate * SEGMENTS..].iter_mut().zip(segment_means(r, r.seq.len())) { h[(x * 64.0) as usize] += 1 }
             r.qual.iter().for_each(|&q| used[q as usize] = true);
         }
         if !reliable(r) {
@@ -204,12 +207,12 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let index = nearest(&alphabet);
     let cuts = means.map(|h| split(&h, LEVELS));
     let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
-    let steps = segments.map(|h| split(&h, GRADES));
+    let steps: Vec<_> = segments.iter().map(|h| split(h, GRADES)).collect();
     // Where a read collapses and how good each part of it is.
     let way_of = |r: &Read, fallen: usize| -> [u8; COURSE] {
-        let grades = segment_means(r, cycles).map(|x| part(&steps[r.mate], x) as u8);
+        let grades = segment_means(r, cycles);
         let place = if fallen < r.seq.len() { fallen * FALLS / r.seq.len() } else { FALLS };
-        std::array::from_fn(|i| if i == 0 { place as u8 } else { grades[i - 1] })
+        std::array::from_fn(|i| if i == 0 { place as u8 } else { part(&steps[r.mate * SEGMENTS + i - 1], grades[i - 1]) as u8 })
     };
 
     let excluded = |c: usize, p: usize| {
@@ -224,13 +227,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
-    let (mut pairs, mut complete): (Vec<[u8; PAIR]>, usize) = (Vec::new(), 0);
+    let (mut known, mut complete): (Vec<Known>, usize) = (Vec::new(), 0);
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
     let mut insert = vec![0f32; MAX_INSERT + 1];
     let mut gc = vec![0f64; 101];
-    let mut middles = Middles::new(reference);
+    let (mut middles, mut cuts) = (Middles::new(reference), Cuts::default());
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
     // A small count keeps every pair of levels possible.
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
@@ -260,9 +263,15 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                 both[1] = b as u8;
                 both[2..].copy_from_slice(ways.as_flattened());
                 // Every pair has the same chance to be kept.
-                if certain && reliable(r) {
+                let size = r.template.unsigned_abs() as usize;
+                let from = if r.reverse { (r.start + aligned(r)).checked_sub(size) } else { Some(r.start) };
+                if let Some(molecule) = from.and_then(|a| seq.get(a..a + size)).filter(|_| certain && reliable(r) && size <= MAX_INSERT) {
+                    let at = if complete < PAIRS { complete } else { choice.below(complete + 1) };
                     complete += 1;
-                    if pairs.len() < PAIRS { pairs.push(both) } else if let Some(x) = pairs.get_mut(choice.below(complete)) { *x = both }
+                    if at < PAIRS {
+                        let x = Known { pair: both, contig: r.contig as u32, letters: suits::letters(molecule, (r.mate == 0) != r.reverse, cycles) };
+                        if at < known.len() { known[at] = x } else { known.push(x) }
+                    }
                 }
                 pooled[a * LEVELS + b] += 1.0;
                 if r.inward {
@@ -286,8 +295,11 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         }
         // Homopolymer lengths under the read. Those that reach beyond this stretch are long enough for the last group.
         let from = r.start.saturating_sub(RUN);
-        let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+        let aligned = aligned(r);
         runs(&seq[from..(r.start + aligned + RUN).min(seq.len())], &mut run);
+        // The aligner may have cut wrong letters off the beginning of a read. Then it is not known where the molecule began.
+        let first = if r.reverse { r.ops.last() } else { r.ops.first() };
+        if first.is_some_and(|(k, _)| k.consumes_reference()) && choice.unit() < cuts::MOST / total as f64 { cuts.add(seq, if r.reverse { r.start + aligned } else { r.start }, !r.reverse, &mut choice) }
         let size = r.template.unsigned_abs() as usize;
         if r.template > 0 && fragment(r).is_some() && size <= MAX_INSERT && r.start + size <= seq.len() {
             insert[size] += 1.0;
@@ -394,6 +406,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         row.iter_mut().zip(&falls).for_each(|(x, p)| *x += 20.0 * p);
         normalise(row);
     }
+    let suits = suits::learn(&known);
+    let mut pairs: Vec<[u8; PAIR]> = known.into_iter().map(|x| x.pair).collect();
     pairs.sort_unstable();
     let gc = recovery(&gc, &insert, reference, &spans);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
@@ -434,6 +448,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         flaws,
         exact: true,
         pairs: pairs.into_flattened(),
+        suits,
+        cuts: cuts.learn(),
         own,
         last: vec![1.0; 4],
     };
@@ -510,7 +526,7 @@ fn consensus(seen: &[[u32; 4]]) -> Option<Vec<u8>> {
 /// clips are adapters or structural variation. Three quarters of the bases differ by chance.
 fn collapsed(r: &Read, reference: &[u8]) -> usize {
     let sound = r.seq.len();
-    let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+    let aligned = aligned(r);
     let (kind, n) = if r.reverse { r.ops[0] } else { r.ops[r.ops.len() - 1] };
     if kind != Kind::SoftClip { return sound }
     let (i, p) = if r.reverse { (0, r.start.checked_sub(n)) } else { (r.seq.len() - n, Some(r.start + aligned)) };
@@ -545,18 +561,21 @@ fn follow(r: &Read, out: &mut Vec<Cycle>) {
 fn first_base(r: &Read) -> isize {
     let clip = |op: Option<&(Kind, usize)>| op.map_or(0, |&(k, n)| if k == Kind::SoftClip { n } else { 0 });
     if r.reverse {
-        let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+        let aligned = aligned(r);
         (r.start + aligned + clip(r.ops.last())) as isize - 1
     } else {
         r.start as isize - clip(r.ops.first()) as isize
     }
 }
 
+/// Bases of the reference under a read.
+fn aligned(r: &Read) -> usize { r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum() }
+
 /// Bases from the first cycle to the end of the fragment, if that is known. Aligners count from the first aligned base of the
 /// mate, so the fragment of a mate with a clipped start seems to end too early, and a read may go on along the reference.
 fn fragment(r: &Read) -> Option<usize> {
     let size = r.template.unsigned_abs() as usize;
-    let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+    let aligned = aligned(r);
     let start = if r.reverse { r.ops.last() } else { r.ops.first() }.map_or(0, |&(k, n)| if k == Kind::SoftClip { n } else { 0 });
     // Some bases of an adapter resemble the reference by chance.
     (r.inward && aligned <= size + super::flaws::EDGE).then_some(start + size)

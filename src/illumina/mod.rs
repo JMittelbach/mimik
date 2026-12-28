@@ -1,5 +1,7 @@
+mod cuts;
 pub mod flaws;
 pub mod simulate;
+mod suits;
 pub mod train;
 
 use crate::fasta::code;
@@ -105,6 +107,12 @@ pub struct Illumina {
     /// Some real pairs in the order of their levels, `PAIR` numbers each.
     #[serde(default)]
     pub pairs: Vec<u8>,
+    /// Which pairs suit the letters of a molecule, see `suits`.
+    #[serde(default)]
+    pub suits: Vec<f32>,
+    /// Letters around the ends of molecules, see `cuts`.
+    #[serde(default)]
+    pub cuts: Vec<f32>,
     /// Factors for the odds of a wrong base in the last cycle, [mate][the base before again, another one].
     #[serde(default)]
     pub last: Vec<f32>,
@@ -231,6 +239,12 @@ impl Illumina {
         let sound = |x: &[u8]| x[..2].iter().all(|&l| (l as usize) < LEVELS) && x[2..].chunks(COURSE).all(|x| x[0] as usize <= FALLS && x[1..].iter().all(|&g| (g as usize) < GRADES));
         if self.pairs.is_empty() == self.repeats() || self.pairs.len() % PAIR > 0 || !self.pairs.chunks(PAIR).all(sound) || !self.pairs.chunks(PAIR).is_sorted_by_key(|x| (x[0], x[1])) {
             return Err("courses of pairs are invalid");
+        }
+        if self.suits.len() != if self.repeats() { suits::SIZE } else { 0 } || !suits::check(&self.suits) {
+            return Err("what suits the letters is invalid");
+        }
+        if self.cuts.len() != if self.repeats() { 4 * cuts::AROUND } else { 0 } || !cuts::check(&self.cuts) {
+            return Err("letters around cuts are invalid");
         }
         if !flaws::check(&self.flaws) {
             return Err("flaws of molecules are invalid");
