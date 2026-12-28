@@ -1,0 +1,110 @@
+"""Rules of the second draw. python -m unittest test_gather"""
+
+import unittest
+from collections import Counter
+from unittest import mock
+
+import numpy as np
+
+import gather
+
+
+def seen(**change):
+    return {**dict(names="LH00123", values={"2": .01, "12": .02, "24": .03, "40": .94}, cycles=151, full=1.0, adapter=0.01, mapped=0.98, thin=0.05, differ=5.0, mixed=10.0, errors=2000, sure=200.0, damage=0.05, broken=[]), **change}
+
+
+class Draw(unittest.TestCase):
+    def rows(self, n):
+        return [dict(run_accession=f"R{i}", study_accession=f"S{i // 2}", sample_accession=f"B{i}", scientific_name="E", center_name=f"lab {i // 6}", library_source="GENOMIC", library_selection="RANDOM",
+                     read_count="1000000", base_count="300000000", first_public=f"2025-01-{1 + i // 4 % 28:02d}-{i}") for i in range(n)]
+
+    def test_runs_are_independent_and_the_sealed_ones_unseen(self):
+        with mock.patch.object(gather, "archive", return_value=self.rows(2000)), mock.patch.object(gather, "genome", side_effect=lambda s: None if s.endswith("7") else (False, 1, "GCA_1.1", 5_000_000, "ONT")), \
+             mock.patch.object(gather.time, "sleep"):
+            a = gather.draw("novaseq-x", {"S3"}, {"S10", "S11"})
+            self.assertEqual(a["runs"], gather.draw("novaseq-x", {"S3"}, {"S10", "S11"})["runs"])
+        studies = [r["study"] for r in a["runs"]]
+        self.assertEqual(len(set(studies)), len(studies))
+        labs = [int(r["run"][1:]) // 6 for r in a["runs"]]
+        self.assertEqual(len(set(labs)), len(labs))
+        self.assertNotIn("S3", studies)
+        self.assertEqual(Counter(r["part"] for r in a["runs"]), dict(sealed=gather.SEALED, open=gather.OPEN))
+        # The first ones are sealed, but for those of studies that somebody has looked at.
+        self.assertTrue(all((r["part"] == "sealed") == (r["study"] not in ("S10", "S11")) for r in a["runs"][:gather.SEALED]))
+
+    def test_the_archive_record_alone_can_rule_out_a_run(self):
+        row = self.rows(1)[0]
+        self.assertIsNone(gather.unfit(row, "novaseq-x"))
+        for change in (dict(library_source="METAGENOMIC"), dict(library_selection="Hybrid Selection"), dict(read_count="200000"), dict(base_count="260000000"), dict(read_count="")):
+            self.assertIsNotNone(gather.unfit({**row, **change}, "novaseq-x"), change)
+
+
+class Rules(unittest.TestCase):
+    def test_how_accurate_a_run_is_does_not_matter(self):
+        self.assertEqual(gather.refuse("novaseq-x", seen()), [])
+        self.assertEqual(gather.refuse("novaseq-x", seen(errors=60_000, sure=9000.0)), [])
+
+    def test_every_fault_is_found(self):
+        for change in (dict(names="A00123"), dict(values={"2": .1, "11": .1, "25": .1, "37": .7}), dict(full=0.6), dict(adapter=0.7), dict(mapped=0.01), dict(differ=6000.0), dict(mixed=2000.0), dict(thin=0.9)):
+            for sealed in (False, True):
+                self.assertEqual(len(gather.refuse("novaseq-x", seen(**change), sealed)), 1, change)
+        # A test takes runs as they come.
+        for change in (dict(damage=0.8), dict(broken=[[1, 67]])):
+            self.assertEqual([len(gather.refuse("novaseq-x", seen(**change), sealed)) for sealed in (False, True)], [1, 0])
+        self.assertEqual(gather.refuse("novaseq-x", dict(refused="holds no pairs")), ["holds no pairs"])
+
+    def test_kinds_of_quality_values(self):
+        kind = lambda profile, *v: gather.kind(profile, {str(x): 0.1 for x in v})
+        self.assertEqual([kind("novaseq-x", 2, 12, 24, 40), kind("novaseq-x", 0, 12, 24, 40), kind("novaseq-x", 9, 24, 41), kind("novaseq-x", 2, 11, 25, 37)], ["older", "older", "newer", None])
+        self.assertEqual([kind("nextseq-2000", 2, 12, 26, 34), kind("nextseq-2000", 2, 12, 24, 40)], ["older", "newer"])
+        self.assertEqual([kind("miseq", *range(2, 39)), kind("miseq", 2, 11, 25, 37)], ["whole scale", None])
+
+
+class Facts(unittest.TestCase):
+    def test_a_failed_cycle_stands_out_and_a_slow_decline_does_not(self):
+        quality, wrong = np.linspace(38, 25, 100), np.linspace(0.001, 0.03, 100)
+        self.assertEqual(gather.broken(quality, wrong), [])
+        low, bad = quality.copy(), wrong.copy()
+        low[40], bad[70] = 12, 0.3
+        self.assertEqual(gather.broken(low, bad), [40, 70])
+
+    def test_facts_of_a_small_run(self):
+        import tempfile
+        from pathlib import Path
+        import pysam
+        rng = np.random.default_rng(1)
+        genome = "".join(rng.choice(list("ACGT"), 6000))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "map.bam"
+            reads = []
+            for k in range(2400):  # 40 reads of 100 bases on every place, half of them on each strand
+                at = int(rng.integers(0, 5900))
+                s, q = list(genome[at:at + 100]), [40] * 100
+                other = lambda b: "ACGT"["TACG".index(b)]
+                for place in range(3000, 5000, 100):       # a fifth of the molecules carry another letter in twenty places
+                    if at <= place < at + 100 and k % 5 == 0:
+                        s[place - at] = other(s[place - at])
+                if at <= 1000 < at + 100:
+                    s[1000 - at] = other(s[1000 - at])     # the sample differs from its genome
+                if at <= 2000 < at + 100 and k % 5 == 0:
+                    s[2000 - at], q[2000 - at] = other(s[2000 - at]), 5   # errors that the machine doubts
+                reads.append((at, k, "".join(s), q))
+            with pysam.AlignmentFile(str(path), "wb", header=dict(HD=dict(VN="1.6", SO="coordinate"), SQ=[dict(SN="g", LN=6000)])) as f:
+                for at, k, s, q in sorted(reads):
+                    r = pysam.AlignedSegment(f.header)
+                    r.query_name, r.query_sequence, r.flag, r.reference_id, r.reference_start, r.mapping_quality, r.cigartuples = f"m{k}", s, 16 * (k // 5 % 2), 0, at, 60, [(0, 100)]
+                    r.query_qualities = pysam.qualitystring_to_array("".join(chr(33 + x) for x in q))
+                    f.write(r)
+            pysam.index(str(path))
+            out, good = gather.look(path, {"g": genome}, True)
+        self.assertEqual(out["mapped"], 1.0)
+        self.assertAlmostEqual(out["differ"], 1e6 / 6000, delta=1)
+        # Four of twenty molecules on average, and at least three have to show it.
+        self.assertTrue(8 <= out["mixed"] * 6000 / 1e6 <= 20.1, out["mixed"])
+        self.assertFalse(good["g"][1000])
+        self.assertTrue(good["g"][2000])
+        self.assertGreater(out["errors"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

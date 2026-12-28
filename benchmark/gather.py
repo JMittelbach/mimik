@@ -20,6 +20,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -161,6 +162,7 @@ def used():
 DEPTH = 20                  # wanted depth of the genome, enough to tell the sample's own variants from errors
 PAIRS = (60_000, 400_000)
 BASES = 150_000_000         # of long reads
+FACTS = 2                   # definition of the facts below
 CODE = np.full(256, 4)
 CODE[list(b"ACGT")] = range(4)
 
@@ -223,6 +225,18 @@ def steps(read):
         i += n if op in (0, 1, 4, 7, 8) else 0
 
 
+def confident(reads, size, least=30):
+    """Counts of A, C, G and T per strand and position from confident bases only. Errors are rare among these however bad a run is."""
+    seen = np.zeros((2, size, 5), np.int32)
+    for r in reads:
+        if r.flag & 0xF04 or r.mapping_quality < 20 or r.query_qualities is None:
+            continue
+        letters = np.where(np.asarray(r.query_qualities) >= least, CODE[np.frombuffer(r.query_sequence.encode(), np.uint8)], 4)
+        for i, p, n in steps(r):
+            seen[int(r.is_reverse)][np.arange(p, p + n), letters[i:i + n]] += 1
+    return seen[:, :, :4]
+
+
 def broken(quality, wrong, least=0.02):
     """Cycles where the machine failed: a bubble or a shift of the image spoils one cycle and spares its neighbours."""
     around = lambda x, i: np.median(np.concatenate([x[max(0, i - 6):i - 1], x[i + 2:i + 7]]))
@@ -231,27 +245,30 @@ def broken(quality, wrong, least=0.02):
 
 def look(bam, ref, paired, most=60_000):
     """The same facts for every run. None of them is the error rate, which is only noted: `errors` and `sure`, per million bases."""
-    placed = other = 0
+    placed = other = total = 0
     seen = {}
     with pysam.AlignmentFile(str(bam)) as f:
         for r in f:
             if not r.flag & 0x900:
-                placed, other = placed + (not r.is_unmapped), other + r.is_unmapped
+                placed, other, total = placed + (not r.is_unmapped), other + r.is_unmapped, total + (r.query_alignment_length or 0)
+        # Chance repeats an error more often in deeper data, so all runs are thinned to the same depth.
+        share = min(1.0, DEPTH * sum(map(len, ref.values())) / max(1, total))
         for n, seq in ref.items():
-            seen[n] = haploid.tally(f.fetch(n), len(seq))
+            some = [r for r in f.fetch(n) if zlib.crc32(r.query_name.encode()) < share * 2**32]
+            seen[n] = haploid.tally(some, len(seq)), confident(some, len(seq))
     good, thin, differ, mixed, sites = {}, 0, 0, 0, 0
     for n, seq in ref.items():
-        good[n] = np.frombuffer(haploid.agrees(seen[n], seq), np.uint8) == 1
+        all_, alone = seen.pop(n)
+        good[n] = np.frombuffer(haploid.agrees(all_, seq), np.uint8) == 1
         want = CODE[np.frombuffer(seq.encode(), np.uint8)]
-        depth = seen[n][:, :, :5].sum(2)
-        alone = seen[n][:, :, :4].copy()
+        depth = all_[:, :, :5].sum(2)
         alone[:, np.flatnonzero(want < 4), want[want < 4]] = 0
         ok = (depth.min(0) >= 3) & (depth.sum(0) >= haploid.DEPTH) & (want < 4)
         thin, sites = thin + int((~ok).sum()), sites + len(seq)
         share = alone.sum(0) / np.maximum(depth.sum(0), 1)[:, None]
         both = alone.min(0) >= 1
         differ += int((ok[:, None] & both & (share >= 0.5)).any(1).sum())
-        # The same other letter in several molecules of either strand, and yet in few: a second strain in the tube.
+        # The same other letter, read with confidence in several molecules of either strand, and yet in few: a second strain in the tube.
         mixed += int((ok[:, None] & both & (alone.sum(0) >= 3) & (share < 0.5)).any(1).sum())
     size = 1 + max((r.query_length for r, _ in zip(pysam.AlignmentFile(str(bam)), range(5000))), default=0) if paired else 0
     count, bad, total = np.zeros((2, size)), np.zeros((2, size)), np.zeros((2, size))
@@ -290,7 +307,13 @@ def get(row, profile):
     folder, paired = HOME / "runs" / row["run"], KINDS[profile][2]
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "seen.json").exists():
-        return json.loads((folder / "seen.json").read_text())
+        out = json.loads((folder / "seen.json").read_text())
+        if out.get("facts") != FACTS and "refused" not in out:  # the facts are defined anew, the reads are still there
+            more, good = look(folder / "map.bam", reference(row, folder), paired)
+            out.update(more, facts=FACTS)
+            np.savez_compressed(folder / "known.npz", **good)
+            (folder / "seen.json").write_text(json.dumps(out))
+        return out
     try:
         ref, files = reference(row, folder), fetch(row, folder, paired)
     except LookupError as error:
@@ -305,7 +328,7 @@ def get(row, profile):
                 raise OSError(f"{row['run']} could not be mapped")
         pysam.index(str(folder / "map.bam"))
         more, good = look(folder / "map.bam", ref, paired)
-        out.update(more)
+        out.update(more, facts=FACTS)
         np.savez_compressed(folder / "known.npz", **good)
         for f in files:
             f.unlink()
@@ -313,6 +336,8 @@ def get(row, profile):
     return out
 
 
+# Read names by machine. One run of an instrument LL, filed as NovaSeq X Plus, holds quality values that only a NovaSeq X writes.
+NAMES = {p: catalogue.PLATFORMS[p]["names"] for p in KINDS} | {"novaseq-x": r"L[HL]\d+"}
 # Quality values that a machine can write, by kind. One model writes one kind. Rare values may be missing, and some files hold 0.
 VALUES = {
     "novaseq-x": {"older": {2, 12, 24, 40}, "newer": {2, 9, 24, 40, 41}},
@@ -335,7 +360,7 @@ def refuse(profile, seen, sealed=False):
     if "refused" in seen:
         return [seen["refused"]]
     out, paired = [], KINDS[profile][2]
-    if seen["names"] and not re.fullmatch(catalogue.PLATFORMS[profile]["names"], seen["names"]):
+    if seen["names"] and not re.fullmatch(NAMES[profile], seen["names"], re.IGNORECASE):
         out.append(f"reads named {seen['names']} come from another machine")
     if kind(profile, seen["values"]) is None:
         out.append(f"quality values {sorted(map(int, seen['values']))[:12]} are not those of this machine")

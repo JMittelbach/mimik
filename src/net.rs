@@ -7,9 +7,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Table rows added per tick and per quality.
-pub const ROWS: usize = 11;
-pub const EXTRA: usize = 4;
-/// Stands for a row that is not used. In a tick this may only be the last one.
+pub const ROWS: usize = 13;
+pub const EXTRA: usize = 5;
+/// Stands for a row that is not used. In a tick only used ones may stand before it.
 pub const NONE: u16 = u16::MAX;
 /// Error outcomes: length change from -3 to 3, called base, foreign bases from 0 to 2.
 pub const PARTS: [usize; 4] = [0, 7, 11, 14];
@@ -148,7 +148,7 @@ fn plain_product<const H: usize>(out: &mut [f32], n: usize, x: &[[f32; H]], rows
 #[inline]
 fn gather(out: &mut [f32], start: &[f32], table: &[f32], rows: &[u16; ROWS]) {
     let n = out.len();
-    let used = ROWS - (rows[ROWS - 1] == NONE) as usize;
+    let used = rows.iter().rposition(|&i| i != NONE).map_or(0, |i| i + 1);
     let all: [&[f32]; ROWS] = std::array::from_fn(|i| if i < used { &table[rows[i] as usize * n..][..n] } else { &[][..] });
     let rows = &all[..used];
     #[cfg(target_arch = "x86_64")]
@@ -856,7 +856,7 @@ mod tests {
                 for _ in 0..rng.below(3) {
                     // The next value usually repeats the previous one.
                     let value = if last < 4 && rng.unit() < 0.9 { last as u8 } else { rng.below(4) as u8 };
-                    d.marks.push(Mark { extra: [rng.below(3) as u16, 3 + last.min(4), NONE, last.min(7)], value: if rng.unit() < 0.1 { SKIP } else { value } });
+                    d.marks.push(Mark { extra: [rng.below(3) as u16, 3 + last.min(4), NONE, last.min(7), NONE], value: if rng.unit() < 0.1 { SKIP } else { value } });
                     last = value as u16;
                 }
             }
@@ -929,7 +929,7 @@ mod tests {
                 net.errors(&r, &s, &mut e);
             }
             // Only the last lane writes a base.
-            net.quality(&[(lanes.len() - 1, [1, 2, NONE, NONE])], &s, &mut q);
+            net.quality(&[(lanes.len() - 1, [1, 2, NONE, NONE, NONE])], &s, &mut q);
             (e[lanes.len() - 1], q[..5].to_vec())
         };
         assert_eq!(write(&[2]), write(&[0, 1, 2]));

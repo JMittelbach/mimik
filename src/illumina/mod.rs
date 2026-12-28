@@ -115,7 +115,7 @@ pub enum Call { Right, Wrong, Extra, AfterGap }
 /// Quality table: the event, then the called base.
 pub const EXTRAS: usize = 4 + 4;
 pub fn extra(call: Call, base: usize) -> [u16; EXTRA] {
-    [call as u16, 4 + base as u16, NONE, NONE]
+    [call as u16, 4 + base as u16, NONE, NONE, NONE]
 }
 
 const CYCLE: usize = 5 * 64;
@@ -148,7 +148,7 @@ pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, cla
         CYCLE + mate * cycles + cycle, quality + call as usize * (values + 1) + last[0], quality + 4 * (values + 1) + last[1],
         quality + 5 * (values + 1) + mate * LEVELS + level, quality + 5 * (values + 1) + 2 * LEVELS + class,
         // Models made before 28 December 2026 see no repeats.
-        repeat.map_or(NONE as usize, |x| entries(cycles, values) + STATES + x as usize),
+        repeat.map_or(NONE as usize, |x| entries(cycles, values) + STATES + x as usize), NONE as usize, NONE as usize,
     ].map(|x| x as u16)
 }
 
@@ -238,8 +238,8 @@ mod tests {
         assert_eq!(trio, [0, 0, 0, 0, 0, 0, 0, 1, 6, 27, 44, 48]); // ..., AAA, AAC, ACG, CGT, GTA, TAA
         trios(&t, &mut trio);
         let t = trio;
-        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, None), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454, NONE]);
-        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[ROWS - 1] as usize, entries(20, 5) + STATES + 3);
+        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, None), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454, NONE, NONE, NONE]);
+        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 1] as usize, entries(20, 5) + STATES + 3);
         let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5, None);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));
         // After a deletion the bases move on while the cycle does not.

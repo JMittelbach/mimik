@@ -55,6 +55,9 @@ const TAGS: usize = 43;
 const FROM_FIRST: usize = 12;
 const FROM_LAST: usize = 4;
 const PLACES: usize = FROM_FIRST * FROM_LAST;
+/// Running means of the qualities over about this many bases, and the classes that they fall into.
+const SPANS_BACK: [f32; 2] = [8.0, 32.0];
+const RECENT: usize = 32;
 /// Outcomes of the previous run, the last one for the start of a read.
 const PAST: usize = 29;
 /// Longest stretch of unrelated bases at a read end. Longer clips are structural variation or chimeras.
@@ -101,6 +104,21 @@ const MORE: usize = 2;
 fn third(at: usize, len: usize) -> usize { if at == 0 { 0 } else if at + 1 == len { 2 } else { 1 } }
 
 const STANDS: usize = 27 * RUNS;
+
+/// Cells of `Long::joint`: how near the last error is, whether the run is shorter, as long or longer, whether it holds a wrong base
+/// and its foreign bases.
+const NEAR: usize = 3;
+const TOGETHER: usize = 3 * 2 * 3;
+
+/// How near the last error is: in the run before, in the one before that or further away.
+fn near(steps: &[Step], j: usize, reverse: bool) -> usize {
+    let wrong = |by: usize| if reverse { steps.get(j + by) } else { j.checked_sub(by).map(|j| &steps[j]) }.is_some_and(|s| s.change() != 0 || s.sub.is_some() || s.foreign > 0);
+    if wrong(1) { 1 } else if wrong(2) { 2 } else { 0 }
+}
+
+fn together(change: i32, wrong: bool, foreign: usize) -> usize {
+    ((change.signum() + 1) as usize * 2 + wrong as usize) * 3 + foreign.min(2)
+}
 
 /// Row of `Long::stands` for a base called in a run, given with its neighbours in reading direction.
 fn stand(called: u8, [before, base, after]: [u8; 3], len: usize) -> usize {
@@ -180,6 +198,13 @@ pub struct Long {
     pub stands: Vec<f32>,
     #[serde(default)]
     pub more: Vec<f32>,
+    /// Factors for errors that come together in one run or follow each other, [near][shorter, as long or longer][wrong][foreign].
+    /// Models made before 28 December 2026 have none.
+    #[serde(default)]
+    pub joint: Vec<f32>,
+    /// Edges of the classes of the running means of qualities, [mean][edge]. Models made before 28 December 2026 have none.
+    #[serde(default)]
+    pub recent: Vec<f32>,
 }
 
 impl Long {
@@ -215,6 +240,12 @@ impl Long {
         }
         if !(self.stands.is_empty() && self.more.is_empty()) && (self.stands.len() != STANDS || !drawable(&self.stands, 3) || self.more.len() != RUNS || !chances(&self.more)) {
             return Err("places of wrong bases are invalid");
+        }
+        if ![0, NEAR * TOGETHER].contains(&self.joint.len()) || !self.joint.iter().all(|x| (1e-6..1e6).contains(x)) {
+            return Err("factors of errors are invalid");
+        }
+        if self.recent.len() != if shape.more { 2 * (RECENT - 1) } else { 0 } || self.recent.chunks(RECENT - 1).any(|x| !x.is_sorted()) {
+            return Err("classes of recent qualities are invalid");
         }
         if self.stretch == 0 || !(self.courses.is_empty() || self.courses.len() == READS)
             || self.courses.iter().flatten().any(|x| x.is_empty() || x.iter().any(|&l| l as usize >= LEVELS)) {
@@ -333,30 +364,70 @@ fn past(change: i32, sub: bool, foreign: bool) -> usize {
     (change.clamp(-(LARGE as i32), LARGE as i32) + LARGE as i32) as usize * 4 + 2 * sub as usize + foreign as usize
 }
 
-fn rows(context: [u16; 6], past: usize, level: usize, before: Before, repeat: u8, shape: Shape) -> [u16; ROWS] {
+fn rows(context: [u16; 6], past: usize, level: usize, before: &Before, repeat: u8, recent: [usize; 2], shape: Shape) -> [u16; ROWS] {
     let mut out = [0; ROWS];
     out[..6].copy_from_slice(&context);
     out[6] = (LAST + past) as u16;
     out[7] = (LEVEL + level) as u16;
     out[8] = (QUALITY + before.last) as u16;
     out[9] = if shape.more { (QUALITY + shape.values + 1 + before.first) as u16 } else { out[8] };
-    out[10] = if shape.more { (QUALITY + 2 * (shape.values + 1) + repeat as usize) as u16 } else { NONE };
+    let own = QUALITY + 2 * (shape.values + 1);
+    out[10..].copy_from_slice(&if shape.more { [own + repeat as usize, own + repeat::KINDS + recent[0], own + repeat::KINDS + RECENT + 1 + recent[1]].map(|x| x as u16) } else { [NONE; 3] });
     out
 }
 
-/// Qualities that the next one depends on: the last one, and that of the first base of the last run. The first base of a run holds
-/// the doubt about its length, and all later ones follow it.
+/// Qualities that the next one depends on: the last two, that of the first base of the last run and running means. The first base of
+/// a run holds the doubt about its length, and all later ones follow it.
 #[derive(Clone, Copy)]
-struct Before { last: usize, first: usize }
+struct Before { last: usize, second: usize, first: usize, means: [f32; 2], bases: f32 }
 
 impl Before {
     /// At the start of a molecule.
-    fn none(values: usize) -> Self { Before { last: values, first: values } }
+    fn none(values: usize) -> Self { Before { last: values, second: values, first: values, means: [0.0; 2], bases: 0.0 } }
 
-    /// After base `at` of a run got this quality.
-    fn then(&mut self, at: usize, quality: usize) {
-        self.last = quality;
+    /// After base `at` of a run got this quality, which stands for `value`.
+    fn then(&mut self, at: usize, quality: usize, value: u8) {
+        self.second = std::mem::replace(&mut self.last, quality);
         if at == 0 { self.first = quality }
+        self.bases += 1.0;
+        for (mean, span) in self.means.iter_mut().zip(SPANS_BACK) { *mean += (value as f32 - *mean) / self.bases.min(span) }
+    }
+
+    /// The running means as whole numbers, which stand in the training data until their classes are known.
+    fn raw(&self) -> [u16; 2] {
+        if self.bases == 0.0 { [START; 2] } else { self.means.map(|x| (x * FINE) as u16) }
+    }
+
+    /// Classes of the running means, the last one before the first base.
+    fn recent(&self, edges: &[f32]) -> [usize; 2] {
+        if edges.is_empty() { return [RECENT; 2] }
+        let raw = self.raw();
+        std::array::from_fn(|i| class(raw[i], &edges[i * (RECENT - 1)..][..RECENT - 1]))
+    }
+}
+
+const START: u16 = 60_000;
+const FINE: f32 = 600.0;
+
+fn class(raw: u16, edges: &[f32]) -> usize {
+    if raw == START { RECENT } else { edges.partition_point(|&x| x <= raw as f32) }
+}
+
+/// Edges that part the running means of all ticks into equally large classes.
+fn edges(data: &Data) -> Vec<f32> {
+    let step = data.ticks.len().div_ceil(1 << 20);
+    [11, 12].into_iter().flat_map(|row| {
+        let mut all: Vec<u16> = data.ticks.iter().step_by(step).map(|t| t.rows[row]).filter(|&x| x != START).collect();
+        all.sort_unstable();
+        (1..RECENT).map(|i| all.get(i * all.len() / RECENT).copied().unwrap_or(0) as f32).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// Puts the classes of the running means in their place.
+fn classify(data: &mut Data, edges: &[f32], shape: Shape) {
+    let own = QUALITY + 2 * (shape.values + 1) + repeat::KINDS;
+    for t in &mut data.ticks {
+        for i in 0..2 { t.rows[11 + i] = (own + i * (RECENT + 1) + class(t.rows[11 + i], &edges[i * (RECENT - 1)..][..RECENT - 1])) as u16 }
     }
 }
 
@@ -367,8 +438,8 @@ struct Shape { values: usize, more: bool }
 
 impl Shape {
     fn of<const H: usize>(net: &Net<H>) -> Self { Shape { values: net.values, more: net.extras > TAGS + net.values + 1 } }
-    fn entries(self) -> usize { QUALITY + self.values + 1 + if self.more { self.values + 1 + repeat::KINDS } else { 0 } }
-    fn extras(self) -> usize { TAGS + self.values + 1 + if self.more { self.values + PLACES } else { 0 } }
+    fn entries(self) -> usize { QUALITY + self.values + 1 + if self.more { self.values + 1 + repeat::KINDS + 2 * (RECENT + 1) } else { 0 } }
+    fn extras(self) -> usize { TAGS + self.values + 1 + if self.more { 2 * self.values + 1 + PLACES } else { 0 } }
 }
 
 /// What one read shows for one reference run.
@@ -588,21 +659,20 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
         while at < bases.len() && base(at).1 == j { at += 1 }
         let context = context(seq, s.start, s.len, r.reverse, cap);
         let inside = i >= wanted.start;
-        if inside { out.ticks.push(Tick {
-            rows: rows(context, before, levels.0[place(steps, j, r.reverse, levels.1)], qualities, repeats[if r.reverse { source.end - s.start - s.len } else { s.start - source.start }], shape),
-            outcome: s.outcome(turn),
-            known: known[j],
-            at: out.marks.len() as u32,
-        });
-        out.sites.push(site::note(site::key(seq, s.start, s.len, r.reverse), code(if r.reverse { complement(s.base) } else { s.base }))) }
+        if inside {
+            let mut rows = rows(context, before, levels.0[place(steps, j, r.reverse, levels.1)], &qualities, repeats[if r.reverse { source.end - s.start - s.len } else { s.start - source.start }], [0; 2], shape);
+            rows[11..].copy_from_slice(&qualities.raw());
+            out.ticks.push(Tick { rows, outcome: s.outcome(turn), known: known[j], at: out.marks.len() as u32 });
+            out.sites.push(site::note(site::key(seq, s.start, s.len, r.reverse), code(if r.reverse { complement(s.base) } else { s.base })));
+        }
         let own = (begin..at).filter(|&x| base(x).2 != Role::Foreign).count();
         let mut k = 0;
         for x in begin..at {
             let (q, _, role) = base(x);
             let value = index[(r.qual[q] as usize).min(93)];
             let tag = tag(role, s.len, k, own, s.change() != 0 || (gone && k == 0));
-            if inside { out.marks.push(Mark { extra: extra(tag, k, own, qualities, shape), value: if known[j] { value as u8 } else { SKIP } }) }
-            qualities.then(x - begin, value);
+            if inside { out.marks.push(Mark { extra: extra(tag, k, own, &qualities, shape), value: if known[j] { value as u8 } else { SKIP } }) }
+            qualities.then(x - begin, value, r.qual[q].min(93));
             k += (role != Role::Foreign) as usize;
         }
         gone = begin == at;
@@ -611,13 +681,14 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
 }
 
 /// Table rows of base `at` of a run that shows `n` bases, foreign ones not counted.
-fn extra(tag: usize, at: usize, n: usize, before: Before, shape: Shape) -> [u16; EXTRA] {
-    let mut out = [tag as u16, (TAGS + before.last) as u16, NONE, NONE];
+fn extra(tag: usize, at: usize, n: usize, before: &Before, shape: Shape) -> [u16; EXTRA] {
+    let mut out = [tag as u16, (TAGS + before.last) as u16, NONE, NONE, NONE];
     if shape.more {
         let places = TAGS + shape.values + 1;
         out[2] = (places + at.min(FROM_FIRST - 1) * FROM_LAST + n.saturating_sub(at + 1).min(FROM_LAST - 1)) as u16;
         // The base right after the first one sees its quality as the last one.
         if at > 1 { out[3] = (places + PLACES + before.first) as u16 }
+        out[4] = (places + PLACES + shape.values + before.second) as u16;
     }
     out
 }
@@ -860,7 +931,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let (mut good, mut bad) = (0.0, 0.0);
         for (j, s) in steps.iter().enumerate() {
             if !known[j] { continue }
-            real.add(s.len, s.outcome(|b| code(b).min(3) as u8), s.sub.is_some());
+            real.add(s.len, s.outcome(|b| code(b).min(3) as u8), s.sub.is_some(), near(&steps, j, r.reverse));
             lengths_seen[code(if r.reverse { complement(s.base) } else { s.base })][s.len.min(RUN)] += 1;
             let n = s.change().unsigned_abs() as usize;
             if n >= LARGE { size[((s.change() < 0) as usize * RUNS + run_group(s.len)) * SIZES + (n - LARGE).min(SIZES - 1)] += 1.0 }
@@ -947,6 +1018,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let own = t.rows[5] as usize - OWN;
         t.rows[5] = (OWN + own / (RUN + 1) * (RUN + 1) + (own % (RUN + 1)).min(cap[own / (RUN + 1)])) as u16;
     }
+    let recent = edges(&data);
+    classify(&mut data, &recent, shape);
     data.close();
     let mut made = Made::of(&data, effort);
     let net = Net::train(&data, effort.seed, shape.entries(), shape.extras(), k, ROUNDS, |share, loss| {
@@ -968,6 +1041,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             if !wanted.is_empty() { collect(r, seq, &steps, &bases, &known, &index, shape, (&levels, stretch), &cap, wanted, &mut unseen) }
             Ok(())
         })?;
+        classify(&mut unseen, &recent, shape);
         unseen.close();
         made.unseen = Some(net.test(&unseen));
     }
@@ -999,7 +1073,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         glue: glued.len() as f32 / ragged_seen.max(1.0), glued: thin(glued, FOLDS),
         reads, mean_identity: identity / informative.max(1) as f64, shortest, longest, lengths: histogram, cap, size, foreign,
         stretch, courses: if guided { courses.into_iter().map(|x| thin(x, COURSES)).collect() } else { Vec::new() },
-        stands, more: more.iter().map(|x| x.0 / x.1.max(1.0)).collect(),
+        joint: vec![1.0; NEAR * TOGETHER], recent, stands, more: more.iter().map(|x| x.0 / x.1.max(1.0)).collect(),
         adapters: clips.map(|x| Adapter::find(&x)), slips: noticed(slips.learn(k, READS), effort.seed), worst: (worst * 1.0001).min(1.0),
         ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
@@ -1023,12 +1097,12 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             let mut counts = Counts::new(k);
             for (j, pen) in write(&model, &t, pens).into_iter().enumerate() {
                 let j = j % trials.len();
-                counts.read(&trials[j].0, Read { seq: pen.seq, qual: pen.qual, ..Default::default() }, &pen.path.unwrap(), &index, trials_at[i * BLOCK / 2 + j], if trials[j].1 > 0 { WARM } else { 0 });
+                counts.read(&trials[j].0, Read { seq: pen.seq, qual: pen.qual, ..Default::default() }, &pen.path.unwrap(), &index, trials_at[i * BLOCK / 2 + j], if trials[j].1 > 0 { WARM } else { 0 }, j % 2 == 1);
             }
             counts
         }).reduce(|| Counts::new(k), Counts::merge);
         if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("real {}\nwritten {}", real.show(&model.alphabet), written.show(&model.alphabet)) }
-        correct(&mut model.odds, &mut model.tilt, &real, &written);
+        correct(&mut model.odds, &mut model.joint, &mut model.tilt, &real, &written);
         agreement.correct(&Agreement::of(written.readings), 0.5, &mut model.site);
     }
     report("Comparing with real reads", 1.0);
@@ -1235,38 +1309,54 @@ fn turn(n: usize, size: usize, skip: usize) -> Range<usize> {
 }
 
 /// How often each error occurred by run length, and each quality by role.
-struct Counts { errors: Vec<u64>, qualities: Vec<u64>, readings: Vec<(u32, u8)> }
+struct Counts { errors: Vec<u64>, joint: Vec<u64>, qualities: Vec<u64>, readings: Vec<(u32, u8)> }
 
 impl Counts {
-    fn new(values: usize) -> Self { Counts { errors: vec![0; LONG * PARTS[3]], qualities: vec![0; ROLES * values], readings: Vec::new() } }
+    fn new(values: usize) -> Self { Counts { errors: vec![0; LONG * PARTS[3]], joint: vec![0; NEAR * TOGETHER], qualities: vec![0; ROLES * values], readings: Vec::new() } }
 
     fn merge(mut self, other: Counts) -> Counts {
         self.errors.iter_mut().zip(other.errors).for_each(|(a, b)| *a += b);
+        self.joint.iter_mut().zip(other.joint).for_each(|(a, b)| *a += b);
         self.qualities.iter_mut().zip(other.qualities).for_each(|(a, b)| *a += b);
         self.readings.extend(other.readings);
         self
     }
 
-    fn add(&mut self, len: usize, outcome: [u8; 3], wrong: bool) {
+    fn add(&mut self, len: usize, outcome: [u8; 3], wrong: bool, near: usize) {
+        self.joint[near * TOGETHER + together(outcome[0] as i32 - LARGE as i32, wrong, outcome[2] as usize)] += 1;
         let row = &mut self.errors[(len.clamp(1, LONG) - 1) * PARTS[3]..][..PARTS[3]];
         for (i, x) in [outcome[0], wrong as u8, outcome[2]].into_iter().enumerate() { row[PARTS[i] + x as usize] += 1 }
     }
 
-    /// Adds a written read the way an aligner reports it. Neighbouring errors may then look like other, simpler ones.
-    fn read(&mut self, template: &[u8], mut r: Read, path: &[usize], index: &[usize; 94], from: u32, warm: usize) {
-        let (first, end) = (path[0], path[template.len()]);
+    /// Adds a written read the way an aligner reports it. Neighbouring errors may then look like other, simpler ones. Aligners
+    /// put gaps as far left as they can, which is late in a read of the reverse strand, so half of the reads are turned to
+    /// that strand (`back`).
+    #[allow(clippy::too_many_arguments)]
+    fn read(&mut self, template: &[u8], mut r: Read, path: &[usize], index: &[usize; 94], from: u32, warm: usize, back: bool) {
+        let (first, end, n) = (path[0], path[template.len()], template.len());
         r.seq = r.seq[first..end].to_vec();
         r.qual = r.qual[first..end].to_vec();
-        r.ops = align(template, &r.seq, &path.iter().map(|x| x - first).collect::<Vec<_>>());
+        r.reverse = back;
+        let (mut template, mut path) = (template.to_vec(), path.iter().map(|x| x - first).collect::<Vec<_>>());
+        if back {
+            flip(&mut template);
+            flip(&mut r.seq);
+            r.qual.reverse();
+            path = path.iter().rev().map(|x| end - first - x).collect();
+        }
+        r.ops = align(&template, &r.seq, &path);
         let (mut steps, mut bases) = (Vec::new(), Vec::new());
-        walk(&r, template, &mut steps, &mut bases);
-        for s in steps.iter().filter(|s| s.start >= warm && !s.jumped) {
-            let outcome = s.outcome(|b| code(b) as u8);
-            self.add(s.len, outcome, s.sub.is_some());
-            self.readings.push((from + s.start as u32, site::errors(outcome, code(s.base))));
+        walk(&r, &template, &mut steps, &mut bases);
+        let turn = |b: u8| if back { complement(b) } else { b };
+        // Place in the read.
+        let start = |s: &Step| if back { n - s.start - s.len } else { s.start };
+        for (j, s) in steps.iter().enumerate().filter(|(_, s)| start(s) >= warm && !s.jumped) {
+            let outcome = s.outcome(|b| code(turn(b)) as u8);
+            self.add(s.len, outcome, s.sub.is_some(), near(&steps, j, back));
+            self.readings.push((from + start(s) as u32, site::errors(outcome, code(turn(s.base)))));
         }
         let values = self.qualities.len() / ROLES;
-        for (q, _, role) in bases.into_iter().filter(|x| steps[x.1].start >= warm && !steps[x.1].jumped) { self.qualities[role as usize * values + index[(r.qual[q] - 33) as usize]] += 1 }
+        for (q, _, role) in bases.into_iter().filter(|x| start(&steps[x.1]) >= warm && !steps[x.1].jumped) { self.qualities[role as usize * values + index[(r.qual[q] - 33) as usize]] += 1 }
     }
 
     /// Share of runs that shorten, by length, and quality of right, wrong and foreign bases with their share from 40 on.
@@ -1278,12 +1368,15 @@ impl Counts {
         }).collect();
         let part = |i: usize| self.errors.chunks(PARTS[3]).map(|x| x[i]).sum::<u64>() as f64 / self.errors.chunks(PARTS[3]).map(|x| x[..PARTS[1]].iter().sum::<u64>()).sum::<u64>().max(1) as f64;
         let change: Vec<String> = (0..PARTS[3]).map(|i| format!("{:.2e}", part(i))).collect();
-        format!("shorter {} | {} | outcomes {}", shorter.join(" "), quality.join(" | "), change.join(" "))
+        let runs = self.joint.iter().sum::<u64>().max(1) as f64;
+        let joint: Vec<String> = self.joint.iter().map(|&x| format!("{:.0}", 1e6 * x as f64 / runs)).collect();
+        format!("shorter {} | {} | outcomes {} | together {}", shorter.join(" "), quality.join(" | "), change.join(" "), joint.join(" "))
     }
 }
 
 /// Moves the factors half way towards the real frequencies.
-fn correct(odds: &mut [f32], tilt: &mut [f32], real: &Counts, written: &Counts) {
+fn correct(odds: &mut [f32], joint: &mut [f32], tilt: &mut [f32], real: &Counts, written: &Counts) {
+    for ((joint, real), written) in joint.chunks_mut(TOGETHER).zip(real.joint.chunks(TOGETHER)).zip(written.joint.chunks(TOGETHER)) { steer(joint, real, written) }
     for (i, odds) in odds.chunks_mut(PARTS[3]).enumerate() {
         for part in 0..3 {
             let r = i * PARTS[3] + PARTS[part]..i * PARTS[3] + PARTS[part + 1];
@@ -1334,6 +1427,8 @@ struct Pen {
     last: Before,
     before: usize,
     gone: bool,
+    /// Whether the last run and the one before hold errors.
+    near: [usize; 2],
     /// Length of the run at that place.
     run: usize,
     /// Where in the template the next loop, the next jump and the next garbled stretch come, and how often one does.
@@ -1351,7 +1446,7 @@ impl Pen {
     fn new(parts: Vec<Part>, rng: Rng) -> Self {
         let n = parts.iter().map(|p| p.template.len()).sum::<usize>();
         Pen { rng, parts, seq: Vec::with_capacity(n + n / 8), qual: Vec::with_capacity(n + n / 8), path: None, right: 0, aligned: 0, genomic: 0,
-            levels: Vec::new(), repeats: Vec::new(), at: 0, last: Before::none(0), before: 0, gone: false, run: 0, stuck: usize::MAX, jump: usize::MAX, garble: usize::MAX, garbled: 0.0 }
+            levels: Vec::new(), repeats: Vec::new(), at: 0, last: Before::none(0), before: 0, gone: false, near: [0; 2], run: 0, stuck: usize::MAX, jump: usize::MAX, garble: usize::MAX, garbled: 0.0 }
     }
 
     /// Prepares the next part.
@@ -1367,7 +1462,7 @@ impl Pen {
             level = t.drift.sample(group * (LEVELS + 1) + level, &mut self.rng);
             self.levels.push(level);
         }
-        (self.at, self.last, self.before, self.gone) = (0, Before::none(m.alphabet.len()), PAST - 1, false);
+        (self.at, self.last, self.before, self.gone, self.near) = (0, Before::none(m.alphabet.len()), PAST - 1, false, [0; 2]);
         (self.stuck, self.jump) = (slips::wait(m.slips.stuck, &mut self.rng), slips::wait(m.slips.lost, &mut self.rng));
         self.garbled = *m.slips.garbled.get(group).unwrap_or(&0.0);
         self.garble = slips::wait(self.garbled, &mut self.rng);
@@ -1404,7 +1499,7 @@ impl Pen {
         let part = &self.parts[self.parts.len() - 1];
         let (template, p) = (&part.template, self.at);
         self.run = template[p..].iter().take_while(|&&b| b == template[p]).count();
-        rows(context(template, p, self.run, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length, m.stretch)], self.last, self.repeats[p], Shape::of(&m.net))
+        rows(context(template, p, self.run, false, &m.cap), self.before, self.levels[stretch(part.from + p, part.length, m.stretch)], &self.last, self.repeats[p], self.last.recent(&m.recent), Shape::of(&m.net))
     }
 
     /// Draws the errors of the current run.
@@ -1417,9 +1512,24 @@ impl Pen {
         for b in 0..4 { odds[PARTS[1] + b] *= factors[PARTS[1] + (b != code(base)) as usize] }
         t.site.apply(site::key(template, p, len, false), code(base), odds);
         let part = |i: usize, rng: &mut Rng| draw(&odds[PARTS[i]..PARTS[i + 1]], rng);
-        let change = part(0, rng) as i32 - LARGE as i32;
-        let call = part(1, rng);
-        let mut foreign = part(2, rng);
+        let (change, call, mut foreign);
+        if m.joint.is_empty() {
+            change = part(0, rng) as i32 - LARGE as i32;
+            call = part(1, rng);
+            foreign = part(2, rng);
+        } else {
+            let factors = &m.joint[match self.near { [1, _] => 1, [_, 1] => 2, _ => 0 } * TOGETHER..][..TOGETHER];
+            let own = PARTS[1] + code(base).min(3);
+            let calls = [odds[own], odds[PARTS[1]..PARTS[2]].iter().sum::<f32>() - odds[own]];
+            // Weight of a wrong base and of foreign ones, given what happens to the length.
+            let rest: [[f32; 6]; 3] = std::array::from_fn(|c| std::array::from_fn(|i| factors[c * 6 + i] * calls[i / 3].max(0.0) * odds[PARTS[2] + i % 3]));
+            let sums = rest.map(|x| x.iter().sum::<f32>());
+            let lengths: [f32; PARTS[1]] = std::array::from_fn(|i| odds[i] * sums[(i > LARGE) as usize + (i >= LARGE) as usize]);
+            change = draw(&lengths, rng) as i32 - LARGE as i32;
+            let both = draw(&rest[(change.signum() + 1) as usize], rng);
+            foreign = both % 3;
+            call = if both < 3 { own - PARTS[1] } else { odds[own] = 0.0; draw(&odds[PARTS[1]..PARTS[2]], rng) };
+        }
         let mut size = change.unsigned_abs() as usize;
         if size == LARGE { size += t.size.sample((change < 0) as usize * RUNS + run_group(len), rng) }
         if foreign == 2 { foreign += t.foreign.sample(0, rng) }
@@ -1460,13 +1570,14 @@ impl Pen {
             (if slip { Role::Slip } else { Role::Sub }, b"ACGT"[call])
         } else { (Role::Run, base) };
         self.seq.push(letter);
-        extra(tag(role, len, j, n, n != len || (self.gone && j == 0)), j.min(n), n, self.last, shape)
+        extra(tag(role, len, j, n, n != len || (self.gone && j == 0)), j.min(n), n, &self.last, shape)
     }
 
     /// Moves on to the next run. False at the end of the part.
     fn advance(&mut self, m: &Long, t: &Tables, plan: &Plan) -> bool {
         self.gone = plan.n + plan.foreign == 0;
         self.before = past(plan.n as i32 - plan.len as i32, plan.wrong != usize::MAX, plan.foreign > 0);
+        self.near = [(plan.n != plan.len || plan.wrong != usize::MAX || plan.foreign > 0) as usize, self.near[0]];
         self.at += plan.len;
         let template = &self.parts[self.parts.len() - 1].template;
         if self.at >= self.stuck && self.at < template.len() {
@@ -1530,7 +1641,7 @@ fn write(m: &Long, t: &Tables, pens: Vec<Pen>) -> Vec<Pen> {
                 let role = tag_role(extra[0] as usize);
                 for (w, f) in weights.iter_mut().zip(&m.tilt[role * values..][..values]) { *w *= f }
                 let value = draw(&weights[..values], &mut pen.rng);
-                pen.last.then(j, value);
+                pen.last.then(j, value, m.alphabet[value]);
                 pen.qual.push(m.alphabet[value] + 33);
             }
         }
@@ -1745,7 +1856,7 @@ mod tests {
     fn errors_are_counted_as_an_aligner_sees_them() {
         // A lost T and a foreign G in the same place are one wrong base.
         let mut counts = Counts::new(1);
-        counts.read(b"ACATCACA", Read { seq: b"ACAGCACA".to_vec(), qual: vec![40; 8], ..Default::default() }, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0; 94], 0, 0);
+        counts.read(b"ACATCACA", Read { seq: b"ACAGCACA".to_vec(), qual: vec![40; 8], ..Default::default() }, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &[0; 94], 0, 0, false);
         assert_eq!((counts.errors[LARGE], &counts.errors[PARTS[1]..PARTS[1] + 2], counts.errors[PARTS[2]]), (8, &[7, 1][..], 8));
         assert_eq!(counts.qualities, [7, 0, 1, 0]);
     }
@@ -1765,8 +1876,8 @@ mod tests {
             }).collect::<Vec<_>>()).collect()
         };
         for _ in 0..12 {
-            let written = Counts { errors: write(&odds, &PARTS), qualities: write(&tilt, &[0, k]), readings: Vec::new() };
-            correct(&mut odds, &mut tilt, &real, &written);
+            let written = Counts { errors: write(&odds, &PARTS), qualities: write(&tilt, &[0, k]), ..Counts::new(k) };
+            correct(&mut odds, &mut [], &mut tilt, &real, &written);
         }
         let q = write(&tilt, &[0, k]);
         assert!((0..8).all(|i| (q[i] as f64 / 1e6 - real.qualities[i] as f64 / [1e3, 1e4][i / 4]).abs() < 0.002), "{q:?}");
@@ -1798,6 +1909,61 @@ mod tests {
             assert!(all.iter().all(|x| sizes.contains(x)), "{n}");
             assert!((all.iter().sum::<usize>() as f64 / 200_000.0 / (n as f64 * share) - 1.0).abs() < 0.03, "{n}");
         }
+    }
+
+    #[test]
+    fn written_reads_count_alike_on_both_strands() {
+        let mut rng = Rng::new(12, 0);
+        let template: Vec<u8> = (0..400).map(|_| b"ACGT"[rng.below(4)]).collect();
+        let index: [usize; 94] = std::array::from_fn(|i| i / 47);
+        let count = |seq: &[u8], path: &[usize], back: bool| {
+            let mut c = Counts::new(2);
+            let qual = (0..seq.len()).map(|i| if i % 3 == 0 { 33 } else { 33 + 60 }).collect();
+            c.read(&template, Read { seq: seq.to_vec(), qual, ..Default::default() }, path, &index, 7, 100, back);
+            c.readings.sort_unstable();
+            c
+        };
+        // Single wrong bases, far from each other.
+        let mut seq = template.clone();
+        for i in (20..400).step_by(40) { seq[i] = if seq[i] == b'A' { b'C' } else { b'A' } }
+        let path: Vec<usize> = (0..=400).collect();
+        let (a, b) = (count(&seq, &path, false), count(&seq, &path, true));
+        assert!(a.errors == b.errors && a.joint == b.joint && a.qualities == b.qualities && a.readings == b.readings);
+        assert!(a.errors.iter().any(|&x| x > 0) && a.qualities.iter().sum::<u64>() > 250 && a.readings[0].0 >= 107);
+        assert_eq!(a.joint.iter().sum::<u64>(), a.readings.len() as u64);
+    }
+
+    #[test]
+    fn errors_that_come_together_have_a_cell_of_their_own() {
+        let mut steps = vec![Step { len: 1, base: b'A', ..Default::default() }; 6];
+        steps[2].foreign = 1;
+        assert_eq!((0..6).map(|j| near(&steps, j, false)).collect::<Vec<_>>(), [0, 0, 0, 1, 2, 0]);
+        assert_eq!((0..6).map(|j| near(&steps, j, true)).collect::<Vec<_>>(), [2, 1, 0, 0, 0, 0]);
+        let mut cells: Vec<usize> = [-3, 0, 1].iter().flat_map(|&c| [false, true].into_iter().flat_map(move |w| (0..3).map(move |f| together(c, w, f)))).collect();
+        assert!(cells.is_sorted() && cells.last() == Some(&(TOGETHER - 1)) && together(1, true, 9) == TOGETHER - 1);
+        cells.dedup();
+        assert_eq!(cells.len(), TOGETHER);
+    }
+
+    #[test]
+    fn running_means_fall_into_even_classes() {
+        let mut data = Data::default();
+        for i in 0..3200u32 { data.ticks.push(Tick { rows: std::array::from_fn(|r| if r < 11 { 0 } else { (i * 10 + r as u32) as u16 }), outcome: [0; 3], known: true, at: 0 }) }
+        data.ticks[0].rows[11] = START;
+        let shape = Shape { values: 4, more: true };
+        let edges = edges(&data);
+        classify(&mut data, &edges, shape);
+        let own = QUALITY + 10 + repeat::KINDS;
+        let mut seen = [0; RECENT + 1];
+        for t in &data.ticks { seen[t.rows[11] as usize - own] += 1; assert!((own + RECENT + 1..shape.entries()).contains(&(t.rows[12] as usize))) }
+        assert!(seen[RECENT] == 1 && seen[..RECENT].iter().all(|n| (98..=102).contains(n)), "{seen:?}");
+        // While a read is written the same means give the same classes.
+        let mut before = Before::none(4);
+        assert_eq!(before.recent(&edges), [RECENT; 2]);
+        before.then(0, 1, 30);
+        before.then(1, 2, 20);
+        assert_eq!((before.means, before.last, before.second, before.first), ([25.0; 2], 2, 1, 1));
+        assert_eq!(before.recent(&edges)[0], class((25.0 * FINE) as u16, &edges[..RECENT - 1]));
     }
 
     #[test]
@@ -1872,6 +2038,6 @@ mod tests {
         assert_eq!(seen[0].0[4].1, [3, 0, 1]); // A and the foreign base after it
         assert_eq!(seen[0].0[3].1, [3, 2, 0]); // C called G
         assert_eq!(seen[0].0[3].0[6] as usize, LAST + past(-1, false, false));
-        assert_eq!(seen[0].0[0].0[..], rows(context(reference, 0, 1, false, &[RUN; 4]), PAST - 1, 7, Before::none(4), repeat::NONE, shape)[..]);
+        assert_eq!(seen[0].0[0].0[..11], rows(context(reference, 0, 1, false, &[RUN; 4]), PAST - 1, 7, &Before::none(4), repeat::NONE, [0; 2], shape)[..11]);
     }
 }
