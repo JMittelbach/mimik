@@ -55,7 +55,7 @@ fn perfect(lengths: Vec<usize>, sizes: std::ops::Range<usize>) -> Illumina {
         reads: 1, mean_identity: 1.0, adapter: ADAPTER.map(|a| a.to_vec()), net: Net::new(entries(lengths[0], k), EXTRAS, k, &mut Rng::new(1, 0)), lengths,
         insert, gc: vec![1.0; 101], uneven: [0.0; 3], site: Default::default(), lift: [1e-12; 2], tilt: vec![1.0; SLOTS * k],
         level: vec![1.0; SPANS * LEVELS * LEVELS], clean, fall, alphabet: vec![2, 23, 37], no_call: vec![0.0; k],
-        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(), last: Vec::new(), pairs: Vec::new(), suits: Vec::new(), cuts: Vec::new(), numbers: Vec::new(), dark: Vec::new(),
+        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(), due: Vec::new(), last: Vec::new(), pairs: Vec::new(), suits: Vec::new(), cuts: Vec::new(), numbers: Vec::new(), dark: Vec::new(),
     }
 }
 
@@ -458,6 +458,65 @@ fn short_reads_are_learned_and_written() {
         let share = last as f64 / reads.len() as f64;
         assert!((share - 0.225).abs() < 0.04 && copied as f64 > 0.6 * last as f64, "{m}: {share} {copied} of {last}");
         assert!(other < reads.len() / 50, "{m}: {other} errors elsewhere in {} reads", reads.len());
+    }
+}
+
+#[test]
+fn poor_reads_and_ends_of_adapters_look_as_learned() {
+    let d = Dir::new("ends");
+    let g = genome(20_000, 5);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    const LEN: usize = 80;
+    let adapters = [b"AGATCGGAAGAGCACACGTCTGAA", b"AGATCGGAAGAGCGTCGTGTAGGG"];
+    let mut rng = Rng::new(2, 1);
+    let mut reads = Vec::new();
+    for i in 0..10_000 {
+        let size = 40 + rng.below(100);
+        let at = rng.below(g.len() - size);
+        for second in [false, true] {
+            let (left, known) = (second == (i % 2 == 1), size.min(LEN));
+            let start = if left { at } else { at + size - known };
+            let mut seq = if left { g[start..start + known].to_vec() } else { turned(&g[start..start + known]) };
+            let mut qual = vec![37; known];
+            // Every tenth read has exactly five wrong letters, the others none.
+            if rng.below(10) == 0 {
+                let mut wrong = Vec::new();
+                while wrong.len() < 5 { let c = rng.below(known); if !wrong.contains(&c) { wrong.push(c) } }
+                for c in wrong { seq[c] = loop { let b = b"ACGT"[rng.below(4)]; if b != seq[c] { break b } }; qual[c] = 12 }
+            }
+            // After the adapter the machine sees nothing, and four of ten letters are A.
+            for t in 0..LEN - known {
+                seq.push(if t < 24 { adapters[second as usize][t] } else if rng.below(10) < 4 { b'A' } else { b"CGT"[rng.below(3)] });
+                qual.push(if t < 24 { 37 } else { 12 });
+            }
+            let mut ops = vec![(M, known as u32)];
+            if known < LEN { ops.push((S, (LEN - known) as u32)) }
+            if !left { seq = turned(&seq); qual.reverse(); ops.reverse() }
+            let flag = 0x1 | 0x2 | if second { 0x80 } else { 0x40 } | if left { 0x20 } else { 0x10 };
+            reads.push(Raw { id: 0, start: start as i32, flag, ops, size: if left { size as i32 } else { -(size as i32) }, name: format!("r{i}"), seq, qual });
+        }
+    }
+    reads.sort_by_key(|r| r.start);
+    bam(&d.at("x.bam"), "coordinate", "ILLUMINA", &[("c", g.len())], &reads);
+    let o = mimik(&d, "train --reference g.fa --bam x.bam --output x.mimik --threads 4");
+    assert!(o.status.success(), "{}", said(&o));
+    let o = mimik(&d, "dna --reference g.fa --model x.mimik --coverage 60x --seed 3 --output y");
+    assert!(o.status.success(), "{}", said(&o));
+    for (m, adapter) in ["R1", "R2"].iter().zip(adapters) {
+        let (mut errors, mut dark, mut whole) = ([0usize; 81], [0usize; 2], 0);
+        for r in records(&d.at(&format!("y_{m}.fastq.gz"))) {
+            let source = if r.plus { g[r.start..r.end].to_vec() } else { turned(&g[r.start..r.end]) };
+            let known = source.len().min(LEN);
+            errors[(0..known).filter(|&i| r.seq[i] != source[i]).count()] += 1;
+            if LEN - known >= 24 {
+                whole += (r.seq[known..known + 24] == adapter[..]) as usize;
+                for &b in &r.seq[known + 24..] { dark[(b == b'A') as usize] += 1 }
+            }
+        }
+        let n = errors.iter().sum::<usize>() as f64;
+        assert!((errors[5] as f64 / n - 0.1).abs() < 0.02 && errors[0] as f64 / n > 0.86, "{m}: {:?} of {n}", &errors[..10]);
+        let share = dark[1] as f64 / (dark[0] + dark[1]) as f64;
+        assert!((share - 0.4).abs() < 0.05 && whole > 0, "{m}: {share} A after {whole} whole adapters");
     }
 }
 

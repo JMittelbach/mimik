@@ -2,7 +2,7 @@ use super::simulate::{agreement, ending, slot, Ends, SLOTS};
 use super::cuts::{self, Cuts};
 use super::suits::{self, Known};
 use super::flaws::{Clear, Half, Shared};
-use super::{ADAPTER, BEYOND, CLASS, clean, course, entries, extend, extra, rows, span, trios, group, Call, Illumina, CLEAN, COUNTED, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, GROUPS, LEVELS, PAIR, ROOM, RUN, SEGMENTS, SPANS, STATES};
+use super::{ADAPTER, BEYOND, CLASS, clean, course, entries, extend, extra, rows, span, trios, group, reach, Call, Illumina, CLEAN, COUNTED, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, GROUPS, LEVELS, PAIR, REACH, ROOM, RUN, SEGMENTS, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -82,12 +82,13 @@ struct Lesson<'a> {
 
 impl Lesson<'_> {
     /// Adds all cycles of a read of this level. From `wrong_end` on it resembles the reference no more, and at `fallen` it
-    /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the class
-    /// of the read by its errors, where enough of it is known.
+    /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt`. Returns how much of the read
+    /// its fragment fills, see `reach`, and the class of that part by its errors, where enough of it is known.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, r: &Read, level: usize, way: &[u8], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
+    fn add(&mut self, r: &Read, level: usize, way: &[u8], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<(usize, usize)> {
         let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
         origin(r, seq, &mut self.template);
+        let real = self.template.len();
         let dark = if self.dark[r.mate] { self.template.len() + self.adapter[r.mate].len() } else { usize::MAX };
         extend(&mut self.template, &self.adapter[r.mate], len);
         follow(r, &mut self.path);
@@ -106,7 +107,7 @@ impl Lesson<'_> {
         repeat::mark(&self.template, true, &mut self.repeat);
         data.starts.push(data.ticks.len() as u32);
         let (mut last, mut before, mut base) = ([k; 2], Call::Right, 4);
-        let (begin, mut wrong, mut checked) = (data.ticks.len(), Vec::new(), 0);
+        let (begin, mut wrong, mut checked, mut all) = (data.ticks.len(), Vec::new(), 0, 0);
         let at0 = first_base(r);
         for (t, s) in self.path.iter().enumerate() {
             let i = if r.reverse { len - 1 - t } else { t };
@@ -118,8 +119,11 @@ impl Lesson<'_> {
             let known = !(self.cut[r.mate] && t + 1 == self.cycles && due == code(self.adapter[r.mate][0])) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
                 && site > 0 && (site as usize) + 1 < seq.len() && !excluded(site as usize);
             let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
-            if known && t < fallen && call == Call::Wrong { wrong.push(t) }
-            checked += (known && t < fallen) as usize;
+            if s.at < real && t < fallen {
+                all += 1;
+                checked += known as usize;
+                if known && call == Call::Wrong { wrong.push(t) }
+            }
             if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
             if known && t + 1 == self.cycles { self.ends[r.mate][ending(b, base, due)] += 1 }
             base = b;
@@ -132,13 +136,34 @@ impl Lesson<'_> {
             last = [q, last[0]];
             before = call;
         }
-        (checked * 10 >= fallen * 9).then(|| {
-            // The class is the last row and was written as unknown.
-            data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[CLASS] = (t.rows[CLASS] as usize + class - CLEAN) as u16);
-            if let Some(x) = self.numbers.get_mut(wrong.len()) { *x += 1.0 }
-            if let Some(g) = group(wrong.len()) { wrong.iter().for_each(|t| self.few[(GROUPS * r.mate + g) * self.cycles + t] += 1.0) }
-            clean(wrong.len())
+        let reach = reach(real, self.cycles);
+        (all > 0 && checked * 10 >= all * 9).then(|| {
+            // The network learns from whole reads when errors come. Where the fragment ends sooner, they are due sooner.
+            if reach == 0 {
+                // The class is the last row and was written as unknown.
+                data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[CLASS] = (t.rows[CLASS] as usize + class - CLEAN) as u16);
+                if let Some(x) = self.numbers.get_mut(wrong.len()) { *x += 1.0 }
+                if let Some(g) = group(wrong.len()) { wrong.iter().for_each(|t| self.few[(GROUPS * r.mate + g) * self.cycles + t] += 1.0) }
+            }
+            (reach, clean(wrong.len()))
         })
+    }
+}
+
+/// Turns counts like `Illumina::clean` into shares. Levels with few reads borrow from all levels, and these from whole reads.
+fn spread(classes: &mut [f32]) {
+    let sums = |rows: &[f32]| (0..CLEAN).map(|c| rows.iter().skip(c).step_by(CLEAN).sum::<f32>()).collect::<Vec<_>>();
+    let mut whole: Vec<Vec<f32>> = classes.chunks(LEVELS * CLEAN).take(2).map(sums).collect();
+    whole.iter_mut().for_each(|x| { x.iter_mut().for_each(|x| *x += 0.1); normalise(x) });
+    for (i, rows) in classes.chunks_mut(LEVELS * CLEAN).enumerate() {
+        let mut usual = sums(rows);
+        usual.iter_mut().zip(&whole[i % 2]).for_each(|(x, w)| *x += 20.0 * w);
+        normalise(&mut usual);
+        let weight = if i < 2 { 1.0 } else { 20.0 };
+        for row in rows.chunks_mut(CLEAN) {
+            row.iter_mut().zip(&usual).for_each(|(x, u)| *x += weight * u);
+            normalise(row);
+        }
     }
 }
 
@@ -246,7 +271,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let (mut rng, mut choice) = (Rng::new(effort.seed, 0), Rng::new(effort.seed, 1));
     let mut data = Data::with_room(sample.min(total as usize * cycles));
     let mut lesson = Lesson { reference, adapter: &adapter, cut, dark, beyond: vec![0.0; 8 * BEYOND], numbers: [0.1; COUNTED + 1], cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 2 * GROUPS * cycles], ends: Ends::default() };
-    let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
+    let mut classes = vec![0f32; REACH * 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let (mut known, mut complete): (Vec<Known>, usize) = (Vec::new(), 0);
@@ -310,8 +335,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             n_n[index[q as usize]] += (b == b'N') as u64;
         }
         if rng.unit() < keep {
-            if let Some(class) = lesson.add(r, c, &way, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
-                classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
+            if let Some((reach, class)) = lesson.add(r, c, &way, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
+                classes[((2 * reach + r.mate) * LEVELS + c) * CLEAN + class] += 1.0;
             }
         }
         if !reliable(r) {
@@ -433,7 +458,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             out
         }).collect()
     };
-    classes.chunks_mut(CLEAN).for_each(normalise);
+    let due = few.chunks(cycles).flat_map(|x| {
+        // One error more, spread over the read, keeps every place possible.
+        let mut left = x.iter().sum::<f64>() + 1.0;
+        let all = left;
+        x.iter().map(move |n| { let now = left / all; left -= n + 1.0 / cycles as f64; now as f32 }).collect::<Vec<_>>()
+    }).collect();
+    spread(&mut classes);
     let mut falls = vec![0f32; FALLS + 1];
     fall.chunks(FALLS + 1).for_each(|x| falls.iter_mut().zip(x).for_each(|(a, b)| *a += b));
     normalise(&mut falls);
@@ -488,6 +519,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         dark,
         cuts: cuts.learn(),
         own,
+        due,
         last: vec![1.0; 4],
     };
     let real = Agreement::real(&data);
@@ -846,6 +878,20 @@ mod tests {
         assert_eq!(collapsed(&r, genome), 24);
         (r.qual, r.seq) = (vec![10; 24], b"ACGTGTACGTACCCCCCCGTACGT".to_vec());
         assert_eq!(collapsed(&r, genome), 24);
+    }
+
+    #[test]
+    fn rare_kinds_of_reads_borrow_from_common_ones() {
+        let mut x = vec![0f32; REACH * 2 * LEVELS * CLEAN];
+        let at = |reach: usize, mate: usize, level: usize| ((2 * reach + mate) * LEVELS + level) * CLEAN;
+        // Whole reads of mate 1 have an error in every other case, at level 3 never. Short fragments have been seen once.
+        (x[at(0, 0, 5)], x[at(0, 0, 5) + 1], x[at(0, 0, 3)]) = (30_000.0, 40_000.0, 10_000.0);
+        (x[at(2, 0, 4)], x[at(3, 0, 4)]) = (1.0, 2_000_000.0);
+        spread(&mut x);
+        assert!(x.chunks(CLEAN).all(|row| (row.iter().sum::<f32>() - 1.0).abs() < 1e-5));
+        let one = |reach, level| x[at(reach, 0, level) + 1];
+        assert!((one(0, 5) - 4.0 / 7.0).abs() < 1e-3 && one(0, 3) < 1e-3 && (one(0, 9) - 0.5).abs() < 1e-3);
+        assert!((one(2, 9) - 0.5 * 20.0 / 21.0).abs() < 1e-2 && one(3, 4) < 1e-4 && one(3, 9) < 1e-4);
     }
 
     #[test]

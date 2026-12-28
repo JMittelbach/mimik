@@ -229,10 +229,12 @@ struct Mate {
     exact: bool,
     /// Where the template goes on beyond the adapter.
     dark: usize,
-    /// Last cycle that the class speaks of. Errors still to come are due then. Models made before 28 December 2026 have none.
+    /// Cycle after the last one that the class speaks of. Errors still to come are due before. Models made before 28 December 2026 have none.
     end: usize,
     /// Row of `Illumina::own`, for reads with one or two errors of the machine.
     own: Option<usize>,
+    /// Share of such errors that would come after `end`.
+    beyond: f32,
     /// First cycle after a collapse.
     fall: usize,
     /// What the molecule offers, the length of the homopolymer at each place and the bases before the adapter.
@@ -261,7 +263,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, course: [0; COURSE], class: 0, exact: false, dark: usize::MAX, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, course: [0; COURSE], class: 0, exact: false, dark: usize::MAX, end: usize::MAX, own: None, beyond: 0.0, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -284,7 +286,10 @@ impl Mate {
         qual.clear();
         let course: [u8; COURSE] = pair.map_or([0; COURSE], |x| x[2 + mate * COURSE..][..COURSE].try_into().unwrap());
         let level = pair.map_or(level, |x| x[mate] as usize);
-        let row = mate * LEVELS + level;
+        // A shorter read is the beginning of a longest one, which may collapse later and still lack an error. Models made before
+        // 28 December 2026 take the lengths they learned for whole reads.
+        let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
+        let row = if m.repeats() { super::reach(source.len(), whole) * 2 * LEVELS } else { 0 } + mate * LEVELS + level;
         let mut class = t.clean.sample(row, &mut rng);
         if !m.flaws.is_empty() { class = flaws::rest(class, flaws.iter().filter(|x| x.0 < length).count(), [m.clean[row * CLEAN], m.clean[row * CLEAN + 1]], t.flawed(length), &mut rng) }
         // Of the numbers that a class holds, one is drawn and then written exactly.
@@ -298,12 +303,11 @@ impl Mate {
             _ => if class < 3 { class } else { usize::MAX },
         };
         let part = if pair.is_some() { course[0] as usize } else { t.fall.sample(row, &mut rng) };
-        // A shorter read is the beginning of a longest one, which may collapse later and still lack an error. Models made before
-        // 28 December 2026 take the lengths they learned for whole reads.
-        let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX }.min(dark);
         let own = if m.own.is_empty() { None } else { super::group(errors).filter(|&g| g < m.groups()).map(|g| (m.groups() * mate + g) * m.lengths[0]) };
-        *self = Mate { rng, mate, level, course, class, exact: m.exact, dark, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        let end = if m.repeats() { whole.min(fall).min(source.len()) } else { usize::MAX };
+        let beyond = if end < whole { own.map_or(0.0, |row| m.due[row + end]) } else { 0.0 };
+        *self = Mate { rng, mate, level, course, class, exact: m.exact, dark, end, own, beyond, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -369,13 +373,20 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
                 t.site.apply(site::key(&x.template, x.at, 1, false), code(x.template[x.at]), &mut odds[i]);
             }
             let odds = &mut odds[i][PARTS[1]..PARTS[2]];
-            let (truth, lift) = (code(*x.template.get(x.at).unwrap_or(&b'A')), m.lift[(cycle >= x.fall) as usize] * x.own.map_or(1.0, |row| m.own[row + cycle]));
+            let (truth, lift) = (code(*x.template.get(x.at).unwrap_or(&b'A')), m.lift[(cycle >= x.fall) as usize] * x.own.map_or(1.0, |row| m.own[row + cycle] * if x.beyond > 0.0 && cycle < x.end { let due = m.due[row + cycle]; due / (due - x.beyond) } else { 1.0 }));
             for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= lift } }
             if cycle > 0 && cycle + 1 == m.lengths[0] && !m.last.is_empty() {
                 let before = code(x.seq[cycle - 1]);
                 for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= m.last[2 * x.mate + (b != before) as usize] } }
             }
-            if cycle == x.end && x.at < x.real && super::owes(x.class) { odds[truth] = 0.0 }
+            if repeats && cycle < x.fall && x.at < x.real {
+                // Neither one error more than the read was to get, nor one less.
+                match super::owed(x.class) {
+                    Some(0) => for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w = 0.0 } },
+                    Some(n) if cycle + n >= x.end => odds[truth] = 0.0,
+                    _ => (),
+                }
+            }
             if x.at >= x.dark { for (b, w) in odds.iter_mut().enumerate() { *w = (b == truth) as u8 as f32 } }
             let base = x.base(gap, odds);
             x.seq.push(base);
@@ -448,7 +459,7 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
                 let (fallen, flawed) = (t >= read.fall, read.flaws.iter().any(|x| x.0 == at as usize));
                 let row = if flawed { SLOTS + fallen as usize } else { slot(fallen, errors > 0) };
                 seen.bases[row * k + values[read.qual[t] as usize]] += 1;
-                if let (Some(row), true) = (read.own, errors > 0 && !fallen) { seen.few[row + t] += 1.0 }
+                if let (Some(row), true) = (read.own, errors > 0 && !fallen && read.real >= length) { seen.few[row + t] += 1.0 }
                 let [base, before] = [t, t.max(1) - 1].map(|t| code(read.seq[t]));
                 if t + 1 == length && !flawed && base < 4 { seen.ends[read.mate][ending(base, before, code(read.template[at as usize]))] += 1 }
                 let place = if plus { reach + first + at as usize } else { reach + first - at as usize };

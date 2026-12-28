@@ -34,6 +34,11 @@ const LEFT: usize = FALLEN + 1 + STATES;
 pub const GROUPS: usize = 4;
 pub fn group(errors: usize) -> Option<usize> { (1..=COUNTED).contains(&errors).then(|| clean(errors) - 1) }
 
+/// Reads by how much of them their fragment fills: all, or up to one, two, three and four quarters. What follows is adapter, and
+/// the few bases before it are read much better than those of whole reads.
+pub const REACH: usize = 5;
+pub fn reach(fragment: usize, cycles: usize) -> usize { if fragment >= cycles { 0 } else { 1 + 4 * fragment / cycles } }
+
 /// Class of a read before its first cycle, if its errors are counted one by one.
 pub fn counted(errors: usize) -> usize { if (3..=COUNTED).contains(&errors) { LEFT + errors } else { clean(errors) } }
 
@@ -42,8 +47,15 @@ pub fn next(class: usize) -> usize {
     match class { 1 => DONE[0], 2 => DONE[1], x if x == DONE[1] => DONE[2], x if x > LEFT => x - 1, x => x }
 }
 
-/// Whether a read of this class, whose errors are counted, still lacks one.
-pub fn owes(class: usize) -> bool { class == 1 || class == 2 || class == DONE[1] || class > LEFT }
+/// Errors still to come in a read of this class, where they are counted.
+pub fn owed(class: usize) -> Option<usize> {
+    match class {
+        0..=2 => Some(class),
+        x if x == DONE[0] || x == DONE[2] => Some(0),
+        x if x == DONE[1] => Some(1),
+        x => x.checked_sub(LEFT),
+    }
+}
 
 /// Class at each cycle of a read. `wrong` lists the cycles with an error, in order.
 pub fn course(wrong: &[usize], cycles: usize) -> Vec<usize> {
@@ -89,7 +101,7 @@ pub struct Illumina {
     pub tilt: Vec<f32>,
     /// Joint weight of both mates' quality level, [fragment length group][level 1][level 2].
     pub level: Vec<f32>,
-    /// Class of a read by its number of errors, [mate][level][class].
+    /// Class of a read by its number of errors, [reach][mate][level][class]. Models made before 28 December 2026 have one for all.
     pub clean: Vec<f32>,
     /// Where a read collapses, [mate][level][part of the read].
     pub fall: Vec<f32>,
@@ -118,6 +130,9 @@ pub struct Illumina {
     /// Some real pairs in the order of their levels, `PAIR` numbers each.
     #[serde(default)]
     pub pairs: Vec<u8>,
+    /// Share of the errors that `own` speaks of which come at this cycle or later. Shorter fragments get theirs sooner.
+    #[serde(default)]
+    pub due: Vec<f32>,
     /// How many reads have 0, 1, 2 ... errors, up to `COUNTED`.
     #[serde(default)]
     pub numbers: Vec<f32>,
@@ -237,7 +252,7 @@ impl Illumina {
             (self.net.entries, entries(self.lengths[0], k) + if self.repeats() { STATES + MORE } else if self.exact { STATES } else { 0 }),
             (self.net.extras, EXTRAS),
             (self.net.values, k),
-            (self.clean.len(), 2 * LEVELS * CLEAN),
+            (self.clean.len(), if self.repeats() { REACH } else { 1 } * 2 * LEVELS * CLEAN),
             (self.fall.len(), 2 * LEVELS * (FALLS + 1)),
             (self.no_call.len(), k),
             (self.ins.len(), RUN),
@@ -261,6 +276,9 @@ impl Illumina {
         let sound = |x: &[u8]| x[..2].iter().all(|&l| (l as usize) < LEVELS) && x[2..].chunks(COURSE).all(|x| x[0] as usize <= FALLS && x[1..].iter().all(|&g| (g as usize) < GRADES));
         if self.pairs.is_empty() == self.repeats() || self.pairs.len() % PAIR > 0 || !self.pairs.chunks(PAIR).all(sound) || !self.pairs.chunks(PAIR).is_sorted_by_key(|x| (x[0], x[1])) {
             return Err("courses of pairs are invalid");
+        }
+        if self.due.len() != if self.repeats() { self.own.len() } else { 0 } || self.due.iter().any(|x| !(x.is_finite() && *x > 0.0)) {
+            return Err("places of errors are invalid");
         }
         if self.numbers.len() != if self.repeats() { COUNTED + 1 } else { 0 } || self.numbers.iter().any(|x| !x.is_finite() || *x <= 0.0) {
             return Err("numbers of errors are invalid");
@@ -304,10 +322,20 @@ mod tests {
         assert_eq!(course(&[0, 2, 5], 7), [3, 2, 2, 1, 1, 1, 0].map(|left| LEFT + left));
         assert_eq!(course(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 9), [clean(9); 9]);
         assert_eq!([0, 1, 2, 3, 4, 5, 8, 9].map(group), [None, Some(0), Some(1), Some(2), Some(2), Some(3), Some(3), None]);
-        // In the last cycle, a class that owes an error means that this one is wrong.
-        for wrong in [&[][..], &[2], &[5], &[1, 4], &[3, 5], &[4, 5], &[1, 2, 5], &[0, 1, 2]] { assert_eq!(owes(course(wrong, 6)[5]), wrong.contains(&5), "{wrong:?}") }
+        // At every cycle the class tells how many errors are still to come, unless there are too many to count.
+        for wrong in [&[][..], &[2], &[5], &[1, 4], &[3, 5], &[4, 5], &[1, 2, 5], &[0, 1, 2]] {
+            let left: Vec<_> = (0..6).map(|t| Some(wrong.iter().filter(|&&w| w >= t).count())).collect();
+            assert_eq!(course(wrong, 6).into_iter().map(owed).collect::<Vec<_>>(), left, "{wrong:?}");
+        }
+        assert_eq!([3, clean(9), CLEAN - 1, CLEAN, FALLEN].map(owed), [None; 5]);
         // No state of a read with few errors looks like that of another one, and each has a row of its own.
         assert_eq!(rows(&[0; 40], 0, 0, 0, 0, &[0; COURSE], DONE[2], [0; 2], Call::Right, 10, 4, None)[CLASS] as usize, entries(10, 4) + STATES - 1);
+    }
+
+    #[test]
+    fn reads_are_grouped_by_how_far_their_fragment_reaches() {
+        assert_eq!([900, 300, 299, 225, 224, 150, 75, 74, 1].map(|n| reach(n, 300)), [0, 0, 4, 4, 3, 3, 2, 1, 1]);
+        assert!((1..70).all(|n| reach(n, 60) < REACH));
     }
 
     #[test]
