@@ -1,6 +1,6 @@
 use super::simulate::{agreement, ending, slot, Ends, SLOTS};
 use super::flaws::{Clear, Half, Shared};
-use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, HALVES, LEVELS, ROOM, RUN, SPANS, STATES};
+use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, LEVELS, PAIR, ROOM, RUN, SEGMENTS, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const MIN_DEPTH: u16 = 10;
+/// Most pairs whose course is kept.
+const PAIRS: usize = 32_768;
 /// Cycles used to train the network and passes over them.
 pub const SAMPLE: f64 = 12e6;
 const ROUNDS: usize = 5;
@@ -75,7 +77,7 @@ impl Lesson<'_> {
     /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the class
     /// of the read by its errors, where enough of it is known.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, r: &Read, level: [usize; 2], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
+    fn add(&mut self, r: &Read, level: usize, way: &[u8], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
         let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
         origin(r, seq, &mut self.template);
         extend(&mut self.template, &self.adapter[r.mate], len);
@@ -102,7 +104,7 @@ impl Lesson<'_> {
             if known && t + 1 == self.cycles { self.ends[r.mate][ending(b, base, due)] += 1 }
             base = b;
             data.ticks.push(Tick {
-                rows: rows(&self.trio, s.at, t, r.mate, level, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k, Some(self.repeat.get(s.at).copied().unwrap_or(repeat::NONE))), outcome: [3, b.min(3) as u8, 0], known,
+                rows: rows(&self.trio, s.at, t, r.mate, level, way, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k, Some(self.repeat.get(s.at).copied().unwrap_or(repeat::NONE))), outcome: [3, b.min(3) as u8, 0], known,
                 at: data.marks.len() as u32,
             });
             data.sites.push(site::note(site::key(&self.template, s.at, 1, false), due));
@@ -129,7 +131,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     // Called bases in the middle and at the end of reads by mate and length.
     let mut called: HashMap<(usize, usize), [[u64; 5]; 2]> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
-    let mut halves = means.clone();
+    let mut segments = means.clone();
     let mut used = [false; 94];
     // First and last base covered on every contig, and the bases that are covered well and free of variants.
     let mut spans = vec![(usize::MAX, 0); reference.len()];
@@ -148,7 +150,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             let seen = called.entry((r.mate, r.seq.len())).or_default();
             for (at, seen) in [r.seq.len() / 2, r.seq.len().saturating_sub(1)].into_iter().zip(seen) { seen[called_base(r, at)] += 1 }
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
-            halves[r.mate][(mean(first_half(r)) * 64.0) as usize] += 1;
+            for x in segment_means(r, r.seq.len()) { segments[r.mate][(x * 64.0) as usize] += 1 }
             r.qual.iter().for_each(|&q| used[q as usize] = true);
         }
         if !reliable(r) {
@@ -202,8 +204,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let index = nearest(&alphabet);
     let cuts = means.map(|h| split(&h, LEVELS));
     let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
-    let halves_at = halves.map(|h| split(&h, HALVES));
-    let half = |r: &Read| part(&halves_at[r.mate], mean(first_half(r)));
+    let steps = segments.map(|h| split(&h, GRADES));
+    // Where a read collapses and how good each part of it is.
+    let way_of = |r: &Read, fallen: usize| -> [u8; COURSE] {
+        let grades = segment_means(r, cycles).map(|x| part(&steps[r.mate], x) as u8);
+        let place = if fallen < r.seq.len() { fallen * FALLS / r.seq.len() } else { FALLS };
+        std::array::from_fn(|i| if i == 0 { place as u8 } else { grades[i - 1] })
+    };
 
     let excluded = |c: usize, p: usize| {
         let bad = |p: usize| !good.get(c, p);
@@ -211,14 +218,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     };
 
     let keep = budget / (total as f64 * cycles as f64);
-    let mut rng = Rng::new(effort.seed, 0);
+    let (mut rng, mut choice) = (Rng::new(effort.seed, 0), Rng::new(effort.seed, 1));
     let mut data = Data::with_room(sample.min(total as usize * cycles));
     let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles], ends: Ends::default() };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
-    let mut first = vec![0f32; 4 * LEVELS * HALVES];
-    let mut second = vec![0f32; LEVELS * HALVES * HALVES];
+    let (mut pairs, mut complete): (Vec<[u8; PAIR]>, usize) = (Vec::new(), 0);
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
@@ -228,8 +234,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
     // A small count keeps every pair of levels possible.
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
-    // Mate, level, level of the first half and an early collapse of reads whose partner has not come yet.
-    let mut waiting: HashMap<u64, (u8, u8, u8, bool)> = HashMap::new();
+    // Mate, level and course of reads whose partner has not come yet, and whether it is certain where they collapse.
+    let mut waiting: HashMap<u64, (u8, u8, [u8; COURSE], bool)> = HashMap::new();
     // Mates that overlap show which errors were in the molecule.
     let (mut halves, mut shared, mut clear): (HashMap<u64, Half>, _, _) = (HashMap::new(), Shared::default(), Clear::default());
     let mut run: Vec<u8> = Vec::new();
@@ -240,36 +246,38 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             return Ok(());
         }
         reads += 1;
-        let (len, c, h) = (r.seq.len(), class(r), half(r));
+        let (len, c) = (r.seq.len(), class(r));
         let seq = &reference[r.contig].seq;
         let wrong_end = collapsed(r, seq);
         let fallen = falls_at(wrong_end, len);
-        let mut early = false;
-        if reliable(r) {
-            let (row, place) = (r.mate * LEVELS + c, if fallen < len { fallen * FALLS / len } else { FALLS });
-            early = place < FALLS / 2;
-            fall[row * (FALLS + 1) + place] += 1.0;
-            first[(2 * row + early as usize) * HALVES + h] += 1.0;
-        }
+        let way = way_of(r, if reliable(r) { fallen } else { len });
+        if reliable(r) { fall[(r.mate * LEVELS + c) * (FALLS + 1) + way[0] as usize] += 1.0 }
         match waiting.remove(&r.name) {
-            Some((mate, other, half, fell)) if mate as usize != r.mate => {
+            Some((mate, other, way_back, certain)) if mate as usize != r.mate => {
                 let (a, b) = if mate == 0 { (other as usize, c) } else { (c, other as usize) };
-                let (one, two, early) = if mate == 0 { (half as usize, h, early) } else { (h, half as usize, fell) };
-                if !early { second[(b * HALVES + one) * HALVES + two] += 1.0 }
+                let ways = if mate == 0 { [way_back, way] } else { [way, way_back] };
+                let mut both = [a as u8; PAIR];
+                both[1] = b as u8;
+                both[2..].copy_from_slice(ways.as_flattened());
+                // Every pair has the same chance to be kept.
+                if certain && reliable(r) {
+                    complete += 1;
+                    if pairs.len() < PAIRS { pairs.push(both) } else if let Some(x) = pairs.get_mut(choice.below(complete)) { *x = both }
+                }
                 pooled[a * LEVELS + b] += 1.0;
                 if r.inward {
                     let at = span(r.template.unsigned_abs() as usize);
                     pair[(at * LEVELS + a) * LEVELS + b] += 1.0;
                 }
             }
-            _ => { waiting.insert(r.name, (r.mate as u8, c as u8, h as u8, early)); }
+            _ => { waiting.insert(r.name, (r.mate as u8, c as u8, way, reliable(r))); }
         }
         for (&q, &b) in r.qual.iter().zip(&r.seq) {
             n_base[index[q as usize]] += 1;
             n_n[index[q as usize]] += (b == b'N') as u64;
         }
         if rng.unit() < keep {
-            if let Some(class) = lesson.add(r, [c, h], wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
+            if let Some(class) = lesson.add(r, c, &way, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
                 classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
             }
         }
@@ -362,7 +370,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         scan(bam, reference, true, |x| report("Judging the network", x), |r| {
             if !fits(r) || rng.unit() >= UNSEEN / all { return Ok(()) }
             let wrong_end = collapsed(r, &reference[r.contig].seq);
-            lesson.add(r, [class(r), half(r)], wrong_end, falls_at(wrong_end, r.seq.len()), |_| false, &mut unseen, &mut unused);
+            let fallen = falls_at(wrong_end, r.seq.len());
+            lesson.add(r, class(r), &way_of(r, fallen), wrong_end, fallen, |_| false, &mut unseen, &mut unused);
             Ok(())
         })?;
         unseen.close();
@@ -385,20 +394,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         row.iter_mut().zip(&falls).for_each(|(x, p)| *x += 20.0 * p);
         normalise(row);
     }
-    // A level that was not seen to collapse early takes the halves of its other reads, and one that was never seen any.
-    for x in first.chunks_mut(2 * HALVES) {
-        let (whole, early) = x.split_at_mut(HALVES);
-        early.iter_mut().zip(&*whole).for_each(|(a, b)| *a += 0.001 * b + 0.001);
-        whole.iter_mut().for_each(|a| *a += 0.001);
-        normalise(whole);
-        normalise(early);
-    }
-    for (row, usual) in second.chunks_mut(HALVES * HALVES).zip(first[2 * LEVELS * HALVES..].chunks(2 * HALVES)) {
-        for row in row.chunks_mut(HALVES) {
-            row.iter_mut().zip(usual).for_each(|(a, b)| *a += 5.0 * b);
-            normalise(row);
-        }
-    }
+    pairs.sort_unstable();
     let gc = recovery(&gc, &insert, reference, &spans);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
     let uneven = uneven::learn(&middles, reference, &gc, usual as usize);
@@ -411,7 +407,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         row.iter_mut().zip(&pooled).for_each(|(x, p)| *x += 50.0 * p);
         normalise(row);
     }
-    if reads > 0 && pooled.iter().all(|&x| x == pooled[0]) {
+    if pairs.is_empty() {
         return Err(Problem::new("No complete read pairs").file(bam).advice("Use a BAM that holds both mates of each pair.").into());
     }
     let mut model = Illumina {
@@ -437,8 +433,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         del_size,
         flaws,
         exact: true,
-        first,
-        second,
+        pairs: pairs.into_flattened(),
         own,
         last: vec![1.0; 4],
     };
@@ -576,10 +571,14 @@ fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
     out.extend((0..n as isize).map(|j| if r.reverse { complement(base(first - j)) } else { base(first + j) }));
 }
 
-/// Qualities of the first half of a read, in the order of the alignment.
-fn first_half(r: &Read) -> &[u8] {
+/// Mean quality of every part of a read. A read that is shorter than others lacks some of the last one.
+fn segment_means(r: &Read, cycles: usize) -> [f64; SEGMENTS] {
     let n = r.qual.len();
-    if r.reverse { &r.qual[n / 2..] } else { &r.qual[..n.div_ceil(2)] }
+    std::array::from_fn(|i| {
+        // The cycles that `rows` counts to this part.
+        let [a, b] = [i, i + 1].map(|i| (i * cycles).div_ceil(SEGMENTS).min(n));
+        if a == b { mean(&r.qual) } else { mean(if r.reverse { &r.qual[n - b..n - a] } else { &r.qual[a..b] }) }
+    })
 }
 
 /// Base called at a cycle, 4 for none.
