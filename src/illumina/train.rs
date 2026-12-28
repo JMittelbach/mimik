@@ -154,7 +154,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
     // Of every part of either read, so that each has grades of its own.
     let mut segments = vec![vec![0u64; 100 * 64]; 2 * SEGMENTS];
-    let mut used = [false; 94];
+    let mut used = [0u64; 94];
     // First and last base covered on every contig, and the bases that are covered well and free of variants.
     let mut spans = vec![(usize::MAX, 0); reference.len()];
     let mut good = Marks::new(reference);
@@ -173,7 +173,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             for (at, seen) in [r.seq.len() / 2, r.seq.len().saturating_sub(1)].into_iter().zip(seen) { seen[called_base(r, at)] += 1 }
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
             for (h, x) in segments[r.mate * SEGMENTS..].iter_mut().zip(segment_means(r, r.seq.len())) { h[(x * 64.0) as usize] += 1 }
-            r.qual.iter().for_each(|&q| used[q as usize] = true);
+            r.qual.iter().for_each(|&q| used[q as usize] += 1);
         }
         if !reliable(r) {
             return Ok(());
@@ -223,7 +223,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let adapter = found.map(|x| x.0);
     let cut = [0, 1].map(|m| called.get(&(m, cycles)).is_some_and(|x| trimmed(x, code(adapter[m][0]))));
 
-    let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
+    let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize] > 0).collect();
+    let sure = super::flaws::good(&used);
     let k = alphabet.len();
     let index = nearest(&alphabet);
     let cuts = means.map(|h| split(&h, LEVELS));
@@ -345,7 +346,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                     if b == seq[at] { good += 1 } else { bad += 1 }
                     let rate = &mut rates[r.mate * 94 + r.qual[i + j] as usize];
                     *rate = [rate[0] + (b != seq[at]) as u64, rate[1] + 1];
-                    if r.qual[i + j] >= super::flaws::GOOD {
+                    if r.qual[i + j] >= sure {
                         half.good[at - r.start] = true;
                         if b != seq[at] { half.wrong.push((at, b)) }
                     }
@@ -527,12 +528,19 @@ fn adjust(lift: &mut [f32; 2], tilt: &mut [f32], real: &[u64], written: &[u64]) 
         for (x, f) in real[rows][k..].iter_mut().zip(flaws) { *x = x.saturating_sub((*f as f64 * share).round() as u64) }
     }
     let real = &real[..];
-    for (s, tilt) in tilt.chunks_mut(k).enumerate() { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
+    for (s, tilt) in tilt.chunks_mut(k).enumerate() {
+        // Two half steps. Where the network is sure of a quality its share follows a factor only slowly, so nothing swings back.
+        for _ in 0..2 { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
+    }
     for (part, lift) in lift.iter_mut().enumerate() {
         let sums = |x: &[u64]| [slot(part == 1, false), slot(part == 1, true)].map(|s| x[s * k..][..k].iter().sum::<u64>());
         let mut odds = [1.0, *lift];
         steer(&mut odds, &sums(real), &sums(written));
         *lift = odds[1] / odds[0];
+        if std::env::var_os("MIMIK_LOSS").is_some() {
+            let top = |x: &[u64]| { let at = slot(part == 1, true) * k; (0..k).rev().take(8).map(|q| 1e6 * x[at + q] as f64 / (x[at + q] + x[at - k + q]).max(1) as f64).collect::<Vec<_>>() };
+            eprintln!("errors of the machine per million bases of the best qualities, real {:.0?} written {:.0?}", top(real), top(written));
+        }
         if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("part {part} right and wrong bases real {:?} written {:?} lift {lift:.3}", sums(real), sums(written)) }
     }
 }

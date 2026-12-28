@@ -10,9 +10,12 @@ use std::collections::{HashMap, HashSet};
 const LEAST: usize = 10;
 /// Bases next to the ends of alignments that are not trusted.
 pub const EDGE: usize = 5;
-/// Quality from which a wrong base is hardly ever an error of the machine. Poor bases of both mates often show the same wrong
-/// one, as the machine errs towards the same neighbour.
-pub const GOOD: u8 = 30;
+/// Quality from which a wrong base is hardly ever an error of the machine, given how many bases have each one. Poor bases of both
+/// mates often show the same wrong one, as the machine errs towards the same neighbour. So only the better half counts.
+pub fn good(seen: &[u64]) -> u8 {
+    let (half, mut sum) = (seen.iter().sum::<u64>() / 2, 0);
+    (seen.iter().position(|x| { sum += x; sum > half }).unwrap_or(0) as u8).max(30)
+}
 
 /// One mate as the other one needs it: aligned reference bases, which of them were read with good quality, and the wrong ones
 /// among these by place.
@@ -201,6 +204,12 @@ mod tests {
         let found = shared.learn(&Clear { wrong: 1e5, bases: 1e6 });
         assert!(check(&found) && (found[4] / 1e-3 - 1.0).abs() < 0.15 && found[4] == found[11] && found[1] < 1e-4 && found[0] == 0.0, "{found:?}");
         assert!(Shared::default().learn(&Clear::default()).is_empty());
+    }
+
+    #[test]
+    fn the_better_half_of_all_bases_is_good() {
+        let seen = |x: &[(usize, u64)]| { let mut out = [0; 94]; x.iter().for_each(|x| out[x.0] = x.1); good(&out) };
+        assert_eq!([seen(&[(12, 10), (30, 15), (37, 20), (38, 40)]), seen(&[(2, 5), (12, 10), (24, 10), (40, 90)]), seen(&[(2, 50), (12, 10), (24, 10), (40, 20)])], [37, 40, 30]);
     }
 
     #[test]
