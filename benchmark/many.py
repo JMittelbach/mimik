@@ -12,6 +12,7 @@ so whatever they add is in both numbers. The classifier sees qualities and error
 library: short reads are cut to one length, and only whole ones from longer fragments count. The difference is taken in units of d', which has no upper end where
 areas do: 0.76 stands for one, 0.92 for two and 0.98 for three standard deviations between two sets."""
 
+import gzip
 import json
 import os
 import subprocess
@@ -34,7 +35,7 @@ HOME = Path("data/many")
 MIMIK = Path("target/release/mimik")
 VALID = 8
 SAME = {"miseq", "hiseq-2500"}   # their last letter is much worse than all others, so only runs with the same number of cycles go together. Others may differ by one
-CUT = {"novaseq-x": 145, "nextseq-2000": 145}   # common length of short reads in a comparison, all cycles but the last otherwise
+CUT = {"novaseq-x": 145, "nextseq-2000": 145, "hiseq-2500": 249}   # common length of short reads in a comparison, all cycles but the last otherwise
 # Bases of genome from every training run by paired or not, the depth, and how far molecules may reach beyond a piece.
 PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000, False: 40_000}
 MOLECULES = {True: 8000, False: 1500}
@@ -206,6 +207,9 @@ def write(profile, run, label, model, more=(), seed=11):
     with pysam.FastxFile(str(folder / "ref.fa")) as f:
         size = sum(len(r.sequence) for r in f)
     cycles = row["seen"]["cycles"]
+    if paired:  # a model may know shorter reads only
+        with gzip.open(model) as f:
+            cycles = min(cycles, max(json.load(f)["profile"]["lengths"]))
     bases = 1.7 * MOLECULES[paired] * (2 * cycles if paired else row["length"])
     subprocess.run([str(MIMIK.resolve() if not os.environ.get("MIMIK") else Path(os.environ["MIMIK"]).resolve()), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{bases / size:.6f}", "--seed", str(seed),
                     "--threads", "2", "--output", "m", *(["--read-length", str(cycles)] if paired else []), *more], cwd=out, check=True, capture_output=True)
