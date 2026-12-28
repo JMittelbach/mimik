@@ -80,7 +80,7 @@ MODEL = re.compile(r"dna_r[\d.]+_e[\d.]+_\d+bps_(?:fast|hac|sup)@v\d+\.\d+\.\d+"
 
 def part_of(url, size):
     """The first bytes of a file."""
-    with urllib.request.urlopen(urllib.request.Request(f"https://{url}", headers={"User-Agent": "generic-client", "Range": f"bytes=0-{size - 1}"}), timeout=300) as reply:
+    with urllib.request.urlopen(urllib.request.Request("https://" + urllib.parse.quote(url), headers={"User-Agent": "generic-client", "Range": f"bytes=0-{size - 1}"}), timeout=300) as reply:
         return reply.read(size)
 
 

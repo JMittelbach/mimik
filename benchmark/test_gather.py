@@ -72,6 +72,13 @@ class Rules(unittest.TestCase):
         self.assertEqual([strange("miseq", n) for n in ("M02248", "D00480", None)], [False, True, False])
         self.assertEqual([strange("novaseq-x", n, seen()["values"]) for n in ("LH00123", "lh00123", "LL00152", "A00123")], [False] * 3 + [True])
 
+    def test_file_names_with_special_signs_are_asked_for_as_they_are(self):
+        with mock.patch.object(gather.urllib.request, "urlopen") as ask:
+            gather.part_of("ftp.sra.ebi.ac.uk/vol1/RUN-1#PBE59291#1.bam", 100)
+        sent = ask.call_args[0][0]
+        self.assertEqual(sent.full_url, "https://ftp.sra.ebi.ac.uk/vol1/RUN-1%23PBE59291%231.bam")
+        self.assertEqual(sent.get_header("Range"), "bytes=0-99")
+
     def test_nanopore_reads_name_their_basecaller(self):
         import gzip
         import struct
