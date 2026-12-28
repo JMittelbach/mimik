@@ -29,15 +29,18 @@ BEYOND = (0.01, 0.05, 0.95, 0.99)
 @lru_cache(maxsize=None)
 def judged(profile):
     """For every piece of the reference how many bases up to each place can be judged."""
-    _, mask = anatomy.reference(anatomy.Path("data") / anatomy.BASE[profile])
+    return sums(anatomy.reference(anatomy.Path("data") / anatomy.BASE[profile])[1])
+
+
+def sums(mask):
     return [np.concatenate([[0], np.cumsum(m)]) for m in mask.values()]
 
 
-def inside(profile, contig, start, end):
+def inside(judged, contig, start, end):
     """Whether at least half of the bases under a read can be judged. Pieces of reference are cut with margins where no real read
     lies and nothing counts. Simulated reads lie there too and would all seem free of errors."""
     out = np.zeros(len(contig), bool)
-    for c, sums in enumerate(judged(profile)):
+    for c, sums in enumerate(judged):
         k = contig == c
         a, b = start[k].astype(int), end[k].astype(int)
         out[k] = sums[b] - sums[a] >= 0.5 * (b - a)
@@ -45,13 +48,13 @@ def inside(profile, contig, start, end):
 
 
 class Set:
-    """One run or one simulation, with named columns."""
+    """One run or one simulation, with named columns. Runs that lie on genomes of their own bring their rows and places along."""
 
-    def __init__(self, profile, name):
-        r = anatomy.load(profile, name)
+    def __init__(self, profile, name, rows=None, places=None):
+        r = rows or anatomy.load(profile, name)
         self.name, self.tables, self.depth = name, {k: r[k] for k in anatomy.TABLES}, r["depth"]
         fields = [str(f) for f in r["fields"]]
-        data = r["data"][inside(profile, *(r["data"][:, fields.index(f)] for f in ("contig", "start", "end")))]
+        data = r["data"][inside(places or judged(profile), *(r["data"][:, fields.index(f)] for f in ("contig", "start", "end")))]
         for i, f in enumerate(fields):
             setattr(self, f, data[:, i])
         self.errors = self.subs + self.ins + self.dels
@@ -108,7 +111,10 @@ def windows(profile):
     """GC share of the places of 1 kb for which anatomy.py counts reads. Only the middle half of every stretch of reference counts:
     real reads that reached over an end were left out when the stretches were cut, so the ends are empty for no biological reason."""
     from pathlib import Path
-    ref, _ = anatomy.reference(Path("data") / anatomy.BASE[profile])
+    return shares(anatomy.reference(Path("data") / anatomy.BASE[profile])[0])
+
+
+def shares(ref):
     out = []
     for s in ref.values():
         n = len(s) // anatomy.DEPTH + 1

@@ -12,6 +12,8 @@ python benchmark/character.py draw PROFILE MODEL LABEL N         N experiments, 
 python benchmark/character.py copy PROFILE MODEL                 experiments with the character of every run, to test the idea
 python benchmark/character.py judge PROFILE LABEL OTHER          which of two ways predicts unseen runs better
 python benchmark/character.py loo PROFILE                        every run predicted from the others, without any simulation
+
+Runs of many.py lie on genomes of their own. For them, `loo`, `measure` and `store` take PROFILE:KIND, such as miseq:"whole scale".
 """
 
 import gzip
@@ -22,7 +24,7 @@ import numpy as np
 
 import anatomy
 from anatomy import HOME
-from portrait import Set, names, stats, windows
+from portrait import Set, names, shares, stats, sums, windows
 
 GROUPS, LEVELS, SPANS, INSERTS = 16, 32, 8, 16
 
@@ -88,10 +90,55 @@ def leaning(depth, gc):
     return float(np.polyfit(middle[use] / n[use], np.log(total[use] / n[use]), 1, w=np.sqrt(n[use]))[0])
 
 
-def characters(profile, runs, pool=None):
+def alone(args):
+    """A run on the genome of its own sample. Coverage counts on the longest sequence only, as plasmids have copies of their own."""
+    import many
+    import pysam
+    import zlib
+    profile, kind, run, amount = args
+    paired, folder = many.gather.KINDS[profile][2], HOME / f"{profile}-{kind.replace(' ', '-')}" / run
+    ref, known = many.genome(run)
+    if not (folder / "map.sam").exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "ref.fa").write_text("".join(f">{n}\n{s}\n" for n, s in ref.items()))
+        got = sorted(many.molecules(many.home(run) / "map.bam", paired), key=lambda m: zlib.crc32(b"character " + m[0].split(None, 1)[0].encode()))
+        many.align(folder, many.gather.preset(profile), "ref.fa", many.fastq(folder, "r", got[:amount]), "map.sam")
+    ref, known = {n: anatomy.CODE[np.frombuffer(s.encode(), np.uint8)] for n, s in ref.items()}, {n: x == 1 for n, x in known.items()}
+    rows, at = anatomy.rows(folder, ref, known, paired), 0
+    main = max(ref, key=lambda n: len(ref[n]))
+    for n, s in ref.items():
+        size = max(0, len(s) // anatomy.DEPTH - 1)
+        if n == main:
+            depth, gc = rows["depth"][at:at + size], shares({n: s})
+        at += size
+    return Set(profile, run, {**rows, "depth": depth}, sums(known)), leaning(depth, gc)
+
+
+def gathered(profile, kind, amount=30_000):
+    """The training runs of a model of many.py and how their coverage follows GC. All give as many molecules."""
+    import many
+    from concurrent.futures import ProcessPoolExecutor
+    runs = [r["run"] for r in many.parts(profile, kind)[0]]
+    amount = amount if many.gather.KINDS[profile][2] else amount // 10
+    with ProcessPoolExecutor(4) as pool:
+        found = dict(zip(runs, pool.map(alone, [(profile, kind, r, amount) for r in runs])))
+    return {r: x[0] for r, x in found.items()}, {r: x[1] for r, x in found.items()}
+
+
+def known(name):
+    """Characters of the training runs of a model, or of all runs at hand where none is marked as one."""
+    profile, _, kind = name.partition(":")
+    if kind:
+        sets, lean = gathered(profile, kind)
+        return characters(profile, list(sets), sets=sets, lean=lean)
+    real = names(profile, "mimik")[0]
+    return characters(profile, [r for r in real if r.startswith("train-")] or real)
+
+
+def characters(profile, runs, pool=None, sets=None, lean=None):
     """One row of numbers for every run, measured against the runs in `pool`."""
     pool = pool or runs
-    sets = {n: Set(profile, n) for n in {*runs, *pool}}
+    sets = sets or {n: Set(profile, n) for n in {*runs, *pool}}
     paired, mates = next(iter(sets.values())).paired, (1, 2) if next(iter(sets.values())).paired else (1,)
     n, size = (LEVELS, "insert") if paired else (GROUPS, "length")
     every = lambda f, m: np.concatenate([getattr(sets[p], f)[(sets[p].mate == m) & np.isfinite(getattr(sets[p], f))] for p in pool])
@@ -105,8 +152,10 @@ def characters(profile, runs, pool=None):
         g = np.concatenate([np.searchsorted(edges[m], sets[p].quality[sets[p].mate == m], "right") for p in pool])
         known = np.bincount(g, np.concatenate([sets[p].known[sets[p].mate == m] for p in pool]), n)
         rate[m] = {k: np.bincount(g, np.concatenate([getattr(sets[p], k)[sets[p].mate == m] for p in pool]), n) / np.maximum(1, known) for k in ("subs", "ins", "dels")}
-    out, gc = {}, windows(profile)
-    lean = {p: leaning(sets[p].depth, gc) for p in sets}
+    if lean is None:
+        gc = windows(profile)
+        lean = {p: leaning(sets[p].depth, gc) for p in sets}
+    out = {}
     for r in runs:
         s, row = sets[r], []
         for m in mates:
@@ -191,11 +240,11 @@ def write(model, path):
 def draw(profile, source, label, n, runs=None):
     from pathlib import Path
     real, _ = names(profile, "mimik")
-    known = characters(profile, runs or [r for r in real if r.startswith("train-")] or real)
+    learned = characters(profile, runs or [r for r in real if r.startswith("train-")] or real)
     folder = HOME / profile / "models"
     folder.mkdir(exist_ok=True)
     for i in range(1, int(n) + 1):
-        model = write(dress(read(Path(source)), fresh(known, np.random.default_rng([i, 7]))), folder / f"{label}-{i}.mimik")
+        model = write(dress(read(Path(source)), fresh(learned, np.random.default_rng([i, 7]))), folder / f"{label}-{i}.mimik")
         anatomy.simulate(profile, label, model, i)
         print(profile, label, i, len(anatomy.load(profile, f"{label}-{i}")["data"]), "reads", flush=True)
 
@@ -204,13 +253,15 @@ FEWEST = 4  # runs, see src/character.rs
 
 
 def store(profile, path):
-    """Writes the characters of the training runs into a model. They must be runs that can be compared, so of one genome."""
+    """Writes the characters of the training runs into a model. They must be runs that can be compared, so of one genome, or each of
+    its own."""
     from pathlib import Path
     from label import know, store as put
-    runs = [r for r in names(profile, "mimik")[0] if r.startswith("train-")]
-    if len(runs) < FEWEST:
-        raise SystemExit(f"{profile}: {len(runs)} comparable training runs do not tell how runs differ")
-    path, found = Path(path), [[round(float(x), 6) for x in c] for c in characters(profile, runs).values()]
+    if ":" not in profile and not any(r.startswith("train-") for r in names(profile, "mimik")[0]):
+        raise SystemExit(f"{profile}: no training run at hand")
+    path, found = Path(path), [[round(float(x), 6) for x in c] for c in known(profile).values()]
+    if len(found) < FEWEST:
+        raise SystemExit(f"{profile}: {len(found)} comparable training runs do not tell how runs differ")
     put(path, know(gzip.decompress(path.read_bytes()).decode(), found))
     print(f"{profile}: {len(found)} runs known")
 
@@ -246,8 +297,8 @@ def loo(profile, times=400):
     """Every run is left out once and predicted from the others: by their average, as a pooled model does, by a new character, and by a
     character whose numbers are drawn apart from each other. Mean score over all characteristics, in units of their spread. The
     last two can only differ in the joint score."""
-    real = names(profile, "mimik")[0]
-    x = np.array(list(characters(profile, real, [r for r in real if r.startswith("train-")] or real).values()))
+    real = [] if ":" in profile else names(profile, "mimik")[0]
+    x = np.array(list((characters(profile, real, [r for r in real if r.startswith("train-")] or real) if real else known(profile)).values()))
     if len(x) < 4:
         raise SystemExit(f"{profile} has {len(x)} runs, too few to leave one out")
     x, rng, out = x / np.where(x.std(0, ddof=1) > 0, x.std(0, ddof=1), 1), np.random.default_rng(1), dict(average=[], character=[], apart=[])
@@ -277,8 +328,8 @@ def judge(profile, *labels):
 if __name__ == "__main__":
     what, profile, *rest = sys.argv[1:]
     if what == "measure":
-        real, _ = names(profile, "mimik")
-        found = characters(profile, real, [r for r in real if r.startswith("train-")] or real)
+        real = [] if ":" in profile else names(profile, "mimik")[0]
+        found = characters(profile, real, [r for r in real if r.startswith("train-")] or real) if real else known(profile)
         print("| Run | " + " | ".join(titles(len(next(iter(found.values()))) == 10)) + " |")
         for n, c in found.items():
             print(f"| {n} | " + " | ".join(f"{x:+.2f}" for x in c) + " |")
@@ -287,7 +338,7 @@ if __name__ == "__main__":
         gain = np.array(found["average"]) - found["character"]
         print(f"{profile}: {len(gain)} runs, " + ", ".join(f"{k} {np.mean(v):.3f}" for k, v in found.items()) + f"; the character is better than the average for {(gain > 0).sum()} runs, "
               f"and better than one drawn apart for {(np.array(found['apart, jointly']) > found['character, jointly']).sum()}")
-        (HOME / profile / "loo.json").write_text(json.dumps(found))
+        (HOME / profile.replace(":", "-").replace(" ", "-") / "loo.json").write_text(json.dumps(found))
     elif what == "judge":
         found = judge(profile, *rest)
         for label, runs in found.items():
