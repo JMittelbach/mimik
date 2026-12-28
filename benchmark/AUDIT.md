@@ -62,6 +62,33 @@ The rules of the final test did not ask for all of these facts, so seven faulty 
 * **NovaSeq X**: 0.733 was measured on a run that holds two strains. The number is a description of that run only.
 * **MiSeq**: the verdict had no value before and was not computed again.
 
+## The new runs
+
+A new draw asked the archive for runs of microbes whose own sample has a finished genome, one run of each study. Two fifths, 60 at most, were
+sealed for the next final test and have not been opened. Of the others, this is what the rules left:
+
+| Platform | Looked at | Of use | Main reasons against the rest |
+|---|---:|---:|---|
+| MiSeq | 84 | 52 | failed cycles (18), adapter (12) |
+| HiSeq 2500 | 99 | 27 | quality values of another software (59), other machine (20), failed cycles (14) |
+| NextSeq 2000 | 64 | 36: 22 older, 14 newer | quality values (12), failed cycles (12), other machine (9) |
+| NovaSeq X | 112 | 56: 32 older, 24 newer | quality values (33), other machine (31) |
+| Revio | 42 | 22 | hardly covered (14), other machine (5) |
+| Sequel II | 60 | 31 | quality values (28), many reads below 99% (19) |
+| ONT SUP | 4 | 3 | mapped |
+| ONT HAC | 2 | 1 | mapped |
+
+A run can have several reasons. What this showed:
+
+* **Two platforms hold two kinds of runs.** NextSeq 2000 and NovaSeq X write other quality values since an update of their software. A model
+  writes one kind, so the newer runs need models of their own. Mimik had none.
+* **Ten runs filed as HiSeq 2500 were written by a MiSeq.** Their read names are gone, but a MiSeq hardly ever gives a quality of 40 or
+  more, and a HiSeq does so all the time. All runs that kept the name of a MiSeq fail this rule and no run with the name of a HiSeq does. With
+  them the new HiSeq model was no better than the old one, without them it is. No such run was in the first final test.
+* **ONT runs with a genome of their own sample are rare.** Seven for SUP and three for HAC in the whole archive.
+* **The ONT SUP model had seen showcase runs only.** Its cells hold 0.08% errors, those of three other laboratories 0.2 to 1.1%.
+* **Leftover adapter is no fact about the machine.** Laboratories trim long reads or do not, so clipped ends are left out when runs are compared.
+
 ## Weak rather than faulty
 
 * **HiSeq 2500**: the model learned from five flow cells of one library. One laboratory, one sample.
@@ -79,3 +106,8 @@ The cells of long reads agree with each other in length, errors and promised acc
 * Damage of the DNA was overestimated by 10 to 80% for the same reason, so models added errors to good bases that real reads do not have.
 * Runs of the NextSeq and NovaSeq X were called cut although the software of the machine removes adapters by itself.
 * The last base of a read was treated like any other. It is wrong in up to 30% of MiSeq reads and then mostly repeats the one before.
+* Reads that should have had no error still got one now and then, because the corrections after training multiplied a small chance. Reads from
+  short fragments were given the errors of whole reads. Together this wrote twice as many reads with a single error as real runs have there.
+* The classifier does not see at which letter of a read an error or a quality stands. The first ten letters alone told MiSeq reads of Mimik from
+  real ones at 0.62, where 0.5 is chance. After the corrections it is 0.51 to 0.52.
+* 16 runs of the NovaSeq X were refused as cut at first. Only their adapters had been trimmed, so they are of use.
