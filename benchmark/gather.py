@@ -130,11 +130,16 @@ def draw(profile, used, seen):
                                 genome=found[2], pieces=found[1], size=found[3], by=found[4]))
                 break
             why["no genome of the sample"] += 1
-    left = SEALED
-    for row in out:
+    seal(out, seen)
+    return dict(seed=SEED, date=time.strftime("%Y-%m-%d"), studies=len(studies), refused=dict(why.most_common()), runs=out)
+
+
+def seal(runs, seen=()):
+    """The first runs of the order are sealed, two fifths of all at most."""
+    left = min(SEALED, 2 * len(runs) // 5)
+    for row in runs:
         row["part"] = "open" if row["study"] in seen or not left else "sealed"
         left -= row["part"] == "sealed"
-    return dict(seed=SEED, date=time.strftime("%Y-%m-%d"), studies=len(studies), refused=dict(why.most_common()), runs=out)
 
 
 def book():

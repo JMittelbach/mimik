@@ -32,6 +32,12 @@ class Draw(unittest.TestCase):
         # The first ones are sealed, but for those of studies that somebody has looked at.
         self.assertTrue(all((r["part"] == "sealed") == (r["study"] not in ("S10", "S11")) for r in a["runs"][:gather.SEALED]))
 
+    def test_a_small_platform_keeps_most_of_its_runs_for_learning(self):
+        for n, sealed in ((180, 60), (159, 60), (150, 60), (71, 28), (4, 1), (0, 0)):
+            runs = [dict(study=str(i)) for i in range(n)]
+            gather.seal(runs)
+            self.assertEqual([r["part"] for r in runs], ["sealed"] * sealed + ["open"] * (n - sealed))
+
     def test_the_archive_record_alone_can_rule_out_a_run(self):
         row = self.rows(1)[0]
         self.assertIsNone(gather.unfit(row, "novaseq-x"))
