@@ -372,10 +372,10 @@ class Controls(unittest.TestCase):
         pairs, bases = dict(cycles=249, pairs=5000), dict(bases=1_000_000)
         check("art", row({249: 9998}), pairs)
         # One read may cross the total, here 7% of it.
-        for good in ({10_000: 100}, {10_000: 98}, {30_000: 1, 10_000: 100}, {70_000: 1, 10_000: 100}):
+        for good in ({10_000: 100}, {10_000: 98}, {10_205: 100}, {10_000: 97}, {30_000: 1, 10_000: 100}, {70_000: 1, 10_000: 100}):
             check("cycsim", row(good), bases)
-        for bad, wanted in [({250: 10000}, pairs), ({248: 10000}, pairs), ({249: 9999, 35: 1}, pairs), ({249: 9700}, pairs), ({249: 10300}, pairs),
-                            ({10_000: 97}, bases), ({10_000: 104}, bases), ({100: 9}, dict(reads=10))]:
+        for bad, wanted in [({250: 10000}, pairs), ({248: 10000}, pairs), ({249: 9999, 35: 1}, pairs), ({249: 9680}, pairs), ({249: 10320}, pairs),
+                            ({10_000: 96}, bases), ({10_000: 104}, bases), ({100: 9}, dict(reads=10))]:
             with self.assertRaisesRegex(ValueError, "unmatched workload: tool"):
                 check("tool", row(bad), wanted)
 

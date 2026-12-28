@@ -113,7 +113,7 @@ To add a packaged competitor, register its command and ordered read filenames in
 
 ## Equal amounts
 
-Every score of simulated reads starts with a check of what was asked for ([workload.py](workload.py)): Illumina reads must all have the requested length and long reads the requested bases, both within 2% of the amount, or one long read. A panel whose competitors differ is refused as well. When competitors learned from shorter reads than a panel asks for, all tools write the shorter length.
+Every score of simulated reads starts with a check of what was asked for ([workload.py](workload.py)): Illumina reads must all have the requested length and long reads the requested bases, both within 3% of the amount, or one long read. A panel whose competitors differ is refused as well. When competitors learned from shorter reads than a panel asks for, all tools write the shorter length.
 
 ## Metrics
 

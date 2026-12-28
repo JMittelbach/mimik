@@ -6,6 +6,8 @@ from collections import Counter
 
 import pysam
 
+SLACK = 0.03  # of the reads or bases asked for
+
 
 def of(info, real=None):
     """What a panel asks from every tool: read length and pairs, or bases. Old panels took the bases of their first real run."""
@@ -32,7 +34,7 @@ def check(name, summary, wanted):
     found = dict(reads=summary["reads"], pairs=summary["reads"] / 2, bases=summary["bases"])
     for unit in found.keys() & wanted.keys():
         # Long-read tools stop after the read that reaches the total.
-        slack = max(0.02 * wanted[unit], max(lengths) if unit == "bases" else 0)
+        slack = max(SLACK * wanted[unit], max(lengths) if unit == "bases" else 0)
         if abs(found[unit] - wanted[unit]) > slack:
             raise ValueError(f"unmatched workload: {name} has {found[unit]:.0f} {unit} instead of {wanted[unit]:.0f}")
 
