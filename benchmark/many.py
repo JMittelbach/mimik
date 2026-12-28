@@ -1,0 +1,310 @@
+"""Learning from many runs and judging by others. Every run lies on the genome of its own sample, see gather.py.
+
+many.py train PROFILE KIND            data/train/PROFILE-KIND-many: pieces of the genomes of all training runs, equally deep
+many.py write PROFILE KIND LABEL MODEL [vary]   reads of a model on the genome of every validation run
+many.py judge PROFILE KIND LABEL ...  is a simulated run as close to a real one as another real run is?
+
+Runs count in the order of the draw. The first VALID of a kind are for validation, the others for training.
+
+The question has to be asked across genomes, as no two runs share one. For two real runs i and j, a classifier learns to tell
+reads of i from reads of j. Then simulated reads take the place of j, on the genome of j. Both times the genomes are the same two,
+so whatever they add is in both numbers. The classifier sees qualities and errors, but neither the bases nor what comes from the
+library: short reads are cut to one length, and only whole ones from longer fragments count. The difference is taken in units of d', which has no upper end where
+areas do: 0.76 stands for one, 0.92 for two and 0.98 for three standard deviations between two sets."""
+
+import json
+import os
+import subprocess
+import sys
+import warnings
+import zlib
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pysam
+from scipy.stats import norm, t as student
+
+import gather
+import realism
+from provenance import aside
+from regions import ROOT as TRAINED
+
+HOME = Path("data/many")
+MIMIK = Path("target/release/mimik")
+VALID = 8
+SAME = {"miseq", "hiseq-2500"}   # their last letter is much worse than all others, so only runs with the same number of cycles go together
+CUT = {"novaseq-x": 145, "nextseq-2000": 145}   # common length of short reads in a comparison, all cycles but the last otherwise
+# Bases of genome from every training run by paired or not, the depth, and how far molecules may reach beyond a piece.
+PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000, False: 40_000}
+MOLECULES = {True: 8000, False: 1500}
+GENOME = 3_000_000    # of every genome in a panel
+NEAR = 0.3            # d' by which a simulated run may lie further away than a real one
+LEVEL = 0.05
+
+
+def usable(profile, kind, part="open"):
+    """Runs of one kind without fault, in the order of the draw."""
+    runs = [r for r in gather.book()[profile]["runs"] if r["part"] == part and r.get("kind") == kind and r.get("why") == []]
+    if profile not in SAME or not runs:
+        return runs
+    cycles = [r["seen"]["cycles"] for r in runs]
+    most = max(sorted(set(cycles)), key=cycles.count)
+    return [r for r, c in zip(runs, cycles) if c == most]
+
+
+def parts(profile, kind):
+    runs = usable(profile, kind)
+    return runs[VALID:], runs[:VALID]
+
+
+def home(run):
+    return gather.HOME / "runs" / run
+
+
+def genome(run):
+    """Sequence and places that agree with it."""
+    with pysam.FastxFile(str(home(run) / "ref.fa")) as f:
+        ref = {r.name: r.sequence for r in f}
+    with np.load(home(run) / "known.npz") as z:
+        return ref, {n: z[n] for n in ref}
+
+
+def pieces(known, span, count, seed):
+    """Places of a genome to learn from, at random among those that are mostly known. Few long ones are missing in broken genomes."""
+    rng, out = np.random.default_rng(seed), []
+    names = sorted(known, key=lambda n: -len(known[n]))
+    for size in (span, span // 2, span // 4, span // 8):
+        while sum(b - a for _, a, b in out) < span * count - size // 2:
+            free = [(n, a) for n in names for a in range(0, len(known[n]) - size + 1, size) if known[n][a:a + size].mean() > 0.7 and not any(n == m and a < y and x < a + size for m, x, y in out)]
+            if not free:
+                break
+            n, a = free[rng.integers(len(free))]
+            out.append((n, a, a + size))
+    return out
+
+
+def molecules(bam, paired, places=None, keep=1.0):
+    """Whole molecules as FASTQ text by where they begin. `places` limits them, `keep` thins them by name."""
+    out, mates = [], {}
+    with pysam.AlignmentFile(str(bam)) as f:
+        for k, r in ((k, r) for k, p in enumerate(places or [None]) for r in (f.fetch(p[0], p[1], p[2] + (MARGIN[True] if paired else 0)) if p else f)):
+            if r.flag & 0x904 or r.query_qualities is None or zlib.crc32(b"keep " + r.query_name.encode()) >= keep * 2**32:
+                continue
+            text = f"@{r.query_name}\n{r.get_forward_sequence()}\n+\n{pysam.array_to_qualitystring(r.get_forward_qualities())}\n"
+            if not paired:
+                if places is None or places[k][1] <= r.reference_start < places[k][2]:
+                    out.append((text,))
+            elif (mate := mates.pop((k, r.query_name), None)) is None:
+                mates[k, r.query_name] = text, r.reference_name, r.reference_start
+            elif mate[1] == r.reference_name and (places is None or places[k][1] <= min(mate[2], r.reference_start) < places[k][2]):
+                out.append((text, mate[0]) if r.is_read1 else (mate[0], text))
+    return out
+
+
+def fastq(folder, name, records):
+    files = [folder / f"{name}_{i + 1}.fq" for i in range(len(records[0]))]
+    for f, texts in zip(files, zip(*records)):
+        f.write_text("".join(texts))
+    return [f.name for f in files]
+
+
+def shorter(text, length):
+    """The first bases of a read."""
+    return "\n".join(x[:length] if k in (1, 3) else x for k, x in enumerate(text.rstrip("\n").split("\n"))) + "\n"
+
+
+def cut(records, length):
+    """Whole reads only, all cut to one length. Trimmed ones would tell what somebody did to a run later."""
+    return [m for m in ([shorter(t, length) for t in m] for m in records) if all(len(t.split("\n", 2)[1]) == length for t in m)]
+
+
+def align(folder, preset, ref, files, out, sort=False):
+    """The same mapping for all reads, real or not."""
+    with (folder / "map.log").open("a") as log:
+        maps = subprocess.Popen(["minimap2", "-t", "2", "-ax", preset, "-R", "@RG\\tID:1\\tSM:1", ref, *files], cwd=folder, stdout=subprocess.PIPE, stderr=log)
+        subprocess.run(["samtools", *(["sort", "-m", "256M"] if sort else ["view", "-h", "-F", "0x904"]), "-o", out, "-"], cwd=folder, stdin=maps.stdout, stderr=log, check=True)
+        if maps.wait():
+            raise OSError(f"mapping failed in {folder}")
+
+
+def train(profile, kind):
+    """Pieces of the genomes of all training runs in one alignment. All runs give as many bases at the same depth, so that neither a
+    deep run nor its genome counts more than others."""
+    paired, preset = gather.KINDS[profile][2], "sr" if gather.KINDS[profile][2] else "map-hifi"
+    root = TRAINED / f"{profile}-{kind.replace(' ', '-')}-many"
+    aside(root, "built again")
+    root.mkdir(parents=True)
+    table, bams, texts = {}, [], ([], [])
+    for row in parts(profile, kind)[0]:
+        run = row["run"]
+        ref, known = genome(run)
+        places = pieces(known, SPAN[paired], PIECES, zlib.crc32(run.encode()))
+        length = sum(b - a for _, a, b in places)
+        got = molecules(home(run) / "map.bam", paired, places)
+        if paired and row["seen"]["tail"] < 0.3:
+            # Adapters were cut off, even single bases of them. The last base of a whole read is then never the first one of the adapter,
+            # and looks wrong wherever that was due. Without its last base the read is as good as any.
+            got = [tuple(shorter(t, row["seen"]["cycles"] - 1) for t in m) for m in got]
+        depth = sum(len(t.split("\n", 2)[1]) for m in got for t in m) / max(1, length)
+        if depth > DEEP:
+            got = [m for m in got if zlib.crc32(b"deep " + m[0].split(None, 1)[0].encode()) < DEEP / depth * 2**32]
+        if not got:
+            continue
+        for texts_, hidden in zip(texts, (False, True)):
+            texts_.append("".join(f">{run}_{n}_{a}\n{''.join(c if k else 'N' for c, k in zip(s, known[n][a:e])) if hidden else s}\n" for n, a, b in places for e in [min(len(ref[n]), b + MARGIN[paired])] for s in [ref[n][a:e]]))
+        (root / "own.fa").write_text(texts[0][-1])
+        align(root, preset, "own.fa", fastq(root, "own", got), f"{run}.bam", sort=True)
+        bams.append(f"{run}.bam")
+        table[run] = dict(species=row["species"], molecules=len(got), genome=length, depth=round(min(depth, DEEP), 1))
+        print(run, table[run], flush=True)
+    (root / "ref.fa").write_text("".join(texts[0]))
+    (root / "masked.fa").write_text("".join(texts[1]))
+    subprocess.run(["samtools", "merge", "-f", "-c", "-o", "train.bam", *bams], cwd=root, check=True)
+    subprocess.run(["samtools", "index", "train.bam"], cwd=root, check=True)
+    for f in [*bams, "own.fa", *(p.name for p in root.glob("own_*.fq"))]:
+        (root / f).unlink()
+    (root / "runs.json").write_text(json.dumps(table, indent=1))
+
+
+def length_of(profile, run):
+    """The last base is left out, as runs without adapters lack one of the four there."""
+    return CUT.get(profile) or next(r["seen"]["cycles"] for r in gather.book()[profile]["runs"] if r["run"] == run) - 1
+
+
+def stage(profile, run):
+    """The genome of a run for judging, with its real reads on it. Runs are cut to the same number of molecules."""
+    paired, folder = gather.KINDS[profile][2], HOME / profile / run
+    if (folder / "real/map.sam").exists():
+        return folder
+    ref, known = genome(run)
+    names, left = [], GENOME
+    for n in sorted(ref, key=lambda n: -len(ref[n])):
+        if left > 0 and len(ref[n]) >= 10_000:
+            names.append(n)
+            left -= len(ref[n])
+    (folder / "real").mkdir(parents=True, exist_ok=True)
+    (folder / "ref.fa").write_text("".join(f">{n}\n{ref[n][:GENOME]}\n" for n in names))
+    np.savez_compressed(folder / "known.npz", **{n: known[n][:GENOME] for n in names})
+    got = [m for m in molecules(home(run) / "map.bam", paired, [(n, 0, min(len(ref[n]), GENOME) - (0 if paired else 1)) for n in names])]
+    got.sort(key=lambda m: zlib.crc32(b"real " + m[0].split(None, 1)[0].encode()))
+    if paired:
+        got = cut(got, length_of(profile, run))
+    align(folder / "real", "sr" if paired else "map-hifi", "../ref.fa", fastq(folder / "real", "m", got[:int(1.5 * MOLECULES[paired])]), "map.sam")
+    return folder
+
+
+def write(profile, run, label, model, more=(), seed=11):
+    """Reads of a model on the genome of a run."""
+    paired, folder = gather.KINDS[profile][2], stage(profile, run)
+    out = folder / label
+    if (out / "map.sam").exists():
+        return
+    out.mkdir(exist_ok=True)
+    row = next(r for r in gather.book()[profile]["runs"] if r["run"] == run)
+    with pysam.FastxFile(str(folder / "ref.fa")) as f:
+        size = sum(len(r.sequence) for r in f)
+    cycles = row["seen"]["cycles"]
+    bases = 1.7 * MOLECULES[paired] * (2 * cycles if paired else row["length"])
+    subprocess.run([str(MIMIK.resolve() if not os.environ.get("MIMIK") else Path(os.environ["MIMIK"]).resolve()), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{bases / size:.6f}", "--seed", str(seed),
+                    "--threads", "2", "--output", "m", *(["--read-length", str(cycles)] if paired else []), *more], cwd=out, check=True, capture_output=True)
+    files = ["m_R1.fastq.gz", "m_R2.fastq.gz"] if paired else ["m.fastq.gz"]
+    if paired:
+        with pysam.FastxFile(str(out / files[0])) as a, pysam.FastxFile(str(out / files[1])) as b:
+            texts = [tuple(f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in m) for m in zip(a, b)]
+        files = fastq(out, "m", cut(texts, length_of(profile, run)))
+    align(out, "sr" if paired else "map-hifi", "../ref.fa", files, "map.sam")
+
+
+def sequence_length(folder):
+    with pysam.AlignmentFile(str(folder / "map.sam")) as f:
+        return next(r.query_length for r in f if r.query_sequence)
+
+
+def features(args):
+    """What the classifier sees of one set: qualities, errors and how they go together."""
+    folder, label, paired = args
+    with pysam.FastxFile(str(folder / "ref.fa")) as f:
+        ref = {r.name: realism.CODE[np.frombuffer(r.sequence.encode(), np.uint8)] for r in f}
+    with np.load(folder / "known.npz") as z:
+        mask = {n: z[n] == 1 for n in ref}
+    (_, quality, alignment, link), place = realism.load(folder / label, ref, mask, paired)
+    x = np.concatenate([quality, alignment[:, :-1] if paired else alignment, link], 1)
+    long_ = place[:, 2] - place[:, 1] >= int(sequence_length(folder / label)) + 20 if paired else np.ones(len(x), bool)
+    x = x[(place[:, 3] >= 50) & long_]
+    return x[np.random.default_rng(1).permutation(len(x))[:MOLECULES[paired]]]
+
+
+def apart(a, b, seed=1):
+    """How far two sets lie apart, in d'. Trees learn from one half and are judged by the other, and the other way round."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    n = min(len(a), len(b))
+    x, y, half = np.concatenate([a[:n], b[:n]]), np.repeat([0, 1], n), np.tile(np.arange(n) % 2, 2)
+    out = []
+    for h in (0, 1):
+        m = HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, random_state=seed).fit(x[half != h], y[half != h])
+        out.append(realism.area(m.predict_proba(x[half == h])[:, 1], y[half == h]))
+    # An area of one would be infinitely far, so half a pair of molecules is left in doubt.
+    return 2**0.5 * norm.ppf(np.clip(np.mean(out), 1 / n, 1 - 1 / n))
+
+
+def interval(table, level=LEVEL):
+    """Mean of a table of run pairs, whose rows and columns are the same runs, and its interval. A run in two pairs counts once, so
+    every run is left out in turn."""
+    n, value = len(table), lambda keep: np.nanmean(table[np.ix_(keep, keep)])
+    all_, left = np.arange(n), None
+    left = np.array([value(np.delete(all_, k)) for k in range(n)])
+    half = student.ppf(1 - level, n - 1) * np.sqrt((n - 1) / n * ((left - left.mean()) ** 2).sum())
+    middle = value(all_)
+    return middle, middle - half, middle + half
+
+
+def verdict(low, high, margin=NEAR):
+    return "as close" if high < margin else "further" if low > margin else "inconclusive"
+
+
+def judge(profile, runs, labels, most=6):
+    """Every run i against others j. Simulated reads stand for j."""
+    paired, n = gather.KINDS[profile][2], len(runs)
+    folders = [stage(profile, r) for r in runs]
+    # Every run meets the same number of others.
+    pairs = [(i, (i + d) % n) for i in range(n) for d in range(1, min(most, n - 1) + 1)]
+    with ProcessPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
+        jobs = [(f, label, paired) for label in ("real", *labels) for f in folders]
+        sets = dict(zip([(j[1], j[0].name) for j in jobs], pool.map(features, jobs)))
+        tasks = [(i, j, label) for i, j in pairs for label in ("real", *labels)] + [(i, i, label) for i in range(n) for label in labels]
+        found = dict(zip(tasks, pool.map(apart, [sets[label, runs[j]] for i, j, label in tasks], [sets["real", runs[i]] for i, j, label in tasks])))
+    table = {label: np.full((n, n), np.nan) for label in ("real", *labels)}
+    for (i, j, label), x in found.items():
+        table[label][i, j] = x
+    out = dict(profile=profile, runs=runs, real=round(float(np.nanmean(table["real"])), 3), tools={})
+    for label in labels:
+        own = np.diag(table[label]).copy()
+        across = table[label].copy()
+        np.fill_diagonal(across, np.nan)
+        middle, low, high = interval(across - table["real"])
+        out["tools"][label] = dict(across=round(float(np.nanmean(across)), 3), extra=round(middle, 3), low=round(low, 3), high=round(high, 3), verdict=verdict(low, high), own=round(float(own.mean()), 3), each=[round(float(x), 2) for x in own])
+    return out, table
+
+
+def show(out):
+    print(f"{out['profile']}: {len(out['runs'])} runs, two real runs lie {out['real']:.2f} apart")
+    for label, m in out["tools"].items():
+        print(f"  {label:16} {m['across']:.2f}, further than a real run by {m['extra']:+.2f} ({m['low']:+.2f} to {m['high']:+.2f}): {m['verdict']}. From the run on the same genome {m['own']:.2f}  {m['each']}")
+
+
+def main():
+    warnings.filterwarnings("ignore")
+    what, profile, kind, *rest = sys.argv[1:]
+    learn, valid = parts(profile, kind)
+    if what == "train":
+        train(profile, kind)
+    if what == "write":
+        for r in valid:
+            write(profile, r["run"], rest[0], rest[1], ["--vary-run"] if rest[2:] else [])
+    if what == "judge":
+        show(judge(profile, [r["run"] for r in valid], rest)[0])
+
+
+if __name__ == "__main__":
+    main()

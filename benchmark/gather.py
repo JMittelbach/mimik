@@ -22,7 +22,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -167,7 +167,8 @@ def used():
 DEPTH = 20                  # wanted depth of the genome, enough to tell the sample's own variants from errors
 PAIRS = (60_000, 400_000)
 BASES = 15, 100_000_000     # of long reads: depth, and most of them
-FACTS = 2                   # definition of the facts below
+FACTS = 3                   # definition of the facts below
+LEAST = {True: (3, 10), False: (2, 6)}  # reads on each strand and in all that tell what a sample holds, for short and for HiFi reads
 CODE = np.full(256, 4)
 CODE[list(b"ACGT")] = range(4)
 
@@ -184,9 +185,14 @@ def reference(row, folder):
         return {r.name: r.sequence for r in f}
 
 
-def fetch(row, folder, paired):
+GLANCE = {True: 3000, False: 60}   # spots that tell the machine
+
+
+def fetch(row, folder, paired, glance=False):
     """Spots from the middle of a run, away from the edge of the flow cell where files begin."""
-    if paired:
+    if glance:
+        most = GLANCE[paired]
+    elif paired:
         most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
     else:
         most = int(min(BASES[0] * row["size"], BASES[1]) / row["length"])
@@ -207,7 +213,7 @@ def fetch(row, folder, paired):
 
 def names(path, most=20_000):
     """What reads tell by themselves: instrument, quality values, lengths and adapters."""
-    who, values, lengths, adapter = Counter(), Counter(), Counter(), 0
+    who, values, lengths, adapter, poor = Counter(), Counter(), Counter(), 0, 0
     with pysam.FastxFile(str(path)) as f:
         for r, _ in zip(f, range(most)):
             words = f"{r.name} {r.comment or ''}".split()
@@ -215,9 +221,10 @@ def names(path, most=20_000):
             values.update(r.quality)
             lengths[len(r.sequence)] += 1
             adapter += "AGATCGGAAGAGC" in r.sequence or "CTGTCTCTTATA" in r.sequence
+            poor += (10 ** (-np.asarray(r.get_quality_array(), float) / 10)).mean() > 0.011
     n, total = sum(lengths.values()), sum(values.values())
     return dict(names=who.most_common(1)[0][0] or None, values={ord(c) - 33: round(k / total, 5) for c, k in sorted(values.items())},
-                cycles=max(lengths), full=round(lengths[max(lengths)] / n, 3), adapter=round(adapter / n, 3))
+                cycles=max(lengths), full=round(lengths[max(lengths)] / n, 3), adapter=round(adapter / n, 3), poor=round(poor / n, 3))
 
 
 def steps(read):
@@ -264,11 +271,11 @@ def look(bam, ref, paired, most=60_000):
     good, thin, differ, mixed, sites = {}, 0, 0, 0, 0
     for n, seq in ref.items():
         all_, alone = seen.pop(n)
-        good[n] = np.frombuffer(haploid.agrees(all_, seq), np.uint8) == 1
+        good[n] = np.frombuffer(haploid.agrees(all_, seq, 0.25, *LEAST[paired]), np.uint8) == 1
         want = CODE[np.frombuffer(seq.encode(), np.uint8)]
         depth = all_[:, :, :5].sum(2)
         alone[:, np.flatnonzero(want < 4), want[want < 4]] = 0
-        ok = (depth.min(0) >= 3) & (depth.sum(0) >= haploid.DEPTH) & (want < 4)
+        ok = (depth.min(0) >= LEAST[paired][0]) & (depth.sum(0) >= LEAST[paired][1]) & (want < 4)
         thin, sites = thin + int((~ok).sum()), sites + len(seq)
         share = alone.sum(0) / np.maximum(depth.sum(0), 1)[:, None]
         both = alone.min(0) >= 1
@@ -276,6 +283,7 @@ def look(bam, ref, paired, most=60_000):
         # The same other letter, read with confidence in several molecules of either strand, and yet in few: a second strain in the tube.
         mixed += int((ok[:, None] & both & (alone.sum(0) >= 3) & (share < 0.5)).any(1).sum())
     size = 1 + max((r.query_length for r, _ in zip(pysam.AlignmentFile(str(bam)), range(5000))), default=0) if paired else 0
+    whole, short, last, middle = 0, 0, np.zeros(5), np.zeros(5)
     count, bad, total = np.zeros((2, size)), np.zeros((2, size)), np.zeros((2, size))
     errors, sure, bases, high = 0, 0, 0, 0
     with pysam.AlignmentFile(str(bam)) as f:
@@ -284,6 +292,13 @@ def look(bam, ref, paired, most=60_000):
             if k % jump or r.flag & 0xF04 or r.mapping_quality < 20 or r.query_qualities is None:
                 continue
             q, s = np.asarray(r.query_qualities), CODE[np.frombuffer(r.query_sequence.encode(), np.uint8)]
+            if paired and r.is_proper_pair:
+                # The machine's own software cuts reads where the fragment ends. Whoever cuts poor ends stops elsewhere.
+                whole, short = whole + 1, short + (r.query_length < size - 1 and abs(r.query_length - abs(r.template_length)) > 3)
+                if r.query_length == size - 1:
+                    ends = s[::-1] if r.is_reverse else s
+                    last[ends[-1] if not r.is_reverse or ends[-1] > 3 else 3 - ends[-1]] += 1
+                    middle[ends[size // 2] if not r.is_reverse or ends[size // 2] > 3 else 3 - ends[size // 2]] += 1
             for i, p, n in steps(r):
                 keep = good[r.reference_name][p:p + n]
                 want = CODE[np.frombuffer(ref[r.reference_name][p:p + n].encode(), np.uint8)]
@@ -303,6 +318,9 @@ def look(bam, ref, paired, most=60_000):
             hidden = {n: "".join(b if k else "N" for b, k in zip(s, good[n])) for n, s in ref.items()}
             out["damage"] = round(catalogue.damage((r for k, r in enumerate(f) if k % jump == 0), hidden), 3)
         n = np.maximum(count, 1)
+        out["cut"] = round(short / max(1, whole), 3)
+        # Where adapters were cut off, no whole read ends in the first base of the adapter.
+        out["tail"] = round(float(np.min((last[:4] / max(1, last[:4].sum())) / np.maximum(middle[:4] / max(1, middle[:4].sum()), 0.01))), 3)
         out["broken"] = [[mate + 1, c + 1] for mate in (0, 1) for c in broken((total / n)[mate][:size - 1], (bad / n)[mate][:size - 1])]
     return out, good
 
@@ -313,13 +331,20 @@ def get(row, profile):
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "seen.json").exists():
         out = json.loads((folder / "seen.json").read_text())
-        if out.get("facts") != FACTS and "refused" not in out:  # the facts are defined anew, the reads are still there
+        if out.get("facts") != FACTS and "refused" not in out and not (folder / "map.bam").exists():
+            (folder / "seen.json").unlink()  # was ruled out by older rules before it was mapped
+            return get(row, profile)
+        if out.get("facts") != FACTS and (folder / "map.bam").exists():  # the facts are defined anew, the reads are still there
             more, good = look(folder / "map.bam", reference(row, folder), paired)
             out.update(more, facts=FACTS)
             np.savez_compressed(folder / "known.npz", **good)
             (folder / "seen.json").write_text(json.dumps(out))
         return out
     try:
+        out = names(fetch(row, folder, paired, glance=True)[0])
+        if refuse(profile, out):  # some reads are enough to rule it out, so the others are left where they are
+            (folder / "seen.json").write_text(json.dumps(out | dict(facts=FACTS)))
+            return out
         ref, files = reference(row, folder), fetch(row, folder, paired)
     except LookupError as error:
         out = dict(refused=str(error))
@@ -342,7 +367,11 @@ def get(row, profile):
 
 
 # Read names by machine. One run of an instrument LL, filed as NovaSeq X Plus, holds quality values that only a NovaSeq X writes.
-NAMES = {p: catalogue.PLATFORMS[p]["names"] for p in KINDS} | {"novaseq-x": r"L[HL]\d+"}
+NAMES = {p: catalogue.PLATFORMS[p]["names"] for p in KINDS} | {
+    "novaseq-x": r"L[HL]\d+",
+    "sequel2-hifi": r"m64\d{3}e?",   # a Sequel IIe computes the same reads by itself
+    # Laboratories gave these machines names of their own. No other one that reads 250 bases twice is filed here, but for those named so.
+    "hiseq-2500": r"(?!M\d|MISEQ|MN|A\d{5}|L[HL]\d|VH\d|N[BSD]\d|E\d{5}|ST-|[JK]\d{5}|FS\d).+"}
 # Quality values that a machine can write, by kind. One model writes one kind. Rare values may be missing, and some files hold 0.
 VALUES = {
     "novaseq-x": {"older": {2, 12, 24, 40}, "newer": {2, 9, 24, 40, 41}},
@@ -369,17 +398,21 @@ def refuse(profile, seen, sealed=False):
         out.append(f"reads named {seen['names']} come from another machine")
     if kind(profile, seen["values"]) is None:
         out.append(f"quality values {sorted(map(int, seen['values']))[:12]} are not those of this machine")
-    if paired and seen["full"] < 0.9:
-        out.append(f"only {seen['full']:.0%} of the reads have full length, the others were cut")
+    if paired and seen["full"] < 0.3:
+        out.append(f"only {seen['full']:.0%} of the reads have full length")
+    if seen.get("cut", 0) >= 0.1:
+        out.append(f"{seen['cut']:.0%} of the reads were cut, and not where the fragment ends")
+    if not paired and seen.get("poor", 0) > 0.5:  # rounded qualities promise a little less, so some reads of every run do
+        out.append(f"{seen['poor']:.0%} of the reads promise less than 99%, which HiFi reads by definition do not")
     if seen["adapter"] >= 0.5:
         out.append(f"{seen['adapter']:.0%} of the reads run into the adapter")
-    if seen["mapped"] < 0.8:
+    if seen.get("mapped", 1) < 0.8:
         out.append(f"only {seen['mapped']:.0%} of the reads belong to the genome of the sample")
-    if seen["differ"] > 300:
+    if seen.get("differ", 0) > 300:
         out.append(f"the sample differs from its genome {seen['differ']:.0f} times in a million bases")
-    if seen["mixed"] > 1000:
+    if seen.get("mixed", 0) > 1000:
         out.append(f"a second strain shows at {seen['mixed']:.0f} places in a million")
-    if seen["thin"] > 0.6:
+    if seen.get("thin", 0) > 0.6:
         out.append(f"{seen['thin']:.0%} of the genome is hardly covered")
     if not sealed and seen.get("damage", 0) >= 0.5:
         out.append(f"{seen['damage']:.0%} of the confident errors are damage of the DNA")
@@ -388,26 +421,29 @@ def refuse(profile, seen, sealed=False):
     return out
 
 
+def one(row, profile):
+    try:
+        return get(row, profile)
+    except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+        return dict(failed=str(error)[-200:])
+
+
 def gather(profile, wanted, part="open", which=None, jobs=4):
     """Runs of one part in the order of the draw until enough are of use, or enough of one kind."""
     rows, use = [r for r in book()[profile]["runs"] if r["part"] == part], 0
-    with ThreadPoolExecutor(jobs) as pool:
+    with ProcessPoolExecutor(jobs) as pool:
         for i in range(0, len(rows), jobs):
             if use >= wanted:
                 break
-            def one(row):
-                try:
-                    return get(row, profile)
-                except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
-                    return dict(failed=str(error)[-200:])
-            for row, seen in zip(rows[i:i + jobs], pool.map(one, rows[i:i + jobs])):
+            some = rows[i:i + jobs]
+            for row, seen in zip(some, pool.map(one, some, [profile] * len(some))):
                 if "failed" in seen:
                     print(row["run"], "FAILED", seen["failed"], flush=True)
                     continue
                 why = refuse(profile, seen, part == "sealed")
                 row["seen"], row["why"], row["kind"] = seen, why, kind(profile, seen.get("values", {}))
                 use += not why and which in (None, row["kind"])
-                print(row["run"], row["species"], row["kind"], "; ".join(why) or "of use", {k: v for k, v in seen.items() if k in ("mapped", "thin", "differ", "mixed", "errors", "sure", "damage", "broken", "adapter")}, flush=True)
+                print(row["run"], row["species"], row["kind"], "; ".join(why) or "of use", {k: v for k, v in seen.items() if k in ("mapped", "thin", "differ", "mixed", "errors", "sure", "damage", "broken", "adapter", "full", "cut", "tail")}, flush=True)
             fresh = book()[profile]
             found = {r["run"]: r for r in rows}
             fresh["runs"] = [found.get(r["run"], r) for r in fresh["runs"]]

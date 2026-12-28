@@ -10,7 +10,7 @@ import gather
 
 
 def seen(**change):
-    return {**dict(names="LH00123", values={"2": .01, "12": .02, "24": .03, "40": .94}, cycles=151, full=1.0, adapter=0.01, mapped=0.98, thin=0.05, differ=5.0, mixed=10.0, errors=2000, sure=200.0, damage=0.05, broken=[]), **change}
+    return {**dict(names="LH00123", values={"2": .01, "12": .02, "24": .03, "40": .94}, cycles=151, full=0.6, cut=0.01, tail=1.0, adapter=0.01, mapped=0.98, thin=0.05, differ=5.0, mixed=10.0, errors=2000, sure=200.0, damage=0.05, broken=[]), **change}
 
 
 class Draw(unittest.TestCase):
@@ -51,13 +51,30 @@ class Rules(unittest.TestCase):
         self.assertEqual(gather.refuse("novaseq-x", seen(errors=60_000, sure=9000.0)), [])
 
     def test_every_fault_is_found(self):
-        for change in (dict(names="A00123"), dict(values={"2": .1, "11": .1, "25": .1, "37": .7}), dict(full=0.6), dict(adapter=0.7), dict(mapped=0.01), dict(differ=6000.0), dict(mixed=2000.0), dict(thin=0.9)):
+        for change in (dict(names="A00123"), dict(values={"2": .1, "11": .1, "25": .1, "37": .7}), dict(full=0.2), dict(cut=0.3), dict(adapter=0.7), dict(mapped=0.01), dict(differ=6000.0), dict(mixed=2000.0), dict(thin=0.9)):
             for sealed in (False, True):
                 self.assertEqual(len(gather.refuse("novaseq-x", seen(**change), sealed)), 1, change)
         # A test takes runs as they come.
         for change in (dict(damage=0.8), dict(broken=[[1, 67]])):
             self.assertEqual([len(gather.refuse("novaseq-x", seen(**change), sealed)) for sealed in (False, True)], [1, 0])
         self.assertEqual(gather.refuse("novaseq-x", dict(refused="holds no pairs")), ["holds no pairs"])
+
+    def test_the_reads_alone_can_rule_out_a_run(self):
+        facts = ("names", "values", "cycles", "full", "adapter")
+        alone = lambda **change: gather.refuse("novaseq-x", {k: v for k, v in seen(**change).items() if k in facts})
+        self.assertEqual(alone(), [])
+        self.assertEqual([len(alone(**x)) for x in (dict(names="A00123"), dict(full=0.2), dict(adapter=0.7))], [1, 1, 1])
+
+    def test_names_of_machines(self):
+        whole = {str(q): 0.03 for q in range(2, 38)}
+        strange = lambda profile, name, values=whole: bool(gather.refuse(profile, seen(names=name, values=values)))
+        self.assertEqual([strange("hiseq-2500", n) for n in ("D00480L", "700463F", "HCGS_SEQ", "M02248", "VH00123", "ST-E00127", "K00102")], [False] * 3 + [True] * 4)
+        self.assertEqual([strange("miseq", n) for n in ("M02248", "D00480", None)], [False, True, False])
+        self.assertEqual([strange("novaseq-x", n, seen()["values"]) for n in ("LH00123", "lh00123", "LL00152", "A00123")], [False] * 3 + [True])
+
+    def test_hifi_reads_promise_99_percent(self):
+        whole = {str(q): 0.01 for q in range(94)}
+        self.assertEqual([len(gather.refuse("sequel2-hifi", seen(names="m64001e", values=whole, poor=x))) for x in (0.1, 0.9)], [0, 1])
 
     def test_kinds_of_quality_values(self):
         kind = lambda profile, *v: gather.kind(profile, {str(x): 0.1 for x in v})
@@ -73,6 +90,16 @@ class Facts(unittest.TestCase):
         low, bad = quality.copy(), wrong.copy()
         low[40], bad[70] = 12, 0.3
         self.assertEqual(gather.broken(low, bad), [40, 70])
+
+    def test_what_reads_tell_by_themselves(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "a.fastq"
+            read = lambda name, n, q: f"@{name}\n{'ACGT' * 50}\n+\n{chr(33 + q) * 200}\n".replace("ACGT" * 50, ("ACGT" * 50)[:n]).replace(chr(33 + q) * 200, chr(33 + q) * n)
+            path.write_text(read("m64001e_210101_000000/1/ccs", 200, 40) * 3 + read("m64001e_210101_000000/2/ccs", 100, 10))
+            got = gather.names(path)
+        self.assertEqual((got["names"], got["values"], got["cycles"], got["full"], got["adapter"], got["poor"]), ("m64001e", {10: 0.14286, 40: 0.85714}, 200, 0.75, 0, 0.25))
 
     def test_facts_of_a_small_run(self):
         import tempfile
@@ -110,6 +137,7 @@ class Facts(unittest.TestCase):
         self.assertFalse(good["g"][1000])
         self.assertTrue(good["g"][2000])
         self.assertGreater(out["errors"], 0)
+        self.assertEqual(out["cut"], 0)
 
 
 if __name__ == "__main__":
