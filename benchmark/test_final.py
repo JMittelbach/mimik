@@ -1,5 +1,6 @@
 """The parts of the final test: they must find what is there and must not find what is not."""
 
+import gzip
 import json
 import unittest
 from collections import Counter
@@ -234,6 +235,36 @@ class Drawn(unittest.TestCase):
             seen, cell, good, harm, reads = drawn.examine("r", 1, 1, "miseq", "g", Path("x"), dict(a="ACGT"))
         why = drawn.verdict(dict(run="r", profile="miseq", donor="g", source="r", licence="public", seen=seen))[0]
         self.assertEqual((why, reads, sum(map(sum, good.values()))), (["only 0 pairs"], [], 0))
+
+    def test_a_run_of_its_own_writes_as_many_pairs_as_asked(self):
+        import drawn
+        depths = lambda more, wrote: self.asked(drawn, more, wrote)
+        first, plain = depths([], 8)
+        self.assertEqual(first, [])  # the default mode is asked once, as before
+        counted, own = depths(["--vary-run"], 8)
+        self.assertEqual(counted, plain)
+        self.assertAlmostEqual(own[0], plain[0] * 10 / 8, 5)
+
+    def asked(self, drawn, more, wrote):
+        """Coverage asked for when pairs are counted and when the reads of the panel are written."""
+        counted, written = [], []
+        depth = lambda command: float(command[command.index("--coverage") + 1])
+
+        def count(command, **_):
+            counted.append(depth(command))
+            with gzip.open(command[command.index("--output") + 1] + "_R1.fastq.gz", "wt") as f:
+                f.write("@r\nACGT\n+\nIIII\n" * wrote)
+        with TemporaryDirectory() as d, mock.patch.object(drawn, "PANELS", Path(d)), mock.patch.object(drawn.subprocess, "run", side_effect=count), \
+                mock.patch("score.candidate", side_effect=lambda root, info, name, files, command: written.append(depth(command))):
+            (Path(d) / "p").mkdir()
+            (Path(d) / "p/ref.fa").write_text(">a\n" + "ACGT" * 25 + "\n")
+            (Path(d) / "p/panel.json").write_text(json.dumps(dict(preset="sr", cycles=4, pairs=10, real=["r"])))
+            (Path(d) / "p/r").mkdir()
+            (Path(d) / "p/r/metrics.json").write_text("{}")
+            with gzip.open(Path(d) / "m.mimik", "wt") as f:
+                json.dump(dict(profile=dict(insert=[0, 0, 0, 0, 0, 1])), f)
+            drawn.simulate("p", Path(d) / "m.mimik", seeds=["11"], more=more)
+        return counted, written
 
     def test_a_genome_with_one_kind_of_runs_is_left_out(self):
         import final

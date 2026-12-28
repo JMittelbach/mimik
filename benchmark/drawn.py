@@ -7,11 +7,13 @@ python benchmark/drawn.py final PROFILE MODEL   calibration and final runs. Refu
 import gzip
 import json
 import os
+import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pysam
 
@@ -127,10 +129,16 @@ def simulate(name, model, label="mimik", seeds=None, more=()):
     with pysam.FastxFile(str(root / "ref.fa")) as f:
         size = sum(len(r.sequence) for r in f)
     depth = (2 * ask["pairs"] * ask["cycles"] * genomic(model, ask["cycles"]) if paired else ask["bases"]) / size
+    command = lambda ref, seed, depth, out: [str(Path("target/release/mimik").resolve()), "dna", "--reference", str(ref), "--model", str(Path(model).resolve()), "--coverage", f"{depth:.6f}",
+                                             *(["--read-length", str(ask["cycles"])] if paired else []), "--seed", seed, "--threads", "2", "--output", str(out), *more]
     for seed in seeds or json.loads(FILE.with_name("protocol.json").read_text())["seeds"]:
-        candidate(root, info, f"{label}-{seed}", ["m_R1.fastq.gz", "m_R2.fastq.gz"] if paired else ["m.fastq.gz"],
-                  [str(Path("target/release/mimik").resolve()), "dna", "--reference", "../ref.fa", "--model", str(Path(model).resolve()), "--coverage", f"{depth:.6f}",
-                   *(["--read-length", str(ask["cycles"])] if paired else []), "--seed", seed, "--threads", "2", "--output", "m", *more])
+        need = depth
+        if more and paired:  # a run of its own has its own fragment lengths, so its pairs are counted once before
+            with TemporaryDirectory() as tmp:
+                subprocess.run(command(root / "ref.fa", seed, depth, Path(tmp) / "m"), check=True, capture_output=True)
+                with pysam.FastxFile(f"{tmp}/m_R1.fastq.gz") as f:
+                    need = depth * ask["pairs"] / sum(1 for _ in f)
+        candidate(root, info, f"{label}-{seed}", ["m_R1.fastq.gz", "m_R2.fastq.gz"] if paired else ["m.fastq.gz"], command("../ref.fa", seed, need, "m"))
 
 
 def varies(model):

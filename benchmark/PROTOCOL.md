@@ -2,6 +2,8 @@
 
 This protocol says, before any sealed read is opened, what will be measured, on which runs, and which result counts as what. `protocol.json` holds every number, and the tests check that the code uses the same ones. **State: rehearsed on development data, then frozen. `freeze.json` names the commit and holds the checksums of this text, the program, all ten models, the code and the tools. No sealed run was opened before. Results are in `FINAL.md`.**
 
+**Frozen twice.** The first freeze is commit `ba6c381`, its record is kept in `freeze-1.json`. The final test then stopped while the MiSeq panels were being built: with `--vary-run`, every seed has its own fragment lengths, so the reads missed the 20,000 pairs by more than the 2% allowed. `drawn.py` now counts these pairs once and corrects the coverage before it writes them. This concerns the option only, which is described and never judged. Models, program, rules, thresholds and the default mode are the same in both freezes. At that time the sealed runs of the drawn platforms and HG001 had been downloaded and the drawn ones compared with their references, but no classifier, no comparison and no score had been computed.
+
 ## The question
 
 A simulator is good enough when its reads differ from a real run no more than another real run does. Real runs differ from each other, so a run is the unit of every verdict. Reads and seeds only make the measurement of one run sharper.
