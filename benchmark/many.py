@@ -33,7 +33,7 @@ from regions import ROOT as TRAINED
 HOME = Path("data/many")
 MIMIK = Path("target/release/mimik")
 VALID = 8
-SAME = {"miseq", "hiseq-2500"}   # their last letter is much worse than all others, so only runs with the same number of cycles go together
+SAME = {"miseq", "hiseq-2500"}   # their last letter is much worse than all others, so only runs with the same number of cycles go together. Others may differ by one
 CUT = {"novaseq-x": 145, "nextseq-2000": 145}   # common length of short reads in a comparison, all cycles but the last otherwise
 # Bases of genome from every training run by paired or not, the depth, and how far molecules may reach beyond a piece.
 PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000, False: 40_000}
@@ -46,11 +46,11 @@ LEVEL = 0.05
 def usable(profile, kind, part="open"):
     """Runs of one kind without fault, in the order of the draw."""
     runs = [r for r in gather.book()[profile]["runs"] if r["part"] == part and r.get("kind") == kind and r.get("why") == []]
-    if profile not in SAME or not runs:
+    if not runs or not gather.KINDS[profile][2]:
         return runs
     cycles = [r["seen"]["cycles"] for r in runs]
     most = max(sorted(set(cycles)), key=cycles.count)
-    return [r for r, c in zip(runs, cycles) if c == most]
+    return [r for r, c in zip(runs, cycles) if abs(c - most) <= (profile not in SAME)]
 
 
 def parts(profile, kind):
