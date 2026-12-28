@@ -16,3 +16,5 @@ time	commit	panel	seeds	endpoints within real variation	note
 2026-12-26 16:15	33507c2-dirty	novaseq-x-lab	11,23	art 9/25 iss 8/25 mimik 13/25	repeat at the 150 bases of the other tools; a first try was cut off by a power loss, unseen
 2026-12-27 11:41	bba77f1-dirty	ont-r10-sup-HG004	11,23	badread 5/25 cycsim 6/25 mimik 16/25	v1-bba77f1, new model, report only
 2026-12-27 12:20	bba77f1-dirty	nextseq-2000-lab	1,2	classifier only: mimik 0.704 and 0.785, training runs 0.773 and 0.840	for an overview chart of all models, not used for tuning
+2026-12-28 10:33	6c255ac-dirty	ont-r10-sup-HG004	11,23	badread 5/25 cycsim 6/25 mimik 19/25	final test, described only
+2026-12-28 10:40	6c255ac-dirty	sequel2-hifi-20kb-HG004	11,23	cycsim 12/25 mimik 20/25	final test, described only

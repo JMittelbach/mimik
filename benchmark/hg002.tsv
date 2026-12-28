@@ -23,3 +23,9 @@ time	commit	panel	seeds	endpoints within real variation	note
 2026-12-26 16:15	33507c2	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 13/26	repeat at the 249 bases of the other tools; a first try was cut off by a power loss, unseen
 2026-12-27 11:35	bba77f1	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 12/26	v1-bba77f1, new model, report only
 2026-12-27 11:37	bba77f1-dirty	ont-r10-sup-38	11,23	badread 1/25 cycsim 5/25 mimik 1/25	v1-bba77f1, new model, report only
+2026-12-28 10:30	6c255ac	hiseq-2500-38	11,23	art 9/26 iss 9/26 mimik 13/26	final test, described only
+2026-12-28 10:33	6c255ac-dirty	ont-r10-sup-38	11,23	badread 1/25 cycsim 5/25 mimik 3/25	final test, described only
+2026-12-28 10:36	6c255ac-dirty	ont-r10-hac-38	11,23	badread 4/25 cycsim 3/25 mimik 1/25	final test, described only
+2026-12-28 10:36	6c255ac-dirty	revio-hifi-38	11,23	cycsim 2/25 mimik 8/25	final test, described only
+2026-12-28 10:38	6c255ac-dirty	sequel2-hifi-38	11,23	cycsim 6/25 mimik 14/25	final test, described only
+2026-12-28 10:39	6c255ac-dirty	sequel2-hifi-20kb-38	11,23	cycsim 10/25 mimik 11/25	final test, described only
