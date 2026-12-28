@@ -1,6 +1,6 @@
 # Mimik
 
-Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. [Status](benchmark/STATUS.md) says what works, how it compares and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
+Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. The [final test](benchmark/FINAL.md) says how real its reads are, next to other simulators. [Status](benchmark/STATUS.md) says what works and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
 
 On Linux x86-64 with Pixi and GNU time installed, run from the project root.
 
@@ -18,7 +18,18 @@ target/release/mimik train --reference ref.fa --bam reads.bam --output my.mimik
 target/release/mimik dna --reference genome.fa --model my.mimik --coverage 30x --output sample
 ```
 
-To imitate one run of your own, train on its reads. On nanopore data this came closer to the run than the model of several flow cells, with about 40 Mb of reads. It needs a region covered 8x or more.
+To imitate one run of your own, train on its reads. In the final test, 6 to 22 Mb of reads were enough to come clearly closer to the run than the models that come with Mimik on NovaSeq 6000, NovaSeq X and MiSeq. On HiSeq 2500, nanopore and Revio there was little or no difference. On Sequel II, 6 to 9 Mb were too few, and the model that comes with Mimik was closer. Training needs a region covered 8x or more.
+
+## How real are the reads?
+
+[FINAL.md](benchmark/FINAL.md) has every number, good and bad. In short:
+
+- **NovaSeq 6000:** as hard to tell from a real run as another real run is. This is the only platform for which that has been shown.
+- **MiSeq:** real runs differ so much that the test could not tell good from bad.
+- **NovaSeq X, nanopore, Revio, Sequel II of 20 kb:** closer to real reads than the other simulators, but not yet like a real run, or not known.
+- **HiSeq 2500:** the model knows one kind of data, reads of 250 bases with quality values up to 40. Runs with other quality values look clearly different.
+- **NextSeq 2000 and Sequel II of 11 kb:** no valid comparison with real runs, as both sealed NextSeq runs were refused and a control failed for Sequel II.
+- **Before you judge a variant caller with these reads:** NovaSeq 6000 reads were too easy for bcftools, and Sequel II reads gave twice as many false indels as real ones.
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
 
@@ -38,6 +49,8 @@ Real sequencing runs differ, and `mimik dna` offers two ways to deal with that:
 - **`--vary-run` makes every seed a sequencing run of its own.** Its share of good and poor reads, its errors, its fragments or read lengths and how coverage follows GC are drawn together, so a run of poor quality also has more errors, as in the training runs. Use it when you simulate many datasets and their variation matters, such as when you ask how much a result changes from run to run.
 
 The option is not better at everything. With the default, seeds differed by 3 to 49% of what real runs do on seven platforms (on Sequel II of 11 kb chance alone gives as much as between real runs), with the option by 73 to 145%, and it foresaw each of 53 training and test runs better when that run was left out. But inside a single dataset, relationships such as that between read quality and errors were less realistic on seven of eight platforms. And on runs of flow cells that the model had not seen, one to three for each platform, the average was closer for HiSeq 2500, ONT SUP and Sequel II of 11 kb, the option for MiSeq, Revio and Sequel II of 20 kb, and there was no real difference for NovaSeq 6000 and ONT HAC.
+
+In the final test, reads with the option were slightly further from unseen runs of NovaSeq 6000 and MiSeq than those of the average. For a single dataset the average is the better choice.
 
 The option needs a model that knows at least four comparable runs. NextSeq 2000 and NovaSeq X have too few, and so has a model that you train on one run. Mimik then stops and says so. `mimik models --info` tells which models can do it.
 

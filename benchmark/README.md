@@ -27,7 +27,7 @@ python benchmark/stability.py change PROFILE OLD NEW     # was a change more tha
 python benchmark/study.py OLD NEW [CHARACTER]            # writes STUDY.md and a page with figures for every profile
 ```
 
-The final test has its own [protocol](PROTOCOL.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
+The final test ran on 28 December 2026. Its results are in [FINAL.md](FINAL.md). It has its own [protocol](PROTOCOL.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
 
 ```bash
 pixi run --locked catalogue                    # check all runs and their parts, show the coverage of each platform

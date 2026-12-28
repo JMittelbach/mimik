@@ -1,6 +1,8 @@
 # Status
 
-Milestone one's audit and rules follow further down. This first part describes the tool. All results are development evidence, not a validation. The sealed `final` partition has never been opened.
+Milestone one's audit and rules follow further down. This first part describes the tool. All results in this document are development evidence, not a validation.
+
+**The final test ran on 28 December 2026, and its results are in [FINAL.md](FINAL.md).** On NovaSeq 6000, Mimik's reads were as hard to tell from a real run as another real run, and those of ART and InSilicoSeq were not. On MiSeq the test could not tell good from bad. The other platforms were only described, and NextSeq 2000 has no result. For it, the sealed runs, the calibration runs and HG001 were opened once. The RNA sample SAMN02199429 stays sealed. What follows was written before.
 
 ## Third round, 27 December 2026: last development before the final test
 
