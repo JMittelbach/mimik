@@ -9,49 +9,48 @@ use std::collections::{HashMap, HashSet};
 /// Fewest shared errors that tell how frequent they are.
 const LEAST: usize = 10;
 /// Bases next to the ends of alignments that are not trusted.
-const EDGE: usize = 5;
-/// Quality from which a wrong base is hardly ever an error of the machine.
-const GOOD: u8 = 30;
+pub const EDGE: usize = 5;
+/// Quality from which a wrong base is hardly ever an error of the machine. Poor bases of both mates often show the same wrong
+/// one, as the machine errs towards the same neighbour.
+pub const GOOD: u8 = 30;
 
-/// A wrong base: its place, what was read and the quality.
-pub type Wrong = (usize, u8, u8);
+/// One mate as the other one needs it: aligned reference bases, which of them were read with good quality, and the wrong ones
+/// among these by place.
+pub struct Half { pub from: usize, pub good: Vec<bool>, pub wrong: Vec<(usize, u8)> }
 
-/// One mate as the other one needs it: aligned reference bases and wrong bases by place.
-pub struct Half { pub from: usize, pub to: usize, pub wrong: Vec<Wrong> }
+impl Half {
+    fn good(&self, p: usize) -> bool { self.good[p - self.from] }
+}
 
-/// Wrong bases of good quality among all bases.
+/// Wrong bases among those of good quality.
 #[derive(Default)]
 pub struct Clear { wrong: f64, bases: f64 }
 
 impl Clear {
-    pub fn add(&mut self, wrong: &[Wrong], bases: f64) {
-        self.wrong += wrong.iter().filter(|x| x.2 >= GOOD).count() as f64;
-        self.bases += bases;
+    pub fn add(&mut self, wrong: usize, bases: usize) {
+        self.wrong += wrong as f64;
+        self.bases += bases as f64;
     }
 
     /// With a few pseudo-events, so that two rates without events are alike.
     fn rate(&self, usual: f64) -> f64 { (self.wrong + 5.0) / (self.bases + 5.0 / usual) }
 }
 
-/// Errors that both mates of a fragment show, how often they disagree on a wrong base, and errors of good quality where they overlap.
+/// Errors that both mates of a fragment show with good quality, the bases that both read so, and all errors of good quality where
+/// they overlap.
 #[derive(Default)]
-pub struct Shared { seen: Vec<(usize, usize, u8, u8)>, bases: [f64; 4], apart: f64, clear: Clear }
+pub struct Shared { seen: Vec<(usize, usize, u8, u8)>, bases: [f64; 4], clear: Clear }
 
 impl Shared {
     /// Compares two mates on a contig. `reference` gives known bases only.
     pub fn compare(&mut self, contig: usize, a: &Half, b: &Half, reference: impl Fn(usize) -> Option<usize>) {
-        let inside = a.from.max(b.from) + EDGE..a.to.min(b.to).saturating_sub(EDGE);
-        let mut known = 0.0;
-        for p in inside.clone() { if let Some(x) = reference(p) { self.bases[x] += 1.0; known += 1.0 } }
+        let inside = a.from.max(b.from) + EDGE..(a.from + a.good.len()).min(b.from + b.good.len()).saturating_sub(EDGE);
+        for p in inside.clone().filter(|&p| a.good(p) && b.good(p)) { if let Some(x) = reference(p) { self.bases[x] += 1.0 } }
         for mate in [a, b] {
-            let wrong: Vec<Wrong> = mate.wrong.iter().filter(|x| inside.contains(&x.0)).copied().collect();
-            self.clear.add(&wrong, known);
+            self.clear.add(mate.wrong.iter().filter(|x| inside.contains(&x.0)).count(), inside.clone().filter(|&p| mate.good(p)).count());
         }
-        for &(p, called, _) in a.wrong.iter().filter(|x| inside.contains(&x.0)) {
-            let Some(&(_, other, _)) = b.wrong.iter().find(|x| x.0 == p) else { continue };
-            if called != other { self.apart += 1.0 } else if let Some(x) = reference(p) {
-                if code(called) < 4 { self.seen.push((contig, p, x as u8, code(called) as u8)) }
-            }
+        for &(p, called) in a.wrong.iter().filter(|x| inside.contains(&x.0) && b.wrong.contains(x)) {
+            if let Some(x) = reference(p) { self.seen.push((contig, p, x as u8, code(called) as u8)) }
         }
     }
 
@@ -59,8 +58,6 @@ impl Shared {
     /// fragments have overlapping mates, and they are damaged more often than others. `all` holds the errors of good quality in
     /// all reads and tells how much more often.
     pub fn learn(mut self, all: &Clear) -> Vec<f32> {
-        // Two errors of the machine at one place name the same wrong base half as often as two different ones.
-        let real = (1.0 - self.apart / 2.0 / self.seen.len().max(1) as f64).max(0.0);
         let usual = (self.clear.wrong + 1.0) / (self.clear.bases + 1.0);
         let short = (all.rate(usual) / self.clear.rate(usual)).min(1.0);
         // What several fragments show belongs to the sample.
@@ -75,7 +72,7 @@ impl Shared {
         for i in 0..4 { of[i] = self.bases[i] + self.bases[3 - i] }
         let usual = 2.0 * self.seen.len() as f64 / (3.0 * of.iter().sum::<f64>());
         // Rare changes lean on the mean of all.
-        (0..16).map(|i| if i / 4 == i % 4 { 0.0 } else { (real * short * (n[i / 4][i % 4] + 5.0) / (of[i / 4] + 5.0 / usual)) as f32 }).collect()
+        (0..16).map(|i| if i / 4 == i % 4 { 0.0 } else { (short * (n[i / 4][i % 4] + 5.0) / (of[i / 4] + 5.0 / usual)) as f32 }).collect()
     }
 }
 
@@ -164,32 +161,31 @@ mod tests {
             let m = molecule(&genome[from..from + 200], &flaws, &mut rng, &mut list);
             assert!(list.iter().all(|&(p, b)| genome[from + p] == b && m[p] != b));
             let mut half = || {
-                let mut wrong: Vec<Wrong> = list.iter().map(|&(p, _)| (from + p, m[p], 37)).collect();
+                let mut wrong: Vec<(usize, u8)> = list.iter().map(|&(p, _)| (from + p, m[p])).collect();
                 // The machine errs on its own, and a variant at one place is in every molecule.
-                wrong.push((from + rng.below(200), b'A', 11));
-                if (from..from + 200).contains(&1_000_000) { wrong.push((1_000_000, if genome[1_000_000] == b'T' { b'G' } else { b'T' }, 37)) }
-                Half { from, to: from + 200, wrong }
+                let own = from + rng.below(200);
+                if !wrong.iter().any(|x| x.0 == own) { wrong.push((own, b"ACGT"[(code(genome[own]) + 1 + rng.below(3)) % 4])) }
+                if (from..from + 200).contains(&1_000_000) { wrong.push((1_000_000, if genome[1_000_000] == b'T' { b'G' } else { b'T' })) }
+                Half { from, good: vec![true; 200], wrong }
             };
             let (a, b) = (half(), half());
             shared.compare(0, &a, &b, |p| Some(code(genome[p])));
             assert!(i > 0 || shared.bases.iter().sum::<f64>() == 190.0);
         }
-        let found = shared.learn(&Clear { wrong: 1e4, bases: 1e6 });
+        let found = shared.learn(&Clear { wrong: 1e5, bases: 1e6 });
         assert!(check(&found) && (found[4] / 1e-3 - 1.0).abs() < 0.15 && found[4] == found[11] && found[1] < 1e-4 && found[0] == 0.0, "{found:?}");
         assert!(Shared::default().learn(&Clear::default()).is_empty());
     }
 
     #[test]
     fn overlaps_do_not_set_the_rate_of_all_reads() {
-        // Every fifth pair shares an error of good quality, and as often both mates err at one place by chance.
-        let shared = |chance: bool| {
+        // Every fifth pair shares an error of good quality. Half of the bases are poor in one mate, and errors there do not count.
+        let shared = |poor: bool| {
             let mut s = Shared::default();
             for i in 0..10_000usize {
-                let (mut a, mut b) = (Vec::new(), Vec::new());
-                if i % 5 == 0 { a.push((i + 50, b'T', 37)); b.push((i + 50, b'T', 37)) }
-                if chance && i % 5 == 1 { a.push((i + 60, b'T', 8)); b.push((i + 60, if i % 3 == 0 { b'T' } else { b'G' }, 8)) }
-                let half = |wrong| Half { from: i, to: i + 110, wrong };
-                s.compare(0, &half(a), &half(b), |_| Some(0));
+                let shows = i % 5 == 0;
+                let half = |good: Vec<bool>| Half { from: i, wrong: if shows && good[50] { vec![(i + 50, b'T')] } else { Vec::new() }, good };
+                s.compare(0, &half(vec![true; 110]), &half((0..110).map(|p| !poor || (p + i / 5) % 2 == 0).collect()), |_| Some(0));
             }
             s
         };

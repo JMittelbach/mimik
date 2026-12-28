@@ -88,6 +88,8 @@ Everything without a mark is inconclusive. In brackets the 90% interval.
 | HiSeq 2500 | 1 of 4 | SRR9031867 comes from a MiSeq. SRR18244207, ERR3394482: none of the genome agrees with the reference |
 | NextSeq 2000 | 0 of 2 | SRR40349167 comes from another NextSeq. SRR24878810 has quality value 0 as well |
 
+**One run too many was kept.** This was found after the test, on 28 December 2026. SRR32205199 is filed as NovaSeq 6000 but has 38 different quality values, and that machine writes four. The program noted quality values only where there were fewer than twelve, so the rule never saw them. The numbers in this report stay as they were computed. Without the run, the verdict on NovaSeq 6000 is the same: Mimik 0.809, another real run 0.820, difference -0.012 (-0.047 to +0.024), so **as close**, and ART and InSilicoSeq are still further away. All single statistics that failed still fail, and one more passes for Mimik and for InSilicoSeq, the calibration of qualities.
+
 **The rule on quality values was too strict** for NovaSeq X and NextSeq 2000: three of these runs carry the right machine name. It also shows a gap in the models, which write only the older set of values. The rule stayed as it was, because the test had begun. Both platforms could only have been described anyway.
 
 Errors that come from damaged DNA and not from the machine made up 0 to 17% of the confident errors in the runs that were kept.

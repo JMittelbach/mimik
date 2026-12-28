@@ -183,6 +183,8 @@ struct Mate {
     class: usize,
     /// Whether the class follows the errors.
     exact: bool,
+    /// Last cycle that the class speaks of. Errors still to come are due then. Models made before 28 December 2026 have none.
+    end: usize,
     /// Row of `Illumina::own`, for reads with one or two errors of the machine.
     own: Option<usize>,
     /// First cycle after a collapse.
@@ -213,7 +215,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -238,9 +240,9 @@ impl Mate {
         let part = t.fall.sample(mate * LEVELS + level, &mut rng);
         // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
         let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
-        let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
+        let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX };
         let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
-        *self = Mate { rng, mate, level, class, exact: m.exact, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level, class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -308,6 +310,7 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
             let odds = &mut odds[i][PARTS[1]..PARTS[2]];
             let (truth, lift) = (code(*x.template.get(x.at).unwrap_or(&b'A')), m.lift[(cycle >= x.fall) as usize] * x.own.map_or(1.0, |row| m.own[row + cycle]));
             for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= lift } }
+            if cycle == x.end && x.at < x.real && super::owes(x.class) { odds[truth] = 0.0 }
             let base = x.base(gap, odds);
             x.seq.push(base);
             next.push((i, extra(x.call, code(base))));

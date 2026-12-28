@@ -166,7 +166,7 @@ def used():
 
 DEPTH = 20                  # wanted depth of the genome, enough to tell the sample's own variants from errors
 PAIRS = (60_000, 400_000)
-BASES = 150_000_000         # of long reads
+BASES = 15, 100_000_000     # of long reads: depth, and most of them
 FACTS = 2                   # definition of the facts below
 CODE = np.full(256, 4)
 CODE[list(b"ACGT")] = range(4)
@@ -189,7 +189,7 @@ def fetch(row, folder, paired):
     if paired:
         most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
     else:
-        most = int(min(BASES, 2 * DEPTH * row["size"]) / row["length"])
+        most = int(min(BASES[0] * row["size"], BASES[1]) / row["length"])
     first = max(0, row["reads"] - most) // 2 + 1
     dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
     files = [folder / f"{row['run']}{x}.fastq" for x in (("_1", "_2") if paired else ("",))]

@@ -92,7 +92,7 @@ impl Lesson<'_> {
             let due = code(*self.template.get(s.at).unwrap_or(&b'A'));
             let site = if r.reverse { at0 - s.at as isize } else { at0 + s.at as isize };
             // Clipped ends count only where they still resemble the reference.
-            let known = !(self.cut[r.mate] && t + 1 == self.cycles) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
+            let known = !(self.cut[r.mate] && t + 1 == self.cycles && due == code(self.adapter[r.mate][0])) && reliable(r) && s.kind != Call::Extra && b < 4 && due < 4 && (!s.clipped || t >= wrong_end)
                 && site > 0 && (site as usize) + 1 < seq.len() && !excluded(site as usize);
             let call = if s.kind == Call::Extra { Call::Extra } else if b < 4 && due < 4 && b != due { Call::Wrong } else { s.kind };
             if known && t < fallen && call == Call::Wrong { wrong.push(t) }
@@ -264,14 +264,14 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
         runs(&seq[from..(r.start + aligned + RUN).min(seq.len())], &mut run);
         let size = r.template.unsigned_abs() as usize;
-        if r.template > 0 && size <= MAX_INSERT && r.start + size <= seq.len() {
+        if r.template > 0 && fragment(r).is_some() && size <= MAX_INSERT && r.start + size <= seq.len() {
             insert[size] += 1.0;
             middles.add(reference, r.contig, r.start + size / 2);
             if let Some(g) = gc_percent(&seq[r.start..r.start + size]) {
                 gc[g] += 1.0;
             }
         }
-        let (overlap, mut wrong) = (r.inward && size < 2 * len, Vec::new());
+        let mut half = Half { from: r.start, good: vec![false; aligned], wrong: Vec::new() };
         let (mut p, mut i, mut good, mut bad) = (r.start, 0, 0u64, 0u64);
         for &(kind, n) in &r.ops {
             match kind {
@@ -282,9 +282,10 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                     }
                     if code(seq[at]) > 3 { continue }
                     chance[(run[at - from] as usize).min(RUN - 1)] += 1.0;
-                    if b == seq[at] { good += 1 } else {
-                        bad += 1;
-                        wrong.push((at, b, r.qual[i + j]));
+                    if b == seq[at] { good += 1 } else { bad += 1 }
+                    if r.qual[i + j] >= super::flaws::GOOD {
+                        half.good[at - r.start] = true;
+                        if b != seq[at] { half.wrong.push((at, b)) }
                     }
                 },
                 Kind::Insertion | Kind::Deletion if p > 0 && p < seq.len() && n <= 50 => {
@@ -308,9 +309,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             if kind.consumes_reference() { p += n }
             if kind.consumes_read() { i += n }
         }
-        clear.add(&wrong, (good + bad) as f64);
-        if overlap {
-            let half = Half { from: r.start, to: r.start + aligned, wrong };
+        clear.add(half.wrong.len(), half.good.iter().filter(|&&x| x).count());
+        if r.inward && size < 2 * len {
             match halves.remove(&r.name) {
                 Some(other) => shared.compare(r.contig, &other, &half, |p| Some(code(seq[p])).filter(|&x| x < 4 && !excluded(r.contig, p))),
                 None => { halves.insert(r.name, half); }
@@ -330,12 +330,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
 
     data.close();
-    // The last cycle where it was spoiled counts like the one before.
-    for few in lesson.few.chunks_mut(2 * cycles).zip(cut).filter(|x| x.1).flat_map(|x| x.0.chunks_mut(cycles)) { few[cycles - 1] = few[cycles - 2] }
-    let few = std::mem::take(&mut lesson.few);
-    lesson.few = vec![0.0; 4 * cycles];
+    let few = std::mem::replace(&mut lesson.few, vec![0.0; 4 * cycles]);
     let mut made = Made::of(&data, effort);
-    let mut net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + repeat::KINDS, EXTRAS, k, ROUNDS, |share, loss| {
+    let net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + repeat::KINDS + super::LAST, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
@@ -353,8 +350,6 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         unseen.close();
         made.unseen = Some(net.test(&unseen));
     }
-    // The last cycle taught nothing about errors, so it repeats the one before.
-    for m in (0..2).filter(|&m| cut[m]) { net.repeat(super::CYCLE + m * cycles + cycles - 2) }
     let flaws = shared.learn(&clear);
     let own = if flaws.is_empty() { Vec::new() } else {
         let flawed = 1.0 - (-flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0 * cycles as f64).exp();
@@ -513,10 +508,20 @@ fn first_base(r: &Read) -> isize {
     }
 }
 
+/// Bases from the first cycle to the end of the fragment, if that is known. Aligners count from the first aligned base of the
+/// mate, so the fragment of a mate with a clipped start seems to end too early, and a read may go on along the reference.
+fn fragment(r: &Read) -> Option<usize> {
+    let size = r.template.unsigned_abs() as usize;
+    let aligned: usize = r.ops.iter().filter(|(k, _)| k.consumes_reference()).map(|(_, n)| n).sum();
+    let start = if r.reverse { r.ops.last() } else { r.ops.first() }.map_or(0, |&(k, n)| if k == Kind::SoftClip { n } else { 0 });
+    // Some bases of an adapter resemble the reference by chance.
+    (r.inward && aligned <= size + super::flaws::EDGE).then_some(start + size)
+}
+
 /// What the molecule offers from the first cycle on. It ends with the fragment.
 fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
     let first = first_base(r);
-    let n = (r.seq.len() + ROOM).min(if r.inward { r.template.unsigned_abs() as usize } else { usize::MAX });
+    let n = (r.seq.len() + ROOM).min(fragment(r).unwrap_or(usize::MAX));
     let base = |p: isize| usize::try_from(p).ok().and_then(|p| reference.get(p)).copied().unwrap_or(b'N');
     out.clear();
     out.extend((0..n as isize).map(|j| if r.reverse { complement(base(first - j)) } else { base(first + j) }));
@@ -647,9 +652,15 @@ mod tests {
         origin(&r, genome, &mut out);
         assert_eq!((first_base(&r), &out[..8]), (7, &b"TGCAACGT"[..]));
         // Mates that face each other end with the fragment.
-        (r.inward, r.template) = (true, -2);
+        (r.inward, r.template) = (true, -3);
         origin(&r, genome, &mut out);
-        assert_eq!(out, b"TG");
+        assert_eq!(out, b"TGCA"); // aligners do not count the clipped base
+        // A read that aligns far beyond its fragment tells that the start of the mate was clipped.
+        let genome = b"ACGTTGCAACGTACGGTACC".repeat(2);
+        let r = |template| Read { start: 0, inward: true, template, seq: genome[..20].to_vec(), ops: vec![(Kind::Match, 20)], ..Default::default() };
+        assert_eq!([15, 14].map(|n| fragment(&r(n))), [Some(15), None]);
+        origin(&r(14), &genome, &mut out);
+        assert_eq!(out[..40], genome[..]);
     }
 
     #[test]
