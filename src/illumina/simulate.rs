@@ -27,7 +27,7 @@ struct Tables {
     two: Alias,
     clean: Alias,
     fall: Alias,
-    first: Option<Alias>,
+    halves: Option<[Alias; 2]>,
     ins_size: Alias,
     del_size: Alias,
     no_call: Vec<u32>,
@@ -49,7 +49,7 @@ impl Tables {
             two: Alias::new(&m.level, LEVELS),
             clean: Alias::new(&m.clean, CLEAN),
             fall: Alias::new(&m.fall, FALLS + 1),
-            first: m.repeats().then(|| Alias::new(&m.first, HALVES)),
+            halves: m.repeats().then(|| [Alias::new(&m.first, HALVES), Alias::new(&m.second, HALVES)]),
             ins_size: Alias::new(&m.ins_size, m.ins_size.len()),
             del_size: Alias::new(&m.del_size, m.del_size.len()),
             no_call: threshold(&m.no_call),
@@ -137,9 +137,11 @@ fn block(job: &Job, t: &Tables, first: u64, n: u64) -> Block {
             let one = t.one.sample(span(size), &mut rng);
             let levels = [one, t.two.sample(span(size) * LEVELS + one, &mut rng)];
             let source = &flaws::molecule(source, &job.model.flaws, &mut rng, &mut wrong)[..];
+            let mut other = 0;
             for (mate, x) in mates.iter_mut().enumerate() {
                 let plus = forward == (mate == 0);
-                x.begin(job.model, t, job.length, mate, levels[mate], source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), mate as u64));
+                x.begin(job.model, t, job.length, mate, levels[mate], other, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), mate as u64));
+                other = x.level[1];
                 origins.push((id, place, start, size, plus));
             }
         }
@@ -225,7 +227,7 @@ impl Default for Mate {
 
 impl Mate {
     #[allow(clippy::too_many_arguments)]
-    fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, source: &[u8], plus: bool, flaws: Vec<(usize, u8)>, mut rng: Rng) {
+    fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, other: usize, source: &[u8], plus: bool, flaws: Vec<(usize, u8)>, mut rng: Rng) {
         let k = m.alphabet.len();
         let (mut template, mut trio, mut repeat, mut run, mut seq, mut qual) = (std::mem::take(&mut self.template), std::mem::take(&mut self.trio), std::mem::take(&mut self.repeat), std::mem::take(&mut self.run), std::mem::take(&mut self.seq), std::mem::take(&mut self.qual));
         template.clear();
@@ -245,7 +247,8 @@ impl Mate {
         // 28 December 2026 take the lengths they learned for whole reads.
         let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX };
-        let half = t.first.as_ref().map_or(0, |x| x.sample(2 * row + (part < FALLS / 2) as usize, &mut rng));
+        let early = part < FALLS / 2;
+        let half = t.halves.as_ref().map_or(0, |[first, second]| if mate == 1 && !early { second.sample(level * HALVES + other, &mut rng) } else { first.sample(2 * row + early as usize, &mut rng) });
         let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
         *self = Mate { rng, mate, level: [level, half], class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
@@ -376,7 +379,8 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
             let level = if mate == 0 { one } else { t.two.sample(span(size) * LEVELS + one, &mut rng) };
             let mut read = Mate { drawn: Some(Vec::new()), ..Mate::default() };
             let source = &flaws::molecule(source, &m.flaws, &mut rng, &mut wrong)[..];
-            read.begin(m, &t, length, mate, level, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), 0));
+            let other = t.halves.as_ref().map_or(0, |x| if mate == 0 { 0 } else { x[0].sample(2 * one, &mut rng) });
+            read.begin(m, &t, length, mate, level, other, source, plus, flaws::along(&wrong, size, plus), Rng::new(rng.next(), 0));
             mates.push(read);
             starts.push(first - x);
         }

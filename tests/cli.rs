@@ -55,7 +55,7 @@ fn perfect(lengths: Vec<usize>, sizes: std::ops::Range<usize>) -> Illumina {
         reads: 1, mean_identity: 1.0, adapter: ADAPTER.map(|a| a.to_vec()), net: Net::new(entries(lengths[0], k), EXTRAS, k, &mut Rng::new(1, 0)), lengths,
         insert, gc: vec![1.0; 101], uneven: [0.0; 3], site: Default::default(), lift: [1e-12; 2], tilt: vec![1.0; SLOTS * k],
         level: vec![1.0; SPANS * LEVELS * LEVELS], clean, fall, alphabet: vec![2, 23, 37], no_call: vec![0.0; k],
-        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(), last: Vec::new(), first: Vec::new(),
+        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(), last: Vec::new(), first: Vec::new(), second: Vec::new(),
     }
 }
 
@@ -407,13 +407,16 @@ fn short_reads_are_learned_and_written() {
     for i in 0..10_000 {
         let size = 150 + rng.below(100);
         let at = rng.below(g.len() - size);
+        // Every third molecule is hard to see in the first half of either read. The second halves are as poor in reads of their own.
+        let dim = rng.below(3) == 0;
         for second in [false, true] {
+            let late = rng.below(3) == 0;
             // The left end is read forwards. Every other pair has its first read there.
             let left = second == (i % 2 == 1);
             let start = if left { at } else { at + size - 60 };
             let source = g[start..start + 60].to_vec();
             let mut seq = if left { source } else { turned(&source) };
-            let mut qual: Vec<u8> = (0..60).map(|_| if rng.below(10) == 0 { 25 } else { 37 }).collect();
+            let mut qual: Vec<u8> = (0..60).map(|c| if rng.below(10) < if [dim, late][c / 30] { 6 } else { 1 } { 25 } else { 37 }).collect();
             // The last letter is often that of the cycle before.
             if rng.below(10) < 3 { seq[59] = seq[58] }
             if !left { seq = turned(&seq); qual.reverse() }
@@ -430,6 +433,16 @@ fn short_reads_are_learned_and_written() {
     // A shorter read is the beginning of a long one, and does not end like it.
     let o = mimik(&d, "dna --reference g.fa --model x.mimik --coverage 39.3333333x --read-length 59 --seed 3 --output z");
     assert!(o.status.success(), "{}", said(&o));
+    // Both reads of a pair are poor in the same place, and the end of a read says nothing about its beginning.
+    let halves: Vec<Vec<[f64; 2]>> = ["R1", "R2"].iter().map(|m| records(&d.at(&format!("y_{m}.fastq.gz"))).iter().map(|r| [&r.qual[..30], &r.qual[30..]].map(|q| q.iter().map(|&x| x as f64).sum())).collect()).collect();
+    let link = |a: &dyn Fn(usize) -> f64, b: &dyn Fn(usize) -> f64| {
+        let n = halves[0].len();
+        let mean = |x: &dyn Fn(usize) -> f64| (0..n).map(x).sum::<f64>() / n as f64;
+        let (p, q) = (mean(a), mean(b));
+        mean(&|i| (a(i) - p) * (b(i) - q)) / (mean(&|i| (a(i) - p).powi(2)) * mean(&|i| (b(i) - q).powi(2))).sqrt()
+    };
+    let (starts, within) = (link(&|i| halves[0][i][0], &|i| halves[1][i][0]), link(&|i| halves[1][i][0], &|i| halves[1][i][1]));
+    assert!(starts > 0.5 && within.abs() < 0.25, "{starts} {within}");
     for m in ["R1", "R2"] {
         let reads = records(&d.at(&format!("y_{m}.fastq.gz")));
         let short = records(&d.at(&format!("z_{m}.fastq.gz")));

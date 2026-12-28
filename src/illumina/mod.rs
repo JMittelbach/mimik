@@ -105,6 +105,10 @@ pub struct Illumina {
     /// Level of the first half of a read, [mate][level][whether it collapses there][level of the half].
     #[serde(default)]
     pub first: Vec<f32>,
+    /// The same for second reads that do not collapse there, [level][level of the half of the first read][level of the half]. Both
+    /// come from one spot, which is good or poor at the same cycles of either.
+    #[serde(default)]
+    pub second: Vec<f32>,
     /// Factors for the odds of a wrong base in the last cycle, [mate][the base before again, another one].
     #[serde(default)]
     pub last: Vec<f32>,
@@ -205,6 +209,7 @@ impl Illumina {
             (self.fall.len(), 2 * LEVELS * (FALLS + 1)),
             (self.no_call.len(), k),
             (self.first.len(), if self.repeats() { 4 * LEVELS * HALVES } else { 0 }),
+            (self.second.len(), if self.repeats() { LEVELS * HALVES * HALVES } else { 0 }),
             (self.ins.len(), RUN),
             (self.del.len(), RUN),
         ];
@@ -234,7 +239,7 @@ impl Illumina {
         }
         let whole = |t: &[f32]| !t.is_empty() && drawable(t, t.len());
         if self.insert.len() < 2 || ![&self.insert[1..], &self.gc, &self.ins_size, &self.del_size].iter().all(|t| whole(t)) || self.ins_size.len().max(self.del_size.len()) > 256
-            || !drawable(&self.level, LEVELS * LEVELS) || !drawable(&self.clean, CLEAN) || !drawable(&self.fall, FALLS + 1) || !drawable(&self.first, HALVES) {
+            || !drawable(&self.level, LEVELS * LEVELS) || !drawable(&self.clean, CLEAN) || !drawable(&self.fall, FALLS + 1) || !drawable(&self.first, HALVES) || !drawable(&self.second, HALVES) {
             return Err("a distribution is empty or invalid");
         }
         Ok(())

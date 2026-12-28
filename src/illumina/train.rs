@@ -218,6 +218,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
     let mut first = vec![0f32; 4 * LEVELS * HALVES];
+    let mut second = vec![0f32; LEVELS * HALVES * HALVES];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
@@ -227,8 +228,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut pair = vec![0f32; SPANS * LEVELS * LEVELS];
     // A small count keeps every pair of levels possible.
     let mut pooled = vec![0.01f32; LEVELS * LEVELS];
-    // Mate and level of reads whose partner has not come yet.
-    let mut waiting: HashMap<u64, (u8, u8)> = HashMap::new();
+    // Mate, level, level of the first half and an early collapse of reads whose partner has not come yet.
+    let mut waiting: HashMap<u64, (u8, u8, u8, bool)> = HashMap::new();
     // Mates that overlap show which errors were in the molecule.
     let (mut halves, mut shared, mut clear): (HashMap<u64, Half>, _, _) = (HashMap::new(), Shared::default(), Clear::default());
     let mut run: Vec<u8> = Vec::new();
@@ -239,32 +240,36 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             return Ok(());
         }
         reads += 1;
-        let (len, c) = (r.seq.len(), class(r));
+        let (len, c, h) = (r.seq.len(), class(r), half(r));
+        let seq = &reference[r.contig].seq;
+        let wrong_end = collapsed(r, seq);
+        let fallen = falls_at(wrong_end, len);
+        let mut early = false;
+        if reliable(r) {
+            let (row, place) = (r.mate * LEVELS + c, if fallen < len { fallen * FALLS / len } else { FALLS });
+            early = place < FALLS / 2;
+            fall[row * (FALLS + 1) + place] += 1.0;
+            first[(2 * row + early as usize) * HALVES + h] += 1.0;
+        }
         match waiting.remove(&r.name) {
-            Some((mate, other)) if mate as usize != r.mate => {
+            Some((mate, other, half, fell)) if mate as usize != r.mate => {
                 let (a, b) = if mate == 0 { (other as usize, c) } else { (c, other as usize) };
+                let (one, two, early) = if mate == 0 { (half as usize, h, early) } else { (h, half as usize, fell) };
+                if !early { second[(b * HALVES + one) * HALVES + two] += 1.0 }
                 pooled[a * LEVELS + b] += 1.0;
                 if r.inward {
                     let at = span(r.template.unsigned_abs() as usize);
                     pair[(at * LEVELS + a) * LEVELS + b] += 1.0;
                 }
             }
-            _ => { waiting.insert(r.name, (r.mate as u8, c as u8)); }
+            _ => { waiting.insert(r.name, (r.mate as u8, c as u8, h as u8, early)); }
         }
         for (&q, &b) in r.qual.iter().zip(&r.seq) {
             n_base[index[q as usize]] += 1;
             n_n[index[q as usize]] += (b == b'N') as u64;
         }
-        let seq = &reference[r.contig].seq;
-        let wrong_end = collapsed(r, seq);
-        let fallen = falls_at(wrong_end, len);
-        if reliable(r) {
-            let (row, place) = (r.mate * LEVELS + c, if fallen < len { fallen * FALLS / len } else { FALLS });
-            fall[row * (FALLS + 1) + place] += 1.0;
-            first[(2 * row + (place < FALLS / 2) as usize) * HALVES + half(r)] += 1.0;
-        }
         if rng.unit() < keep {
-            if let Some(class) = lesson.add(r, [c, half(r)], wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
+            if let Some(class) = lesson.add(r, [c, h], wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
                 classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
             }
         }
@@ -388,6 +393,12 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         normalise(whole);
         normalise(early);
     }
+    for (row, usual) in second.chunks_mut(HALVES * HALVES).zip(first[2 * LEVELS * HALVES..].chunks(2 * HALVES)) {
+        for row in row.chunks_mut(HALVES) {
+            row.iter_mut().zip(usual).for_each(|(a, b)| *a += 5.0 * b);
+            normalise(row);
+        }
+    }
     let gc = recovery(&gc, &insert, reference, &spans);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
     let uneven = uneven::learn(&middles, reference, &gc, usual as usize);
@@ -427,6 +438,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         flaws,
         exact: true,
         first,
+        second,
         own,
         last: vec![1.0; 4],
     };
