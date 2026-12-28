@@ -255,6 +255,12 @@ def broken(quality, wrong, least=0.02):
     return [i for i in range(6, len(quality) - 6) if quality[i] < around(quality, i) - 8 or wrong[i] > least + 4 * around(wrong, i)]
 
 
+def trimmed(length, fragment, cycles):
+    """Whether somebody cut the poor end of a read. The machine's own software cuts too, but where the fragment ends, and a few bases
+    more where the read by chance ends like the start of the adapter."""
+    return length < cycles - 5 and abs(length - fragment) > 5
+
+
 def look(bam, ref, paired, most=60_000):
     """The same facts for every run. None of them is the error rate, which is only noted: `errors` and `sure`, per million bases."""
     placed = other = total = 0
@@ -293,8 +299,7 @@ def look(bam, ref, paired, most=60_000):
                 continue
             q, s = np.asarray(r.query_qualities), CODE[np.frombuffer(r.query_sequence.encode(), np.uint8)]
             if paired and r.is_proper_pair:
-                # The machine's own software cuts reads where the fragment ends. Whoever cuts poor ends stops elsewhere.
-                whole, short = whole + 1, short + (r.query_length < size - 1 and abs(r.query_length - abs(r.template_length)) > 3)
+                whole, short = whole + 1, short + trimmed(r.query_length, abs(r.template_length), size - 1)
                 if r.query_length == size - 1:
                     ends = s[::-1] if r.is_reverse else s
                     last[ends[-1] if not r.is_reverse or ends[-1] > 3 else 3 - ends[-1]] += 1

@@ -55,7 +55,7 @@ fn perfect(lengths: Vec<usize>, sizes: std::ops::Range<usize>) -> Illumina {
         reads: 1, mean_identity: 1.0, adapter: ADAPTER.map(|a| a.to_vec()), net: Net::new(entries(lengths[0], k), EXTRAS, k, &mut Rng::new(1, 0)), lengths,
         insert, gc: vec![1.0; 101], uneven: [0.0; 3], site: Default::default(), lift: [1e-12; 2], tilt: vec![1.0; SLOTS * k],
         level: vec![1.0; SPANS * LEVELS * LEVELS], clean, fall, alphabet: vec![2, 23, 37], no_call: vec![0.0; k],
-        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(),
+        ins: vec![0.0; RUN], del: vec![0.0; RUN], ins_size: vec![1.0], del_size: vec![1.0], flaws: Vec::new(), exact: false, own: Vec::new(), last: Vec::new(),
     }
 }
 
@@ -395,6 +395,57 @@ fn reads_that_show_nothing_change_nothing() {
         &|v| v["profile"]["courses"][3] = vec![vec![99u8]].into(),   // no such level
     ];
     for (i, change) in cases.iter().enumerate() { assert!(with(change).is_err(), "case {i}") }
+}
+
+#[test]
+fn short_reads_are_learned_and_written() {
+    let d = Dir::new("short");
+    let g = genome(20_000, 3);
+    fs::write(d.at("g.fa"), [b">c\n", &g[..], b"\n"].concat()).unwrap();
+    let mut rng = Rng::new(1, 1);
+    let mut reads = Vec::new();
+    for i in 0..10_000 {
+        let size = 150 + rng.below(100);
+        let at = rng.below(g.len() - size);
+        for second in [false, true] {
+            // The left end is read forwards. Every other pair has its first read there.
+            let left = second == (i % 2 == 1);
+            let start = if left { at } else { at + size - 60 };
+            let source = g[start..start + 60].to_vec();
+            let mut seq = if left { source } else { turned(&source) };
+            let mut qual: Vec<u8> = (0..60).map(|_| if rng.below(10) == 0 { 25 } else { 37 }).collect();
+            // The last letter is often that of the cycle before.
+            if rng.below(10) < 3 { seq[59] = seq[58] }
+            if !left { seq = turned(&seq); qual.reverse() }
+            let flag = 0x1 | 0x2 | if second { 0x80 } else { 0x40 } | if left { 0x20 } else { 0x10 };
+            reads.push(Raw { id: 0, start: start as i32, flag, ops: vec![(M, 60)], size: if left { size as i32 } else { -(size as i32) }, name: format!("r{i}"), seq, qual });
+        }
+    }
+    reads.sort_by_key(|r| r.start);
+    bam(&d.at("x.bam"), "coordinate", "ILLUMINA", &[("c", g.len())], &reads);
+    let o = mimik(&d, "train --reference g.fa --bam x.bam --output x.mimik --threads 4");
+    assert!(o.status.success(), "{}", said(&o));
+    let o = mimik(&d, "dna --reference g.fa --model x.mimik --coverage 40x --seed 3 --output y");
+    assert!(o.status.success(), "{}", said(&o));
+    // A shorter read is the beginning of a long one, and does not end like it.
+    let o = mimik(&d, "dna --reference g.fa --model x.mimik --coverage 39.3333333x --read-length 59 --seed 3 --output z");
+    assert!(o.status.success(), "{}", said(&o));
+    for m in ["R1", "R2"] {
+        let reads = records(&d.at(&format!("y_{m}.fastq.gz")));
+        let short = records(&d.at(&format!("z_{m}.fastq.gz")));
+        assert!(short.len() == reads.len() && short.iter().zip(&reads).all(|(a, b)| a.seq == b.seq[..59] && a.qual == b.qual[..59]));
+        let (mut last, mut copied, mut other) = (0, 0, 0);
+        for r in &reads {
+            let source = if r.plus { g[r.start..r.end].to_vec() } else { turned(&g[r.start..r.end]) };
+            assert_eq!((source.len(), r.seq.len()), (60, 60));
+            other += (0..59).filter(|&i| r.seq[i] != source[i]).count();
+            if r.seq[59] != source[59] { last += 1; copied += (r.seq[59] == r.seq[58]) as usize }
+        }
+        // Three of ten copy, of which a quarter are right by chance. So few reads teach the copying in part; chance would be a third.
+        let share = last as f64 / reads.len() as f64;
+        assert!((share - 0.225).abs() < 0.04 && copied as f64 > 0.6 * last as f64, "{m}: {share} {copied} of {last}");
+        assert!(other < reads.len() / 50, "{m}: {other} errors elsewhere in {} reads", reads.len());
+    }
 }
 
 #[test]

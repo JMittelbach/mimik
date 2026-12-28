@@ -116,9 +116,9 @@ pub fn rest(class: usize, flaws: usize, share: [f32; 2], flawed: f64, rng: &mut 
 
 /// Factors by cycle for the odds of an error of the machine, for reads with one and with two errors. The network learned where all
 /// errors of such reads stand. Flaws stand anywhere, the machine errs late, and writing both without a correction would give too many
-/// early errors. `seen` counts the errors of these reads by cycle, `reads` those with no, one and two errors, and `flawed` is the
-/// share of reads with a flaw.
-pub fn own(seen: [&[f64]; 2], reads: [f64; 3], flawed: f64) -> Vec<f32> {
+/// early errors. `seen` counts the errors of these reads by cycle and keeps those of the machine, `reads` counts those with no, one
+/// and two errors, and `flawed` is the share of reads with a flaw.
+pub fn own(seen: [&mut [f64]; 2], reads: [f64; 3], flawed: f64) -> Vec<f32> {
     // How many errors of these reads are flaws follows from the reads with one error of the machine less.
     let one = (flawed / (1.0 - flawed) * reads[0] / reads[1].max(1.0)).min(0.95);
     let two = (0.5 * flawed / (1.0 - flawed) * (1.0 - one) * reads[1] / reads[2].max(1.0)).min(0.95);
@@ -133,9 +133,24 @@ pub fn own(seen: [&[f64]; 2], reads: [f64; 3], flawed: f64) -> Vec<f32> {
         (0..n).map(|c| {
             let factor = left[c] * all / rest * (1.0 - a + 0.01) / (1.0 - b + 0.01);
             (a, b) = (a + seen[c] / all, b + seen[c] * left[c] / rest);
+            seen[c] *= left[c];
             factor.clamp(0.02, 20.0) as f32
         }).collect::<Vec<_>>()
     }).collect()
+}
+
+/// Moves the factors of `own` half way towards errors at the same cycles as in real reads. An error that comes too rarely is still
+/// owed at the end, so without this too many would gather in the last cycle.
+pub fn place(factors: &mut [f32], real: &[f64], written: &[f64]) {
+    let end = factors.len() - 1;
+    let shares = |x: &[f64]| {
+        let near = |c: usize| { let x = &x[c.saturating_sub(end / 30)..(c + end / 30 + 1).min(end)]; (x.iter().sum::<f64>() + 1.0) / x.len() as f64 };
+        let mut to_come = x[end] + 1.0;
+        let mut out: Vec<f64> = (0..end).rev().map(|c| { to_come += near(c); near(c) / to_come }).collect();
+        out.reverse();
+        out
+    };
+    for ((f, a), b) in factors.iter_mut().zip(shares(real)).zip(shares(written)) { *f = (*f * (a / b).sqrt() as f32).clamp(0.02, 50.0) }
 }
 
 /// Flaws as a read of either strand meets them, by place from its first base.
@@ -219,7 +234,9 @@ mod tests {
         let sum: f64 = machine.iter().sum();
         let ones = 1e6 * (single * (1.0 - flawed) + (1.0 - single) * flawed);
         let seen: Vec<f64> = machine.iter().map(|x| 1e6 * (single * (1.0 - flawed) * x / sum + (1.0 - single) * flawed / n as f64)).collect();
-        let f = own([&seen, &seen], [1e6 * (1.0 - single) * (1.0 - flawed), ones, 1e4], flawed);
+        let (mut one, mut two) = (seen.clone(), seen.clone());
+        let f = own([&mut one, &mut two], [1e6 * (1.0 - single) * (1.0 - flawed), ones, 1e4], flawed);
+        assert!((one[80] / one[79] - machine[80] / machine[79]).abs() < 0.02 && one[0] < 0.6 * seen[0]);
         assert_eq!(f.len(), 2 * n);
         // What a network that learned all errors writes with the factors.
         let (mut left, mut before, mut early, mut late) = (1.0, 0.0, 0.0, 0.0);
@@ -231,7 +248,27 @@ mod tests {
         let real = |r: std::ops::Range<usize>| machine[r].iter().sum::<f64>() / sum;
         assert!((early - real(0..30)).abs() < 0.02 && (late - real(70..100)).abs() < 0.03 && left < 0.02, "{early} {} {late} {} {left}", real(0..30), real(70..100));
         // Without flaws nothing changes.
-        assert!(own([&seen, &seen], [1e6, ones, 1e4], 0.0).iter().all(|x| (x - 1.0).abs() < 1e-6));
+        assert!(own([&mut seen.clone(), &mut seen.clone()], [1e6, ones, 1e4], 0.0).iter().all(|x| (x - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn owed_errors_do_not_gather_in_the_last_cycle() {
+        // The network gives two thirds of the right chance everywhere, and the last cycle takes what is left.
+        let n = 100;
+        let real: Vec<f64> = (0..n).map(|c| if c + 1 == n { 5e3 } else { 100.0 * (c as f64 / 25.0).exp() }).collect();
+        let write = |f: &[f32]| {
+            let (mut left, mut to_come) = (real.iter().sum::<f64>(), real.iter().sum::<f64>());
+            (0..n).map(|c| {
+                let x = if c + 1 == n { left } else { left * (real[c] / to_come * 0.66 * f[c] as f64).min(1.0) };
+                (left, to_come) = (left - x, to_come - real[c]);
+                x
+            }).collect::<Vec<_>>()
+        };
+        let mut f = vec![1.0; n];
+        assert!(write(&f)[n - 1] > 2.0 * real[n - 1]);
+        for _ in 0..8 { let x = write(&f); place(&mut f, &real, &x) }
+        let x = write(&f);
+        assert!((x[n - 1] / real[n - 1] - 1.0).abs() < 0.03 && (x[50] / real[50] - 1.0).abs() < 0.03, "{} {}", x[n - 1] / real[n - 1], x[50] / real[50]);
     }
 
     #[test]

@@ -101,6 +101,9 @@ class Facts(unittest.TestCase):
             got = gather.names(path)
         self.assertEqual((got["names"], got["values"], got["cycles"], got["full"], got["adapter"], got["poor"]), ("m64001e", {10: 0.14286, 40: 0.85714}, 200, 0.75, 0, 0.25))
 
+    def test_only_poor_ends_count_as_cut(self):
+        self.assertEqual([gather.trimmed(*x) for x in ((151, 400, 151), (150, 400, 151), (90, 90, 151), (92, 90, 151), (120, 400, 151), (60, 90, 151))], [False] * 4 + [True] * 2)
+
     def test_facts_of_a_small_run(self):
         import tempfile
         from pathlib import Path

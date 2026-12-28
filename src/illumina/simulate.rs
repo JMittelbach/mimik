@@ -238,8 +238,9 @@ impl Mate {
         let mut class = t.clean.sample(row, &mut rng);
         if !m.flaws.is_empty() { class = flaws::rest(class, flaws.iter().filter(|x| x.0 < length).count(), [m.clean[row * CLEAN], m.clean[row * CLEAN + 1]], t.flawed(length), &mut rng) }
         let part = t.fall.sample(mate * LEVELS + level, &mut rng);
-        // A length that was never learned gives the first cycles of the longest reads, which may collapse later.
-        let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
+        // A shorter read is the beginning of a longest one, which may collapse later and still lack an error. Models made before
+        // 28 December 2026 take the lengths they learned for whole reads.
+        let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX };
         let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
         *self = Mate { rng, mate, level, class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
@@ -310,6 +311,10 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
             let odds = &mut odds[i][PARTS[1]..PARTS[2]];
             let (truth, lift) = (code(*x.template.get(x.at).unwrap_or(&b'A')), m.lift[(cycle >= x.fall) as usize] * x.own.map_or(1.0, |row| m.own[row + cycle]));
             for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= lift } }
+            if cycle > 0 && cycle + 1 == m.lengths[0] && !m.last.is_empty() {
+                let before = code(x.seq[cycle - 1]);
+                for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= m.last[2 * x.mate + (b != before) as usize] } }
+            }
             if cycle == x.end && x.at < x.real && super::owes(x.class) { odds[truth] = 0.0 }
             let base = x.base(gap, odds);
             x.seq.push(base);
@@ -338,10 +343,17 @@ pub const COUNTS: usize = SLOTS + 2;
 /// Places read `WIDTH` times each to see how often reads agree.
 pub const AGREE: usize = 16_000;
 
+/// What the last cycle shows, [mate][the right base, the base before again, another one].
+pub type Ends = [[u64; 3]; 2];
+pub fn ending(base: usize, before: usize, due: usize) -> usize { if base == due { 0 } else if base == before { 1 } else { 2 } }
+
+/// What a model writes. Bases like `Illumina::tilt`, and in two more rows, before and after the fall, those that show a flaw of the
+/// molecule. Errors of the machine like `Illumina::own`, and last cycles.
+pub struct Written { pub bases: Vec<u64>, pub few: Vec<f64>, pub ends: Ends }
+
 /// How often readings of one place agree on an error, from many places of the reference. Reads start at different bases,
-/// as errors gather at late cycles. Also counts bases like `Illumina::tilt`, and in two more rows, before and after the fall, those
-/// that show a flaw of the molecule. The agreement is left out unless `wanted`, as sorting all readings takes time and memory.
-pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) -> (Option<Agreement>, Vec<u64>) {
+/// as errors gather at late cycles. The agreement is left out unless `wanted`, as sorting all readings takes time and memory.
+pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) -> (Option<Agreement>, Written) {
     let (t, length) = (Tables::new(m), m.lengths[0]);
     let total: usize = reference.iter().map(|c| c.seq.len()).sum();
     let k = m.alphabet.len();
@@ -368,21 +380,28 @@ pub fn agreement(m: &Illumina, reference: &[Contig], seed: u64, wanted: bool) ->
         // Reverse reads run towards lower places.
         let reach = length + ROOM;
         let from = i as u32 * 4 * reach as u32;
-        let (mut readings, mut seen) = (Vec::new(), vec![0u64; COUNTS * k]);
+        let (mut readings, mut seen) = (Vec::new(), Written { bases: vec![0; COUNTS * k], few: vec![0.0; m.own.len()], ends: Ends::default() });
         for (read, first) in mates.iter().zip(starts) {
             for &(at, cycle, errors) in read.drawn.as_ref().unwrap() {
-                let fallen = cycle as usize >= read.fall;
-                let row = if read.flaws.iter().any(|x| x.0 == at as usize) { SLOTS + fallen as usize } else { slot(fallen, errors > 0) };
-                seen[row * k + values[read.qual[cycle as usize] as usize]] += 1;
+                let t = cycle as usize;
+                let (fallen, flawed) = (t >= read.fall, read.flaws.iter().any(|x| x.0 == at as usize));
+                let row = if flawed { SLOTS + fallen as usize } else { slot(fallen, errors > 0) };
+                seen.bases[row * k + values[read.qual[t] as usize]] += 1;
+                if let (Some(row), true) = (read.own, errors > 0 && !fallen) { seen.few[row + t] += 1.0 }
+                let [base, before] = [t, t.max(1) - 1].map(|t| code(read.seq[t]));
+                if t + 1 == length && !flawed && base < 4 { seen.ends[read.mate][ending(base, before, code(read.template[at as usize]))] += 1 }
                 let place = if plus { reach + first + at as usize } else { reach + first - at as usize };
                 if wanted { readings.push((from + place as u32, errors)) }
             }
         }
         (readings, seen)
     });
-    let (readings, seen) = parts.reduce(|| (Vec::new(), vec![0; COUNTS * k]), |mut a, b| {
+    let none = || (Vec::new(), Written { bases: vec![0; COUNTS * k], few: vec![0.0; m.own.len()], ends: Ends::default() });
+    let (readings, seen) = parts.reduce(none, |mut a, b| {
         a.0.extend(b.0);
-        a.1.iter_mut().zip(b.1).for_each(|(a, b)| *a += b);
+        a.1.bases.iter_mut().zip(b.1.bases).for_each(|(a, b)| *a += b);
+        a.1.few.iter_mut().zip(b.1.few).for_each(|(a, b)| *a += b);
+        a.1.ends.iter_mut().flatten().zip(b.1.ends.into_iter().flatten()).for_each(|(a, b)| *a += b);
         a
     });
     (wanted.then(|| Agreement::of(readings)), seen)

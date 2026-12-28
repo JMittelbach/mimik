@@ -1,4 +1,4 @@
-use super::simulate::{agreement, slot, SLOTS};
+use super::simulate::{agreement, ending, slot, Ends, SLOTS};
 use super::flaws::{Clear, Half, Shared};
 use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
@@ -67,6 +67,7 @@ struct Lesson<'a> {
     path: Vec<Cycle>,
     /// Errors of reads with one and two, [mate][one, two][cycle].
     few: Vec<f64>,
+    ends: Ends,
 }
 
 impl Lesson<'_> {
@@ -82,7 +83,7 @@ impl Lesson<'_> {
         repeat::mark(&self.template, true, &mut self.repeat);
         follow(r, &mut self.path);
         data.starts.push(data.ticks.len() as u32);
-        let (mut last, mut before) = ([k; 2], Call::Right);
+        let (mut last, mut before, mut base) = ([k; 2], Call::Right, 4);
         let (begin, mut wrong, mut checked) = (data.ticks.len(), Vec::new(), 0);
         let at0 = first_base(r);
         for (t, s) in self.path.iter().enumerate() {
@@ -98,6 +99,8 @@ impl Lesson<'_> {
             if known && t < fallen && call == Call::Wrong { wrong.push(t) }
             checked += (known && t < fallen) as usize;
             if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
+            if known && t + 1 == self.cycles { self.ends[r.mate][ending(b, base, due)] += 1 }
+            base = b;
             data.ticks.push(Tick {
                 rows: rows(&self.trio, s.at, t, r.mate, level, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k, Some(self.repeat.get(s.at).copied().unwrap_or(repeat::NONE))), outcome: [3, b.min(3) as u8, 0], known,
                 at: data.marks.len() as u32,
@@ -206,7 +209,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let keep = budget / (total as f64 * cycles as f64);
     let mut rng = Rng::new(effort.seed, 0);
     let mut data = Data::with_room(sample.min(total as usize * cycles));
-    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles] };
+    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles], ends: Ends::default() };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
@@ -330,9 +333,10 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
 
     data.close();
-    let few = std::mem::replace(&mut lesson.few, vec![0.0; 4 * cycles]);
+    let mut few = std::mem::replace(&mut lesson.few, vec![0.0; 4 * cycles]);
+    let ends = lesson.ends;
     let mut made = Made::of(&data, effort);
-    let net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + repeat::KINDS + super::LAST, EXTRAS, k, ROUNDS, |share, loss| {
+    let net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + super::MORE, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
@@ -351,11 +355,12 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         made.unseen = Some(net.test(&unseen));
     }
     let flaws = shared.learn(&clear);
-    let own = if flaws.is_empty() { Vec::new() } else {
+    let own = {
         let flawed = 1.0 - (-flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0 * cycles as f64).exp();
-        few.chunks(2 * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
+        few.chunks_mut(2 * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
             let reads = [0, 1, 2].map(|k| classes.iter().skip(k).step_by(CLEAN).map(|&x| x as f64).sum());
-            super::flaws::own([&few[..cycles], &few[cycles..]], reads, flawed)
+            let (one, two) = few.split_at_mut(cycles);
+            super::flaws::own([one, two], reads, flawed)
         }).collect()
     };
     classes.chunks_mut(CLEAN).for_each(normalise);
@@ -405,6 +410,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         flaws,
         exact: true,
         own,
+        last: vec![1.0; 4],
     };
     let real = Agreement::real(&data);
     // The comparison needs room of its own.
@@ -412,9 +418,22 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     for round in 0..CORRECTIONS {
         report("Comparing with real reads", round as f64 / CORRECTIONS as f64);
         // More steps would chase a target that bases of low quality, which are often wrong anyway, cannot reach.
-        let (written, counts) = agreement(&model, reference, effort.seed.wrapping_add(2), round == 0);
+        let (written, drawn) = agreement(&model, reference, effort.seed.wrapping_add(2), round == 0);
         if let Some(written) = written { real.correct(&written, 1.0, &mut model.site) }
-        adjust(&mut model.lift, &mut model.tilt, &seen, &counts);
+        adjust(&mut model.lift, &mut model.tilt, &seen, &drawn.bases);
+        for ((f, a), b) in model.own.chunks_mut(cycles).zip(few.chunks(cycles)).zip(drawn.few.chunks(cycles)) {
+            super::flaws::place(f, a, b);
+            if std::env::var_os("MIMIK_LOSS").is_some() {
+                let parts = |x: &[f64]| { let all = x.iter().sum::<f64>().max(1.0); [0..cycles / 4, cycles / 4..cycles / 2, cycles / 2..cycles * 3 / 4, cycles * 3 / 4..cycles - 1, cycles - 1..cycles].map(|r| x[r].iter().sum::<f64>() / all) };
+                eprintln!("places of few errors, real {:.3?} written {:.3?} of {}", parts(a), parts(b), b.iter().sum::<f64>());
+            }
+        }
+        for ((f, a), b) in model.last.chunks_mut(2).zip(&ends).zip(&drawn.ends) {
+            let mut odds = [1.0, f[0], f[1]];
+            steer(&mut odds, a, b);
+            f.copy_from_slice(&[odds[1] / odds[0], odds[2] / odds[0]]);
+            if std::env::var_os("MIMIK_LOSS").is_some() { eprintln!("last cycle, right, copied and other, real {a:?} written {b:?} factors {f:.3?}") }
+        }
     }
     report("Comparing with real reads", 1.0);
     Ok((model, made))

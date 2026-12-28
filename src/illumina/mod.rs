@@ -102,6 +102,9 @@ pub struct Illumina {
     /// Factors for the odds of a wrong base in reads with one and two errors, [mate][one, two][cycle], see `flaws::own`.
     #[serde(default)]
     pub own: Vec<f32>,
+    /// Factors for the odds of a wrong base in the last cycle, [mate][the base before again, another one].
+    #[serde(default)]
+    pub last: Vec<f32>,
 }
 
 pub fn span(fragment: usize) -> usize {
@@ -125,6 +128,10 @@ const CYCLE: usize = 5 * 64;
 /// Rows for the last cycle, by mate and the three bases around the one that is due. No later cycle helps the machine to correct
 /// it, so it often shows the base before.
 pub const LAST: usize = 2 * 64;
+/// The level of a read says most about its end and little about its start, so it has rows for every part of the read.
+const STRETCHES: usize = 16;
+/// Rows that models have since 28 December 2026.
+pub const MORE: usize = KINDS + LAST + 2 * LEVELS * STRETCHES;
 /// The row of a tick that tells the class of the read.
 const CLASS: usize = 9;
 
@@ -155,7 +162,9 @@ pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, cla
         quality + 5 * (values + 1) + mate * LEVELS + level, quality + 5 * (values + 1) + 2 * LEVELS + class,
         // Models made before 28 December 2026 see no repeats.
         repeat.map_or(NONE as usize, |x| entries(cycles, values) + STATES + x as usize),
-        if repeat.is_some() && cycle + 1 == cycles { entries(cycles, values) + STATES + KINDS + mate * 64 + three(BEFORE - 1) } else { NONE as usize }, NONE as usize,
+        // Rows that are missing have to come last.
+        if repeat.is_some() { entries(cycles, values) + STATES + KINDS + LAST + (mate * LEVELS + level) * STRETCHES + cycle * STRETCHES / cycles } else { NONE as usize },
+        if repeat.is_some() && cycle + 1 == cycles { entries(cycles, values) + STATES + KINDS + mate * 64 + three(BEFORE - 1) } else { NONE as usize },
     ].map(|x| x as u16)
 }
 
@@ -168,7 +177,7 @@ pub fn extend(template: &mut Vec<u8>, adapter: &[u8], cycles: usize) {
 pub const ROOM: usize = 60;
 
 impl Illumina {
-    /// Whether the network sees the repeats around a base, and the last cycle has rows of its own.
+    /// Whether the network has the rows of `MORE`.
     pub fn repeats(&self) -> bool { self.exact && self.lengths.first().is_some_and(|&l| self.net.entries > entries(l, self.alphabet.len()) + STATES) }
 
     pub fn check(&self) -> std::result::Result<(), &'static str> {
@@ -182,7 +191,7 @@ impl Illumina {
         let sizes = [
             (self.gc.len(), 101),
             (self.level.len(), SPANS * LEVELS * LEVELS),
-            (self.net.entries, entries(self.lengths[0], k) + if self.repeats() { STATES + KINDS + LAST } else if self.exact { STATES } else { 0 }),
+            (self.net.entries, entries(self.lengths[0], k) + if self.repeats() { STATES + MORE } else if self.exact { STATES } else { 0 }),
             (self.net.extras, EXTRAS),
             (self.net.values, k),
             (self.clean.len(), 2 * LEVELS * CLEAN),
@@ -202,6 +211,9 @@ impl Illumina {
         }
         if !(self.own.is_empty() || self.own.len() == 4 * self.lengths[0]) || self.own.iter().any(|x| !x.is_finite() || *x < 0.0) {
             return Err("places of errors are invalid");
+        }
+        if !(self.last.is_empty() || self.last.len() == 4) || self.last.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+            return Err("the last cycle is invalid");
         }
         if !flaws::check(&self.flaws) {
             return Err("flaws of molecules are invalid");
@@ -248,10 +260,11 @@ mod tests {
         trios(&t, &mut trio);
         let t = trio.clone();
         assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, None), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454, NONE, NONE, NONE]);
-        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 1..], [(entries(20, 5) + STATES) as u16 + 3, NONE, NONE]);
+        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 1..], [(entries(20, 5) + STATES) as u16 + 3, (entries(20, 5) + STATES + KINDS + LAST) as u16, NONE]);
+        assert_eq!(rows(&t, 0, 99, 1, LEVELS - 1, 0, [5, 5], Call::Right, 100, 5, Some(3))[CLASS + 2] as usize, entries(100, 5) + STATES + MORE - 1);
         // The last cycle has rows of its own, here for A, C and G of the second mate.
         trios(&[b"AAAAAAAAAAAAAAAAAA".as_slice(), b"ACGTACGT"].concat(), &mut trio);
-        assert_eq!(rows(&trio, 19, 19, 1, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 2] as usize, entries(20, 5) + STATES + KINDS + 64 + 6);
+        assert_eq!(rows(&trio, 19, 19, 1, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 3] as usize, entries(20, 5) + STATES + KINDS + 64 + 6);
         let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5, None);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));
         // After a deletion the bases move on while the cycle does not.
