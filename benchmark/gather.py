@@ -1,0 +1,409 @@
+"""Second draw of runs, 28 December 2026. The first one knew 33 strains by name, so most runs of the archive did not fit and
+several platforms were left with one to five. Many public genomes were finished from the very sample that was sequenced. Such a
+genome is an exact reference for its run, whatever the strain. gathered.json holds the order of the draw and every reason.
+
+python benchmark/gather.py draw PROFILE        settle the random order and the sealed part, once, before a read is seen
+python benchmark/gather.py open PROFILE N      fetch open runs in this order until N are of use, and check them all
+python benchmark/gather.py show                what became of every run
+"""
+
+import csv
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pysam
+
+import catalogue
+import haploid
+
+FILE = Path(__file__).with_name("gathered.json")
+HOME = Path("data/gather")
+SEED = "mimik-2"
+SEALED, OPEN = 60, 120
+# Name in the archive, what a full read holds at least on average, and whether reads come in pairs.
+KINDS = {
+    "miseq": (("Illumina MiSeq",), 290, True),
+    "hiseq-2500": (("Illumina HiSeq 2500",), 242, True),
+    "nextseq-2000": (("NextSeq 2000",), 146, True),
+    "novaseq-x": (("Illumina NovaSeq X", "Illumina NovaSeq X Plus"), 146, True),
+    "revio-hifi": (("Revio",), 3000, False),
+    "sequel2-hifi": (("Sequel II", "Sequel IIe"), 3000, False),
+}
+FIELDS = "run_accession,study_accession,sample_accession,tax_id,scientific_name,strain,instrument_model,library_strategy,library_source,library_selection,library_layout,center_name,read_count,base_count,first_public"
+SELECTED = ("RANDOM", "PCR", "RANDOM PCR", "size fractionation", "unspecified")
+GENOMES = "https://api.ncbi.nlm.nih.gov/datasets/v2/genome"
+
+
+def ask(url, data=None, tries=5):
+    """One request after another and never many at once. A server that refuses is left alone for a while."""
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=data, headers={"User-Agent": "generic-client"}), timeout=600) as reply:
+                return reply.read()
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+        except OSError:
+            pass
+        time.sleep(15 * (i + 1))
+    raise OSError(f"no answer from {url[:80]}")
+
+
+def archive(profile):
+    """Every bacterial run of a platform. The answer is kept, as the archive grows every day."""
+    kept = HOME / f"{profile}.tsv"
+    if not kept.exists():
+        names, _, paired = KINDS[profile]
+        query = f"({' OR '.join(f'instrument_model="{n}"' for n in names)}) AND library_strategy=\"WGS\" AND tax_tree(2)" + ' AND library_layout="PAIRED"' * paired
+        kept.write_bytes(ask(catalogue.ARCHIVE, urllib.parse.urlencode(dict(result="read_run", format="tsv", limit=0, fields=FIELDS, query=query)).encode()))
+    return list(csv.DictReader(io.StringIO(kept.read_text()), delimiter="\t", quoting=csv.QUOTE_NONE))
+
+
+def unfit(row, profile):
+    """Why the archive record alone rules out a run. How accurate it is does not matter."""
+    _, least, paired = KINDS[profile]
+    reads, bases = int(row["read_count"] or 0), int(row["base_count"] or 0)
+    if row["library_source"] != "GENOMIC" or row["library_selection"] not in SELECTED:
+        return "not a plain library of whole genomes"
+    if reads < (300_000 if paired else 5000) or bases < 100_000_000:
+        return "too few reads"
+    if bases / reads / (1 + paired) < least:
+        return "short or trimmed reads"
+    return None
+
+
+def genome(sample):
+    """The best genome made from a sample: complete ones first, then those in few pieces. Names of contaminated ones are kept out."""
+    reply = ask(f"{GENOMES}/biosample/{sample}/dataset_report?page_size=50")
+    good = []
+    for r in json.loads(reply or b"{}").get("reports", []):
+        info, stats = r["assembly_info"], r["assembly_stats"]
+        size, pieces = int(stats["total_sequence_length"]), int(stats.get("number_of_contigs", 1))
+        if r["accession"].startswith("GCA") and not info.get("atypical") and 1e6 <= size <= 12e6 and pieces <= 300 and info.get("assembly_status", "current") == "current":
+            good.append((info["assembly_level"] != "Complete Genome", pieces, r["accession"], size, info.get("sequencing_tech", "")[:80]))
+    return min(good, default=None)
+
+
+def rank(x):
+    return hashlib.sha256(f"{SEED}:{x}".encode()).hexdigest()
+
+
+def draw(profile, used, seen):
+    """Runs in random order with a genome of their own sample. No two share study, laboratory or day of release. Studies in `seen` had
+    been looked at before this order was settled, so none of them can be sealed."""
+    why, studies = Counter(), defaultdict(list)
+    for row in archive(profile):
+        reason = "study already used" if row["study_accession"] in used else unfit(row, profile)
+        why.update([reason] if reason else [])
+        if not reason:
+            studies[row["study_accession"]].append(row)
+    taken, out, looked = set(), [], 0
+    for study in sorted(studies, key=rank):
+        if len(out) >= SEALED + OPEN:
+            break
+        for row in sorted(studies[study], key=lambda r: rank(r["run_accession"]))[:3]:
+            keys = {("lab", catalogue.lab({**row, "library_name": ""})), ("day", row["first_public"])} - {("lab", None), ("day", "")}
+            if keys & taken:
+                why["laboratory or day already drawn"] += 1
+                continue
+            looked += 1
+            found = genome(row["sample_accession"])
+            time.sleep(0.25)
+            if found:
+                taken |= keys
+                out.append(dict(run=row["run_accession"], study=study, species=row["scientific_name"], date=row["first_public"], reads=int(row["read_count"]), length=round(int(row["base_count"]) / int(row["read_count"]) / (1 + KINDS[profile][2])),
+                                genome=found[2], pieces=found[1], size=found[3], by=found[4]))
+                break
+            why["no genome of the sample"] += 1
+    left = SEALED
+    for row in out:
+        row["part"] = "open" if row["study"] in seen or not left else "sealed"
+        left -= row["part"] == "sealed"
+    return dict(seed=SEED, date=time.strftime("%Y-%m-%d"), studies=len(studies), refused=dict(why.most_common()), runs=out)
+
+
+def book():
+    return json.loads(FILE.read_text()) if FILE.exists() else {}
+
+
+def save(profile, entry):
+    """Several programs may write at once."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    with (HOME / "lock").open("w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        all_ = {**book(), profile: entry}
+        lines = [f' {json.dumps(p)}: {{{", ".join(f"{json.dumps(k)}: {json.dumps(v)}" for k, v in e.items() if k != "runs")}, "runs": [\n' + ",\n".join(f"  {json.dumps(r, ensure_ascii=False)}" for r in e["runs"]) + "\n ]}" for p, e in sorted(all_.items())]
+        fresh = FILE.with_suffix(".part")
+        fresh.write_text("{\n" + ",\n".join(lines) + "\n}\n")
+        fresh.replace(FILE)
+
+
+def used():
+    """Studies of the first draw and of all runs that ever served for anything."""
+    first = json.loads(catalogue.FILE.read_text())
+    return {r.get("study") for r in first["runs"]} | {r[1] for d in first["draws"].values() for r in d["runs"]}
+
+
+DEPTH = 20                  # wanted depth of the genome, enough to tell the sample's own variants from errors
+PAIRS = (60_000, 400_000)
+BASES = 150_000_000         # of long reads
+CODE = np.full(256, 4)
+CODE[list(b"ACGT")] = range(4)
+
+
+def reference(row, folder):
+    """The genome of the sample."""
+    path = folder / "ref.fa"
+    if not path.exists():
+        with zipfile.ZipFile(io.BytesIO(ask(f"{GENOMES}/accession/{row['genome']}/download?include_annotation_type=GENOME_FASTA"))) as box:
+            text = box.read(next(n for n in box.namelist() if n.endswith("_genomic.fna"))).decode("ascii")
+        parts = [(head.split()[0], "".join(seq).upper()) for head, *seq in (x.split("\n") for x in text.split(">")[1:])]
+        path.write_text("".join(f">{n}\n{re.sub('[^ACGT]', 'N', s)}\n" for n, s in parts))
+    with pysam.FastxFile(str(path)) as f:
+        return {r.name: r.sequence for r in f}
+
+
+def fetch(row, folder, paired):
+    """Spots from the middle of a run, away from the edge of the flow cell where files begin."""
+    if paired:
+        most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
+    else:
+        most = int(min(BASES, 2 * DEPTH * row["size"]) / row["length"])
+    first = max(0, row["reads"] - most) // 2 + 1
+    dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
+    files = [folder / f"{row['run']}{x}.fastq" for x in (("_1", "_2") if paired else ("",))]
+    for i in range(4):
+        done = subprocess.run([str(dump), "--split-3", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(folder), row["run"]], capture_output=True, text=True)
+        if done.returncode == 0:
+            break
+        time.sleep(20 * (i + 1))
+    else:
+        raise OSError(f"{row['run']} could not be downloaded: {done.stderr[-200:]}")
+    if not all(f.exists() for f in files):
+        raise LookupError("holds no pairs" if paired else "holds no reads")
+    return files
+
+
+def names(path, most=20_000):
+    """What reads tell by themselves: instrument, quality values, lengths and adapters."""
+    who, values, lengths, adapter = Counter(), Counter(), Counter(), 0
+    with pysam.FastxFile(str(path)) as f:
+        for r, _ in zip(f, range(most)):
+            words = f"{r.name} {r.comment or ''}".split()
+            who[next((w.split(":")[0].lstrip("@") for w in words if w.count(":") >= 4), next((w.split("/")[0].split("_")[0].lstrip("@") for w in words if re.match(r"@?m\d+", w)), ""))] += 1
+            values.update(r.quality)
+            lengths[len(r.sequence)] += 1
+            adapter += "AGATCGGAAGAGC" in r.sequence or "CTGTCTCTTATA" in r.sequence
+    n, total = sum(lengths.values()), sum(values.values())
+    return dict(names=who.most_common(1)[0][0] or None, values={ord(c) - 33: round(k / total, 5) for c, k in sorted(values.items())},
+                cycles=max(lengths), full=round(lengths[max(lengths)] / n, 3), adapter=round(adapter / n, 3))
+
+
+def steps(read):
+    """Aligned pieces of a read as (first base of the read, first of the genome, length)."""
+    p, i = read.reference_start, 0
+    for op, n in read.cigartuples:
+        if op in (0, 7, 8):
+            yield i, p, n
+        p += n if op in (0, 2, 3, 7, 8) else 0
+        i += n if op in (0, 1, 4, 7, 8) else 0
+
+
+def broken(quality, wrong, least=0.02):
+    """Cycles where the machine failed: a bubble or a shift of the image spoils one cycle and spares its neighbours."""
+    around = lambda x, i: np.median(np.concatenate([x[max(0, i - 6):i - 1], x[i + 2:i + 7]]))
+    return [i for i in range(6, len(quality) - 6) if quality[i] < around(quality, i) - 8 or wrong[i] > least + 4 * around(wrong, i)]
+
+
+def look(bam, ref, paired, most=60_000):
+    """The same facts for every run. None of them is the error rate, which is only noted: `errors` and `sure`, per million bases."""
+    placed = other = 0
+    seen = {}
+    with pysam.AlignmentFile(str(bam)) as f:
+        for r in f:
+            if not r.flag & 0x900:
+                placed, other = placed + (not r.is_unmapped), other + r.is_unmapped
+        for n, seq in ref.items():
+            seen[n] = haploid.tally(f.fetch(n), len(seq))
+    good, thin, differ, mixed, sites = {}, 0, 0, 0, 0
+    for n, seq in ref.items():
+        good[n] = np.frombuffer(haploid.agrees(seen[n], seq), np.uint8) == 1
+        want = CODE[np.frombuffer(seq.encode(), np.uint8)]
+        depth = seen[n][:, :, :5].sum(2)
+        alone = seen[n][:, :, :4].copy()
+        alone[:, np.flatnonzero(want < 4), want[want < 4]] = 0
+        ok = (depth.min(0) >= 3) & (depth.sum(0) >= haploid.DEPTH) & (want < 4)
+        thin, sites = thin + int((~ok).sum()), sites + len(seq)
+        share = alone.sum(0) / np.maximum(depth.sum(0), 1)[:, None]
+        both = alone.min(0) >= 1
+        differ += int((ok[:, None] & both & (share >= 0.5)).any(1).sum())
+        # The same other letter in several molecules of either strand, and yet in few: a second strain in the tube.
+        mixed += int((ok[:, None] & both & (alone.sum(0) >= 3) & (share < 0.5)).any(1).sum())
+    size = 1 + max((r.query_length for r, _ in zip(pysam.AlignmentFile(str(bam)), range(5000))), default=0) if paired else 0
+    count, bad, total = np.zeros((2, size)), np.zeros((2, size)), np.zeros((2, size))
+    errors, sure, bases, high = 0, 0, 0, 0
+    with pysam.AlignmentFile(str(bam)) as f:
+        jump = max(1, (placed + other) // most)
+        for k, r in enumerate(f):
+            if k % jump or r.flag & 0xF04 or r.mapping_quality < 20 or r.query_qualities is None:
+                continue
+            q, s = np.asarray(r.query_qualities), CODE[np.frombuffer(r.query_sequence.encode(), np.uint8)]
+            for i, p, n in steps(r):
+                keep = good[r.reference_name][p:p + n]
+                want = CODE[np.frombuffer(ref[r.reference_name][p:p + n].encode(), np.uint8)]
+                off = (s[i:i + n] != want) & keep
+                errors, bases, sure, high = errors + int(off.sum()), bases + int(keep.sum()), sure + int((off & (q[i:i + n] >= 30)).sum()), high + int((keep & (q[i:i + n] >= 30)).sum())
+                if paired:
+                    at = np.arange(i, i + n)
+                    at = len(q) - 1 - at if r.is_reverse else at
+                    mate = int(r.is_read2)
+                    np.add.at(count[mate], at, keep)
+                    np.add.at(bad[mate], at, off)
+                    np.add.at(total[mate], at, q[i:i + n] * keep)
+    out = dict(mapped=round(placed / max(1, placed + other), 4), thin=round(thin / sites, 4), differ=round(1e6 * differ / sites, 1), mixed=round(1e6 * mixed / sites, 1),
+               errors=round(1e6 * errors / max(1, bases)), sure=round(1e6 * sure / max(1, high), 1))
+    if paired:
+        with pysam.AlignmentFile(str(bam)) as f:
+            hidden = {n: "".join(b if k else "N" for b, k in zip(s, good[n])) for n, s in ref.items()}
+            out["damage"] = round(catalogue.damage((r for k, r in enumerate(f) if k % jump == 0), hidden), 3)
+        n = np.maximum(count, 1)
+        out["broken"] = [[mate + 1, c + 1] for mate in (0, 1) for c in broken((total / n)[mate][:size - 1], (bad / n)[mate][:size - 1])]
+    return out, good
+
+
+def get(row, profile):
+    """Everything about one run, kept in a folder of its own. The reads stay as an alignment to the genome of their sample."""
+    folder, paired = HOME / "runs" / row["run"], KINDS[profile][2]
+    folder.mkdir(parents=True, exist_ok=True)
+    if (folder / "seen.json").exists():
+        return json.loads((folder / "seen.json").read_text())
+    try:
+        ref, files = reference(row, folder), fetch(row, folder, paired)
+    except LookupError as error:
+        out = dict(refused=str(error))
+    else:
+        out = names(files[0])
+        preset = "sr" if paired else "map-hifi"
+        with (folder / "map.log").open("w") as log:
+            maps = subprocess.Popen(["minimap2", "-t", "2", "-ax", preset, "ref.fa", *(f.name for f in files)], cwd=folder, stdout=subprocess.PIPE, stderr=log)
+            subprocess.run(["samtools", "sort", "-m", "256M", "-o", "map.bam", "-"], cwd=folder, stdin=maps.stdout, stderr=log, check=True)
+            if maps.wait():
+                raise OSError(f"{row['run']} could not be mapped")
+        pysam.index(str(folder / "map.bam"))
+        more, good = look(folder / "map.bam", ref, paired)
+        out.update(more)
+        np.savez_compressed(folder / "known.npz", **good)
+        for f in files:
+            f.unlink()
+    (folder / "seen.json").write_text(json.dumps(out))
+    return out
+
+
+# Quality values that a machine can write, by kind. One model writes one kind. Rare values may be missing, and some files hold 0.
+VALUES = {
+    "novaseq-x": {"older": {2, 12, 24, 40}, "newer": {2, 9, 24, 40, 41}},
+    "nextseq-2000": {"older": {2, 12, 26, 34}, "newer": {2, 12, 24, 40}},
+    "revio-hifi": {"older": {3, 10, 17, 22, 27, 35, 40}},
+}
+
+
+def kind(profile, values):
+    """The kind of quality values that a run holds, None for one that this machine cannot write."""
+    seen, known = {int(v) for v, share in values.items() if share > 0} - {0}, VALUES.get(profile)
+    if known is None:
+        return "whole scale" if len(seen) > 12 else None
+    return next((name for name, all_ in known.items() if seen <= all_), None)
+
+
+def refuse(profile, seen, sealed=False):
+    """Every reason against a run. How many errors it holds is none. A run is faulty where the sample is not what the archive says, where
+    somebody cut the reads, or where the DNA and not the machine made the errors. The last does not keep it from a test."""
+    if "refused" in seen:
+        return [seen["refused"]]
+    out, paired = [], KINDS[profile][2]
+    if seen["names"] and not re.fullmatch(catalogue.PLATFORMS[profile]["names"], seen["names"]):
+        out.append(f"reads named {seen['names']} come from another machine")
+    if kind(profile, seen["values"]) is None:
+        out.append(f"quality values {sorted(map(int, seen['values']))[:12]} are not those of this machine")
+    if paired and seen["full"] < 0.9:
+        out.append(f"only {seen['full']:.0%} of the reads have full length, the others were cut")
+    if seen["adapter"] >= 0.5:
+        out.append(f"{seen['adapter']:.0%} of the reads run into the adapter")
+    if seen["mapped"] < 0.8:
+        out.append(f"only {seen['mapped']:.0%} of the reads belong to the genome of the sample")
+    if seen["differ"] > 300:
+        out.append(f"the sample differs from its genome {seen['differ']:.0f} times in a million bases")
+    if seen["mixed"] > 1000:
+        out.append(f"a second strain shows at {seen['mixed']:.0f} places in a million")
+    if seen["thin"] > 0.6:
+        out.append(f"{seen['thin']:.0%} of the genome is hardly covered")
+    if not sealed and seen.get("damage", 0) >= 0.5:
+        out.append(f"{seen['damage']:.0%} of the confident errors are damage of the DNA")
+    if not sealed and seen.get("broken"):
+        out.append(f"the machine failed in cycles {seen['broken'][:4]}")
+    return out
+
+
+def gather(profile, wanted, part="open", which=None, jobs=4):
+    """Runs of one part in the order of the draw until enough are of use, or enough of one kind."""
+    rows, use = [r for r in book()[profile]["runs"] if r["part"] == part], 0
+    with ThreadPoolExecutor(jobs) as pool:
+        for i in range(0, len(rows), jobs):
+            if use >= wanted:
+                break
+            def one(row):
+                try:
+                    return get(row, profile)
+                except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+                    return dict(failed=str(error)[-200:])
+            for row, seen in zip(rows[i:i + jobs], pool.map(one, rows[i:i + jobs])):
+                if "failed" in seen:
+                    print(row["run"], "FAILED", seen["failed"], flush=True)
+                    continue
+                why = refuse(profile, seen, part == "sealed")
+                row["seen"], row["why"], row["kind"] = seen, why, kind(profile, seen.get("values", {}))
+                use += not why and which in (None, row["kind"])
+                print(row["run"], row["species"], row["kind"], "; ".join(why) or "of use", {k: v for k, v in seen.items() if k in ("mapped", "thin", "differ", "mixed", "errors", "sure", "damage", "broken", "adapter")}, flush=True)
+            fresh = book()[profile]
+            found = {r["run"]: r for r in rows}
+            fresh["runs"] = [found.get(r["run"], r) for r in fresh["runs"]]
+            save(profile, fresh)
+    print(profile, part, "of use", use)
+
+
+def main():
+    HOME.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1] == "draw":
+        profile = sys.argv[2]
+        if profile in book():
+            raise SystemExit("Already drawn. Drawing again until the runs look good would not be random")
+        seen = set((HOME / "seen.txt").read_text().split()) if (HOME / "seen.txt").exists() else set()
+        entry = draw(profile, used(), seen)
+        save(profile, entry)
+        print(profile, entry["studies"], "studies fit,", Counter(r["part"] for r in entry["runs"]), entry["refused"])
+    if sys.argv[1] == "open":
+        gather(sys.argv[2], int(sys.argv[3]), which=sys.argv[4] if sys.argv[4:] else None)
+    if sys.argv[1] == "look":  # single runs of the open part, by hand
+        profile, wanted = sys.argv[2], sys.argv[3:]
+        rows = [r for r in book()[profile]["runs"] if r["run"] in wanted and r["part"] == "open"]
+        with ThreadPoolExecutor(4) as pool:
+            for row, seen in zip(rows, pool.map(lambda r: get(r, profile), rows)):
+                print(row["run"], row["species"], json.dumps(seen), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,10 +1,11 @@
 use super::simulate::{agreement, slot, SLOTS};
 use super::flaws::{Clear, Half, Shared};
-use super::{ADAPTER, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
+use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
-use crate::net::{steer, Data, Mark, Net, Tick, ROWS, WIDTH};
+use crate::net::{steer, Data, Mark, Net, Tick, WIDTH};
+use crate::repeat;
 use crate::rng::Rng;
 use crate::site::{self, Agreement, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
@@ -62,6 +63,7 @@ struct Lesson<'a> {
     index: [usize; 94],
     template: Vec<u8>,
     trio: Vec<u8>,
+    repeat: Vec<u8>,
     path: Vec<Cycle>,
     /// Errors of reads with one and two, [mate][one, two][cycle].
     few: Vec<f64>,
@@ -77,6 +79,7 @@ impl Lesson<'_> {
         origin(r, seq, &mut self.template);
         extend(&mut self.template, &self.adapter[r.mate], len);
         trios(&self.template, &mut self.trio);
+        repeat::mark(&self.template, true, &mut self.repeat);
         follow(r, &mut self.path);
         data.starts.push(data.ticks.len() as u32);
         let (mut last, mut before) = ([k; 2], Call::Right);
@@ -96,7 +99,7 @@ impl Lesson<'_> {
             checked += (known && t < fallen) as usize;
             if known { seen[slot(t >= fallen, call == Call::Wrong) * k + q] += 1 }
             data.ticks.push(Tick {
-                rows: rows(&self.trio, s.at, t, r.mate, level, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k), outcome: [3, b.min(3) as u8, 0], known,
+                rows: rows(&self.trio, s.at, t, r.mate, level, if t < fallen { CLEAN } else { FALLEN }, last, before, self.cycles, k, Some(self.repeat.get(s.at).copied().unwrap_or(repeat::NONE))), outcome: [3, b.min(3) as u8, 0], known,
                 at: data.marks.len() as u32,
             });
             data.sites.push(site::note(site::key(&self.template, s.at, 1, false), due));
@@ -106,7 +109,7 @@ impl Lesson<'_> {
         }
         (checked * 10 >= fallen * 9).then(|| {
             // The class is the last row and was written as unknown.
-            data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[ROWS - 1] = (t.rows[ROWS - 1] as usize + class - CLEAN) as u16);
+            data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[CLASS] = (t.rows[CLASS] as usize + class - CLEAN) as u16);
             if let n @ (1 | 2) = wrong.len() { wrong.iter().for_each(|t| self.few[(2 * r.mate + n - 1) * self.cycles + t] += 1.0) }
             clean(wrong.len())
         })
@@ -203,7 +206,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let keep = budget / (total as f64 * cycles as f64);
     let mut rng = Rng::new(effort.seed, 0);
     let mut data = Data::with_room(sample.min(total as usize * cycles));
-    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles] };
+    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles] };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
@@ -332,7 +335,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let few = std::mem::take(&mut lesson.few);
     lesson.few = vec![0.0; 4 * cycles];
     let mut made = Made::of(&data, effort);
-    let mut net = Net::train(&data, effort.seed, entries(cycles, k) + STATES, EXTRAS, k, ROUNDS, |share, loss| {
+    let mut net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + repeat::KINDS, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });

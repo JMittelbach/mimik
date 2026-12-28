@@ -4,7 +4,8 @@ pub mod train;
 
 use crate::fasta::code;
 use crate::model::{alphabet, chances, drawable};
-use crate::net::{Net, EXTRA, ROWS};
+use crate::net::{Net, EXTRA, NONE, ROWS};
+use crate::repeat::KINDS;
 use crate::site::SPREADS;
 use serde::{Deserialize, Serialize};
 
@@ -114,10 +115,12 @@ pub enum Call { Right, Wrong, Extra, AfterGap }
 /// Quality table: the event, then the called base.
 pub const EXTRAS: usize = 4 + 4;
 pub fn extra(call: Call, base: usize) -> [u16; EXTRA] {
-    [call as u16, 4 + base as u16]
+    [call as u16, 4 + base as u16, NONE, NONE]
 }
 
 const CYCLE: usize = 5 * 64;
+/// The row of a tick that tells the class of the read.
+const CLASS: usize = 9;
 
 /// Size of the tick table for this many cycles and quality values.
 pub fn entries(cycles: usize, values: usize) -> usize {
@@ -137,13 +140,15 @@ const BEFORE: usize = 8;
 /// Table rows of one cycle. `trio` comes from `trios` of what the molecule offers from the first cycle on and `at` is the
 /// base that is due. `class` is `CLEAN` where the errors of a read are not known and `FALLEN` once it has collapsed. `last` gives the two previous qualities with `values` for none, `call` what happened in the cycle before.
 #[allow(clippy::too_many_arguments)]
-pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, class: usize, last: [usize; 2], call: Call, cycles: usize, values: usize) -> [u16; ROWS] {
+pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, class: usize, last: [usize; 2], call: Call, cycles: usize, values: usize, repeat: Option<u8>) -> [u16; ROWS] {
     let three = |j: usize| trio.get(at + j).map_or(0, |&x| x as usize);
     let quality = CYCLE + 2 * cycles;
     [
         three(BEFORE - 2), 64 + three(BEFORE - 5), 128 + three(0), 192 + three(BEFORE + 1), 256 + three(BEFORE - 1),
         CYCLE + mate * cycles + cycle, quality + call as usize * (values + 1) + last[0], quality + 4 * (values + 1) + last[1],
         quality + 5 * (values + 1) + mate * LEVELS + level, quality + 5 * (values + 1) + 2 * LEVELS + class,
+        // Models made before 28 December 2026 see no repeats.
+        repeat.map_or(NONE as usize, |x| entries(cycles, values) + STATES + x as usize),
     ].map(|x| x as u16)
 }
 
@@ -156,6 +161,9 @@ pub fn extend(template: &mut Vec<u8>, adapter: &[u8], cycles: usize) {
 pub const ROOM: usize = 60;
 
 impl Illumina {
+    /// Whether the network sees the repeats around a base.
+    pub fn repeats(&self) -> bool { self.exact && self.lengths.first().is_some_and(|&l| self.net.entries > entries(l, self.alphabet.len()) + STATES) }
+
     pub fn check(&self) -> std::result::Result<(), &'static str> {
         let k = self.alphabet.len();
         if !alphabet(&self.alphabet) {
@@ -167,7 +175,7 @@ impl Illumina {
         let sizes = [
             (self.gc.len(), 101),
             (self.level.len(), SPANS * LEVELS * LEVELS),
-            (self.net.entries, entries(self.lengths[0], k) + if self.exact { STATES } else { 0 }),
+            (self.net.entries, entries(self.lengths[0], k) + if self.repeats() { STATES + KINDS } else if self.exact { STATES } else { 0 }),
             (self.net.extras, EXTRAS),
             (self.net.values, k),
             (self.clean.len(), 2 * LEVELS * CLEAN),
@@ -217,7 +225,7 @@ mod tests {
         assert_eq!(course(&[], 3), [0; 3]);
         assert_eq!(course(&[0, 1, 2, 3, 4], 6), [clean(5); 6]);
         // No state of a read with few errors looks like that of another one, and each has a row of its own.
-        assert_eq!(rows(&[0; 40], 0, 0, 0, 0, DONE[2], [0; 2], Call::Right, 10, 4)[ROWS - 1] as usize, entries(10, 4) + STATES - 1);
+        assert_eq!(rows(&[0; 40], 0, 0, 0, 0, DONE[2], [0; 2], Call::Right, 10, 4, None)[CLASS] as usize, entries(10, 4) + STATES - 1);
     }
 
     #[test]
@@ -230,11 +238,12 @@ mod tests {
         assert_eq!(trio, [0, 0, 0, 0, 0, 0, 0, 1, 6, 27, 44, 48]); // ..., AAA, AAC, ACG, CGT, GTA, TAA
         trios(&t, &mut trio);
         let t = trio;
-        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454]);
-        let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5);
+        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, None), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454, NONE]);
+        assert_eq!(rows(&t, 0, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, Some(3))[ROWS - 1] as usize, entries(20, 5) + STATES + 3);
+        let top = rows(&t, 19, 19, 1, LEVELS - 1, FALLEN, [5, 5], Call::AfterGap, 20, 5, None);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));
         // After a deletion the bases move on while the cycle does not.
-        assert_eq!(rows(&t, 1, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5)[3], 192 + 60);
+        assert_eq!(rows(&t, 1, 0, 0, 0, 0, [5, 5], Call::Right, 20, 5, None)[3], 192 + 60);
     }
 
     #[test]

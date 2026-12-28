@@ -4,6 +4,7 @@ use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::memory;
 use crate::problem::Problem;
+use crate::repeat;
 use crate::rng::{Alias, Rng};
 use crate::site::{self, Agreement, Factors};
 use crate::uneven;
@@ -189,6 +190,8 @@ struct Mate {
     /// What the molecule offers, the length of the homopolymer at each place and the bases before the adapter.
     template: Vec<u8>,
     trio: Vec<u8>,
+    /// Repeats around every base, where the network sees them.
+    repeat: Vec<u8>,
     run: Vec<u8>,
     real: usize,
     seq: Vec<u8>,
@@ -210,7 +213,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -219,12 +222,13 @@ impl Mate {
     #[allow(clippy::too_many_arguments)]
     fn begin(&mut self, m: &Illumina, t: &Tables, length: usize, mate: usize, level: usize, source: &[u8], plus: bool, flaws: Vec<(usize, u8)>, mut rng: Rng) {
         let k = m.alphabet.len();
-        let (mut template, mut trio, mut run, mut seq, mut qual) = (std::mem::take(&mut self.template), std::mem::take(&mut self.trio), std::mem::take(&mut self.run), std::mem::take(&mut self.seq), std::mem::take(&mut self.qual));
+        let (mut template, mut trio, mut repeat, mut run, mut seq, mut qual) = (std::mem::take(&mut self.template), std::mem::take(&mut self.trio), std::mem::take(&mut self.repeat), std::mem::take(&mut self.run), std::mem::take(&mut self.seq), std::mem::take(&mut self.qual));
         template.clear();
         let real = source.len().min(length + ROOM);
         if plus { template.extend_from_slice(&source[..real]) } else { template.extend(source.iter().rev().take(real).map(|&b| complement(b))) }
         extend(&mut template, &m.adapter[mate], length);
         trios(&template, &mut trio);
+        if m.repeats() { repeat::mark(&template, true, &mut repeat) }
         runs(&template, &mut run);
         seq.clear();
         qual.clear();
@@ -236,7 +240,7 @@ impl Mate {
         let whole = if m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { length };
         let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
-        *self = Mate { rng, mate, level, class, exact: m.exact, own, fall, template, trio, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level, class, exact: m.exact, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -285,14 +289,14 @@ impl Mate {
 
 /// Writes `length` cycles of some reads side by side. The tables count cycles of the longest reads.
 fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
-    let k = m.alphabet.len();
+    let (k, repeats) = (m.alphabet.len(), m.repeats());
     let (mut state, mut odds, mut weights) = (State::default(), [[0f32; PAD]; WIDTH], vec![0f32; WIDTH * wide(k)]);
     let (mut rows, mut next, mut gaps) = (Vec::with_capacity(WIDTH), Vec::with_capacity(WIDTH), [false; WIDTH]);
     for cycle in 0..length {
         rows.clear();
         for (x, gap) in mates.iter_mut().zip(&mut gaps) {
             *gap = cycle > 0 && x.indel(t);
-            rows.push(super::rows(&x.trio, x.at, cycle, x.mate, x.level, if cycle < x.fall { x.class } else { FALLEN }, x.last, x.call, m.lengths[0], k));
+            rows.push(super::rows(&x.trio, x.at, cycle, x.mate, x.level, if cycle < x.fall { x.class } else { FALLEN }, x.last, x.call, m.lengths[0], k, repeats.then(|| x.repeat.get(x.at).copied().unwrap_or(repeat::NONE))));
         }
         m.net.tick(&rows, &mut state);
         m.net.errors(&rows, &state, &mut odds);

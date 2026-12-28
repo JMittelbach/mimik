@@ -7,8 +7,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Table rows added per tick and per quality.
-pub const ROWS: usize = 10;
-pub const EXTRA: usize = 2;
+pub const ROWS: usize = 11;
+pub const EXTRA: usize = 4;
+/// Stands for a row that is not used. In a tick this may only be the last one.
+pub const NONE: u16 = u16::MAX;
 /// Error outcomes: length change from -3 to 3, called base, foreign bases from 0 to 2.
 pub const PARTS: [usize; 4] = [0, 7, 11, 14];
 const E: usize = PARTS[3];
@@ -142,21 +144,23 @@ fn plain_product<const H: usize>(out: &mut [f32], n: usize, x: &[[f32; H]], rows
     }
 }
 
-/// out = start + the sum of `ROWS` rows of a table.
+/// out = start + the sum of the rows of a table.
 #[inline]
 fn gather(out: &mut [f32], start: &[f32], table: &[f32], rows: &[u16; ROWS]) {
     let n = out.len();
-    let rows = rows.map(|i| &table[i as usize * n..][..n]);
+    let used = ROWS - (rows[ROWS - 1] == NONE) as usize;
+    let all: [&[f32]; ROWS] = std::array::from_fn(|i| if i < used { &table[rows[i] as usize * n..][..n] } else { &[][..] });
+    let rows = &all[..used];
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2") && n % 8 == 0 {
         assert!(start.len() >= n);
         // The feature and all sizes were just checked.
-        return unsafe { fast::gather(out, start, &rows) };
+        return unsafe { fast::gather(out, start, rows) };
     }
-    plain_gather(out, start, &rows)
+    plain_gather(out, start, rows)
 }
 
-fn plain_gather(out: &mut [f32], start: &[f32], rows: &[&[f32]; ROWS]) {
+fn plain_gather(out: &mut [f32], start: &[f32], rows: &[&[f32]]) {
     for (i, out) in out.iter_mut().enumerate() { *out = rows.iter().fold(start[i], |x, r| x + r[i]) }
 }
 
@@ -164,7 +168,6 @@ fn plain_gather(out: &mut [f32], start: &[f32], rows: &[&[f32]; ROWS]) {
 /// keep their sums in registers.
 #[cfg(target_arch = "x86_64")]
 mod fast {
-    use super::ROWS;
     use std::arch::x86_64::*;
 
     /// `out` and `x` of the next lane lie `far.0` and `far.1` numbers further on. `J` numbers of `x` meet rows of `n`.
@@ -278,7 +281,7 @@ mod fast {
     }
 
     #[target_feature(enable = "avx2")]
-    pub unsafe fn gather(out: &mut [f32], start: &[f32], rows: &[&[f32]; ROWS]) {
+    pub unsafe fn gather(out: &mut [f32], start: &[f32], rows: &[&[f32]]) {
         for i in (0..out.len()).step_by(8) {
             let mut x = _mm256_loadu_ps(start.as_ptr().add(i));
             for r in rows { x = _mm256_add_ps(x, _mm256_loadu_ps(r.as_ptr().add(i))) }
@@ -556,9 +559,9 @@ impl<const H: usize> Net<H> {
             let mut a = Lanes([[0f32; H]; WIDTH]);
             let a = &mut a.0;
             for (a, &(lane, extra)) in a.iter_mut().zip(next) {
-                let [one, two] = extra.map(|i| self.row(l.extra, i as usize, H));
-                let shared = &s.quality[lane];
-                for i in 0..H { a[i] = (shared[i] + one[i] + two[i]).max(0.0) }
+                *a = s.quality[lane];
+                for i in extra.into_iter().filter(|&i| i != NONE) { add(a, self.row(l.extra, i as usize, H)) }
+                for x in a { *x = x.max(0.0) }
             }
             let n = wide(self.values);
             let out = &mut out[..n * next.len()];
@@ -622,7 +625,7 @@ impl<const H: usize> Net<H> {
                     let shared = one(l.a, l.a_bias, l.skip, &t.rows, &h);
                     for mark in data.marks[t.at as usize..data.ticks[id as usize + 1].at as usize].iter().filter(|m| m.value != SKIP) {
                         let mut a = shared;
-                        for i in mark.extra { add(&mut a, self.row(l.extra, i as usize, Self::M)) }
+                        for i in mark.extra.into_iter().filter(|&i| i != NONE) { add(&mut a, self.row(l.extra, i as usize, Self::M)) }
                         for x in &mut a { *x = x.max(0.0) }
                         p.copy_from_slice(&self.weights[l.b_bias..][..wide(nq)]);
                         thin_product(&mut p, wide(nq), std::slice::from_ref(&a), &self.weights[l.b..][..Self::M * wide(nq)]);
@@ -650,7 +653,7 @@ impl<const H: usize> Net<H> {
                         g[at(0, i)] = new * u[at(2, i)] * t.r[i] * (1.0 - t.r[i]);
                     }
                     add(&mut grad[l.gate_bias..][..Self::G], g);
-                    for &i in &data.ticks[t.tick as usize].rows { add(&mut grad[l.gate + i as usize * Self::G..][..Self::G], g) }
+                    for &i in data.ticks[t.tick as usize].rows.iter().filter(|&&i| i != NONE) { add(&mut grad[l.gate + i as usize * Self::G..][..Self::G], g) }
                     // The third gate sees the memory after the reset.
                     for i in 0..H { g[at(2, i)] *= t.r[i] }
                     next = kept;
@@ -696,8 +699,8 @@ impl<const H: usize> Net<H> {
         dots(&self.weights[out..][..H * n], error, &list[..many], &mut sums);
         for (&m, x) in list[..many].iter().zip(sums) { d[m as usize] = x }
         add(&mut grad[bias..][..Self::M], &d);
-        for &i in rows { add(&mut grad[skip + i as usize * Self::M..][..Self::M], &d) }
-        for &i in extra { add(&mut grad[extra_at + i as usize * Self::M..][..Self::M], &d) }
+        for &i in rows.iter().filter(|&&i| i != NONE) { add(&mut grad[skip + i as usize * Self::M..][..Self::M], &d) }
+        for &i in extra.iter().filter(|&&i| i != NONE) { add(&mut grad[extra_at + i as usize * Self::M..][..Self::M], &d) }
         later[1].push(h, &d, &mut grad[matrix..][..H * H]);
         dots(&self.weights[matrix..][..H * H], &d, &Self::ALL, &mut sums);
         add(back, &sums);
@@ -853,7 +856,7 @@ mod tests {
                 for _ in 0..rng.below(3) {
                     // The next value usually repeats the previous one.
                     let value = if last < 4 && rng.unit() < 0.9 { last as u8 } else { rng.below(4) as u8 };
-                    d.marks.push(Mark { extra: [rng.below(3) as u16, 3 + last.min(4)], value: if rng.unit() < 0.1 { SKIP } else { value } });
+                    d.marks.push(Mark { extra: [rng.below(3) as u16, 3 + last.min(4), NONE, last.min(7)], value: if rng.unit() < 0.1 { SKIP } else { value } });
                     last = value as u16;
                 }
             }
@@ -926,7 +929,7 @@ mod tests {
                 net.errors(&r, &s, &mut e);
             }
             // Only the last lane writes a base.
-            net.quality(&[(lanes.len() - 1, [1, 2])], &s, &mut q);
+            net.quality(&[(lanes.len() - 1, [1, 2, NONE, NONE])], &s, &mut q);
             (e[lanes.len() - 1], q[..5].to_vec())
         };
         assert_eq!(write(&[2]), write(&[0, 1, 2]));
