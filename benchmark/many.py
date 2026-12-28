@@ -34,7 +34,7 @@ from regions import ROOT as TRAINED
 HOME = Path("data/many")
 MIMIK = Path("target/release/mimik")
 VALID = 8
-SAME = {"miseq", "hiseq-2500"}   # their last letter is much worse than all others, so only runs with the same number of cycles go together. Others may differ by one
+SAME = {"miseq"}     # its last letter is much worse than all others, so only runs with the same number of cycles go together. Others may differ by one
 CUT = {"novaseq-x": 145, "nextseq-2000": 145, "hiseq-2500": 249}   # common length of short reads in a comparison, all cycles but the last otherwise
 # Bases of genome from every training run by paired or not, the depth, and how far molecules may reach beyond a piece.
 PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000, False: 40_000}
@@ -138,15 +138,18 @@ def train(profile, kind):
     aside(root, "built again")
     root.mkdir(parents=True)
     table, bams, texts = {}, [], ([], [])
-    for row in parts(profile, kind)[0]:
+    learn = parts(profile, kind)[0]
+    most = max((r["seen"]["cycles"] for r in learn), default=0) if paired else 0
+    for row in learn:
         run = row["run"]
         ref, known = genome(run)
         places = pieces(known, SPAN[paired], PIECES, zlib.crc32(run.encode()))
         length = sum(b - a for _, a, b in places)
         got = molecules(home(run) / "map.bam", paired, places)
-        if paired and row["seen"]["tail"] < 0.3:
+        if paired and (row["seen"]["tail"] < 0.3 or profile == "hiseq-2500" and row["seen"]["cycles"] < most):
             # Adapters were cut off, even single bases of them. The last base of a whole read is then never the first one of the adapter,
-            # and looks wrong wherever that was due. Without its last base the read is as good as any.
+            # and looks wrong wherever that was due. Without its last base the read is as good as any. The last base of a HiSeq is much
+            # worse than all others, and would teach the last but one of longer reads.
             got = [tuple(shorter(t, row["seen"]["cycles"] - 1) for t in m) for m in got]
         depth = sum(len(t.split("\n", 2)[1]) for m in got for t in m) / max(1, length)
         if depth > DEEP:

@@ -500,7 +500,9 @@ def kind(profile, values):
     """The kind of quality values that a run holds, None for one that this machine cannot write."""
     seen, known = {int(v) for v, share in values.items() if share > 0} - {0}, VALUES.get(profile)
     if known is None:
-        return "whole scale" if len(seen) > 12 else None
+        # A HiSeq gives 40 and more to every third base, a MiSeq to none. Some laboratories file one as the other.
+        other = profile == "hiseq-2500" and sum(share for v, share in values.items() if int(v) >= 40) < 0.05
+        return "whole scale" if len(seen) > 12 and not other else None
     return next((name for name, all_ in known.items() if seen <= all_), None)
 
 

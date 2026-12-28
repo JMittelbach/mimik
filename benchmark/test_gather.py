@@ -66,11 +66,16 @@ class Rules(unittest.TestCase):
         self.assertEqual([len(alone(**x)) for x in (dict(names="A00123"), dict(full=0.2), dict(adapter=0.7))], [1, 1, 1])
 
     def test_names_of_machines(self):
-        whole = {str(q): 0.03 for q in range(2, 38)}
+        whole = {str(q): 0.025 for q in range(2, 42)}
         strange = lambda profile, name, values=whole: bool(gather.refuse(profile, seen(names=name, values=values)))
         self.assertEqual([strange("hiseq-2500", n) for n in ("D00480L", "700463F", "HCGS_SEQ", "M02248", "VH00123", "ST-E00127", "K00102")], [False] * 3 + [True] * 4)
         self.assertEqual([strange("miseq", n) for n in ("M02248", "D00480", None)], [False, True, False])
         self.assertEqual([strange("novaseq-x", n, seen()["values"]) for n in ("LH00123", "lh00123", "LL00152", "A00123")], [False] * 3 + [True])
+
+    def test_a_miseq_filed_as_hiseq_is_found(self):
+        hiseq = {**{str(q): 0.01 for q in range(24, 39)}, "39": 0.35, "40": 0.5}
+        miseq = {**{str(q): 0.01 for q in range(24, 37)}, "37": 0.35, "38": 0.5, "40": 0.001}
+        self.assertEqual([gather.kind("hiseq-2500", hiseq), gather.kind("hiseq-2500", miseq), gather.kind("miseq", miseq)], ["whole scale", None, "whole scale"])
 
     def test_file_names_with_special_signs_are_asked_for_as_they_are(self):
         with mock.patch.object(gather.urllib.request, "urlopen") as ask:
