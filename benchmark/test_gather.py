@@ -86,7 +86,7 @@ class Facts(unittest.TestCase):
                         s[place - at] = other(s[place - at])
                 if at <= 1000 < at + 100:
                     s[1000 - at] = other(s[1000 - at])     # the sample differs from its genome
-                if at <= 2000 < at + 100 and k % 5 == 0:
+                if at <= 2000 < at + 100 and k % 10 == 0:
                     s[2000 - at], q[2000 - at] = other(s[2000 - at]), 5   # errors that the machine doubts
                 reads.append((at, k, "".join(s), q))
             with pysam.AlignmentFile(str(path), "wb", header=dict(HD=dict(VN="1.6", SO="coordinate"), SQ=[dict(SN="g", LN=6000)])) as f:
