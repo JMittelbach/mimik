@@ -2,6 +2,7 @@
 several platforms were left with one to five. Many public genomes were finished from the very sample that was sequenced. Such a
 genome is an exact reference for its run, whatever the strain. gathered.json holds the order of the draw and every reason.
 
+python benchmark/gather.py scan                read which basecaller wrote the nanopore runs of the archive, before they are drawn
 python benchmark/gather.py draw PROFILE        settle the random order and the sealed part, once, before a read is seen
 python benchmark/gather.py open PROFILE N      fetch open runs in this order until N are of use, and check them all
 python benchmark/gather.py show                what became of every run
@@ -13,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -43,7 +45,10 @@ KINDS = {
     "novaseq-x": (("Illumina NovaSeq X", "Illumina NovaSeq X Plus"), 146, True),
     "revio-hifi": (("Revio",), 3000, False),
     "sequel2-hifi": (("Sequel II", "Sequel IIe"), 3000, False),
+    "ont-r10-sup": ("dna_r10.4.1_e8.2_400bps_sup@v5.0.0", 1000, False),
+    "ont-r10-hac": ("dna_r10.4.1_e8.2_400bps_hac@v5.0.0", 1000, False),
 }
+PORES = {p for p in KINDS if p.startswith("ont")}   # their name in the archive tells nothing, the basecaller does
 FIELDS = "run_accession,study_accession,sample_accession,tax_id,scientific_name,strain,instrument_model,library_strategy,library_source,library_selection,library_layout,center_name,read_count,base_count,first_public"
 SELECTED = ("RANDOM", "PCR", "RANDOM PCR", "size fractionation", "unspecified")
 GENOMES = "https://api.ncbi.nlm.nih.gov/datasets/v2/genome"
@@ -64,8 +69,72 @@ def ask(url, data=None, tries=5):
     raise OSError(f"no answer from {url[:80]}")
 
 
+def preset(profile):
+    return "sr" if KINDS[profile][2] else "map-ont" if profile in PORES else "map-hifi"
+
+
+HEAD = 65_536         # bytes that show the names of the first reads
+SINCE = "2024-06-01"  # the basecaller of the models came out in May 2024
+MODEL = re.compile(r"dna_r[\d.]+_e[\d.]+_\d+bps_(?:fast|hac|sup)@v\d+\.\d+\.\d+")
+
+
+def part_of(url, size):
+    """The first bytes of a file."""
+    with urllib.request.urlopen(urllib.request.Request(f"https://{url}", headers={"User-Agent": "generic-client", "Range": f"bytes=0-{size - 1}"}), timeout=300) as reply:
+        return reply.read(size)
+
+
+def unpacked(data):
+    """What a cut gzip file still holds. Many are chains of small ones."""
+    out = []
+    while data[:2] == b"\x1f\x8b":
+        one = zlib.decompressobj(31)
+        try:
+            out.append(one.decompress(data))
+        except zlib.error:
+            break
+        if not one.eof:
+            break
+        data = one.unused_data
+    return b"".join(out) if out else data
+
+
+def scan():
+    """One run of every nanopore study whose files are as the laboratory sent them. Copies made by the archive lost the names of reads,
+    which tell the basecaller. Asks slowly, and goes on where it stopped."""
+    listed, kept = HOME / "ont.tsv", HOME / "ont.jsonl"
+    if not listed.exists():
+        query = f"instrument_platform=\"OXFORD_NANOPORE\" AND library_strategy=\"WGS\" AND library_source=\"GENOMIC\" AND first_public>={SINCE}"
+        listed.write_bytes(ask(catalogue.ARCHIVE, urllib.parse.urlencode(dict(result="read_run", format="tsv", limit=0, fields=FIELDS + ",submitted_ftp", query=query)).encode()))
+    studies = defaultdict(list)
+    for row in csv.DictReader(io.StringIO(listed.read_text()), delimiter="\t", quoting=csv.QUOTE_NONE):
+        files = [f for f in row["submitted_ftp"].split(";") if re.search(r"\.(fastq|fq)(\.gz)?$|\.bam$", f)]
+        if files and int(row["base_count"] or 0) > 60e6:
+            studies[row["study_accession"]].append({**row, "url": files[0]})
+    known = {json.loads(line)["study_accession"] for line in kept.open()} if kept.exists() else set()
+
+    def first(study):
+        row = random.Random(study).choice(sorted(studies[study], key=lambda r: r["run_accession"]))
+        for wait in (1, 20, 120):
+            time.sleep(wait)
+            try:
+                return row | dict(models=sorted(set(MODEL.findall(unpacked(part_of(row["url"], HEAD)).decode("latin1")))))
+            except urllib.error.HTTPError as error:
+                return row | dict(models=[], error=error.code)
+            except OSError:
+                pass
+        return None
+    with ThreadPoolExecutor(2) as pool, kept.open("a") as f:
+        for row in pool.map(first, sorted(set(studies) - known, key=lambda s: (min(int(r["base_count"]) for r in studies[s]) > 6e9, s))):
+            if row:
+                f.write(json.dumps(row) + "\n")
+                f.flush()
+
+
 def archive(profile):
     """Every bacterial run of a platform. The answer is kept, as the archive grows every day."""
+    if profile in PORES:
+        return [r for r in map(json.loads, (HOME / "ont.jsonl").open()) if r["models"] == [KINDS[profile][0]]]
     kept = HOME / f"{profile}.tsv"
     if not kept.exists():
         names, _, paired = KINDS[profile]
@@ -78,7 +147,7 @@ def unfit(row, profile):
     """Why the archive record alone rules out a run. How accurate it is does not matter."""
     _, least, paired = KINDS[profile]
     reads, bases = int(row["read_count"] or 0), int(row["base_count"] or 0)
-    if row["library_source"] != "GENOMIC" or row["library_selection"] not in SELECTED:
+    if row["library_source"] != "GENOMIC" or row["library_selection"] not in SELECTED + ("other",) * (profile in PORES):
         return "not a plain library of whole genomes"
     if reads < (300_000 if paired else 5000) or bases < 100_000_000:
         return "too few reads"
@@ -126,7 +195,8 @@ def draw(profile, used, seen):
             time.sleep(0.25)
             if found:
                 taken |= keys
-                out.append(dict(run=row["run_accession"], study=study, species=row["scientific_name"], date=row["first_public"], reads=int(row["read_count"]), length=round(int(row["base_count"]) / int(row["read_count"]) / (1 + KINDS[profile][2])),
+                more = {"url": row["url"]} if profile in PORES else {}
+                out.append(dict(**more, run=row["run_accession"], study=study, species=row["scientific_name"], date=row["first_public"], reads=int(row["read_count"]), length=round(int(row["base_count"]) / int(row["read_count"]) / (1 + KINDS[profile][2])),
                                 genome=found[2], pieces=found[1], size=found[3], by=found[4]))
                 break
             why["no genome of the sample"] += 1
@@ -190,6 +260,9 @@ GLANCE = {True: 3000, False: 60}   # spots that tell the machine
 
 def fetch(row, folder, paired, glance=False):
     """Spots from the middle of a run, away from the edge of the flow cell where files begin."""
+    if "url" in row:
+        # A quality of a nanopore read takes about five bits and a base two.
+        return [pores(row, folder, 300_000 if glance else int(0.9 * min(BASES[0] * row["size"], BASES[1])))]
     if glance:
         most = GLANCE[paired]
     elif paired:
@@ -211,19 +284,43 @@ def fetch(row, folder, paired, glance=False):
     return files
 
 
+def pores(row, folder, size):
+    """Reads from the beginning of a file as the laboratory sent it, with the basecaller in their names."""
+    out, data = folder / f"{row['run']}.fastq", unpacked(part_of(row["url"], size))
+    if data[:4] == b"BAM\1":
+        lines, at = [], 12 + int.from_bytes(data[4:8], "little")
+        for _ in range(int.from_bytes(data[at - 4:at], "little")):
+            at += 8 + int.from_bytes(data[at:at + 4], "little")
+        while at + 4 <= len(data) and at + 4 + (n := int.from_bytes(data[at:at + 4], "little")) <= len(data):
+            r, at = data[at + 4:at + 4 + n], at + 4 + n
+            name, ops, length = r[8], int.from_bytes(r[12:14], "little"), int.from_bytes(r[16:20], "little")
+            base = 32 + name + 4 * ops
+            seq = "".join("=ACMGRSVTWYHKDBN"[b >> 4] + "=ACMGRSVTWYHKDBN"[b & 15] for b in r[base:base + (length + 1) // 2])[:length]
+            tail = base + (length + 1) // 2
+            told = MODEL.search(r[tail + length:].decode("latin1"))
+            lines.append(f"@{r[32:32 + name - 1].decode()} {told[0] if told else ''}\n{seq}\n+\n{''.join(chr(q + 33) for q in r[tail:tail + length])}\n")
+        text = "".join(lines)
+    else:
+        lines = data.decode("latin1").split("\n")
+        text = "\n".join(lines[:(len(lines) - 1) // 4 * 4]) + "\n"
+    out.write_text(text)
+    return out
+
+
 def names(path, most=20_000):
     """What reads tell by themselves: instrument, quality values, lengths and adapters."""
-    who, values, lengths, adapter, poor = Counter(), Counter(), Counter(), 0, 0
+    who, told, values, lengths, adapter, poor = Counter(), Counter(), Counter(), Counter(), 0, 0
     with pysam.FastxFile(str(path)) as f:
         for r, _ in zip(f, range(most)):
             words = f"{r.name} {r.comment or ''}".split()
             who[next((w.split(":")[0].lstrip("@") for w in words if w.count(":") >= 4), next((w.split("/")[0].split("_")[0].lstrip("@") for w in words if re.match(r"@?m\d+", w)), ""))] += 1
+            told.update(MODEL.findall(f"{r.name} {r.comment or ''}")[:1])
             values.update(r.quality)
             lengths[len(r.sequence)] += 1
             adapter += "AGATCGGAAGAGC" in r.sequence or "CTGTCTCTTATA" in r.sequence
             poor += (10 ** (-np.asarray(r.get_quality_array(), float) / 10)).mean() > 0.011
     n, total = sum(lengths.values()), sum(values.values())
-    return dict(names=who.most_common(1)[0][0] or None, values={ord(c) - 33: round(k / total, 5) for c, k in sorted(values.items())},
+    return dict(names=(told or who).most_common(1)[0][0] or None, values={ord(c) - 33: round(k / total, 5) for c, k in sorted(values.items())},
                 cycles=max(lengths), full=round(lengths[max(lengths)] / n, 3), adapter=round(adapter / n, 3), poor=round(poor / n, 3))
 
 
@@ -355,9 +452,8 @@ def get(row, profile):
         out = dict(refused=str(error))
     else:
         out = names(files[0])
-        preset = "sr" if paired else "map-hifi"
         with (folder / "map.log").open("w") as log:
-            maps = subprocess.Popen(["minimap2", "-t", "2", "-ax", preset, "ref.fa", *(f.name for f in files)], cwd=folder, stdout=subprocess.PIPE, stderr=log)
+            maps = subprocess.Popen(["minimap2", "-t", "2", "-ax", preset(profile), "ref.fa", *(f.name for f in files)], cwd=folder, stdout=subprocess.PIPE, stderr=log)
             subprocess.run(["samtools", "sort", "-m", "256M", "-o", "map.bam", "-"], cwd=folder, stdin=maps.stdout, stderr=log, check=True)
             if maps.wait():
                 raise OSError(f"{row['run']} could not be mapped")
@@ -372,7 +468,7 @@ def get(row, profile):
 
 
 # Read names by machine. One run of an instrument LL, filed as NovaSeq X Plus, holds quality values that only a NovaSeq X writes.
-NAMES = {p: catalogue.PLATFORMS[p]["names"] for p in KINDS} | {
+NAMES = {p: re.escape(KINDS[p][0]) if p in PORES else catalogue.PLATFORMS[p]["names"] for p in KINDS} | {
     "novaseq-x": r"L[HL]\d+",
     "sequel2-hifi": r"m64\d{3}e?",   # a Sequel IIe computes the same reads by itself
     # Laboratories gave these machines names of their own. No other one that reads 250 bases twice is filed here, but for those named so.
@@ -407,7 +503,7 @@ def refuse(profile, seen, sealed=False):
         out.append(f"only {seen['full']:.0%} of the reads have full length")
     if seen.get("cut", 0) >= 0.1:
         out.append(f"{seen['cut']:.0%} of the reads were cut, and not where the fragment ends")
-    if not paired and seen.get("poor", 0) > 0.5:  # rounded qualities promise a little less, so some reads of every run do
+    if not paired and profile not in PORES and seen.get("poor", 0) > 0.5:  # rounded qualities promise a little less, so some reads of every run do
         out.append(f"{seen['poor']:.0%} of the reads promise less than 99%, which HiFi reads by definition do not")
     if seen["adapter"] >= 0.5:
         out.append(f"{seen['adapter']:.0%} of the reads run into the adapter")
@@ -458,6 +554,8 @@ def gather(profile, wanted, part="open", which=None, jobs=4):
 
 def main():
     HOME.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1] == "scan":
+        scan()
     if sys.argv[1] == "draw":
         profile = sys.argv[2]
         if profile in book():

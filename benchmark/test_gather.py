@@ -72,6 +72,30 @@ class Rules(unittest.TestCase):
         self.assertEqual([strange("miseq", n) for n in ("M02248", "D00480", None)], [False, True, False])
         self.assertEqual([strange("novaseq-x", n, seen()["values"]) for n in ("LH00123", "lh00123", "LL00152", "A00123")], [False] * 3 + [True])
 
+    def test_nanopore_reads_name_their_basecaller(self):
+        import gzip
+        import struct
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        model = gather.KINDS["ont-r10-sup"][0]
+        fastq = "".join(f"@r{i}\tst:Z:2024-11-06T15:48:35.955+00:00\tRG:Z:4257bc4b_{model}_SQK-NBD114-24\nACGT\n+\nI5I5\n" for i in range(9))
+        read = lambda tags: struct.pack("<iiBBHHHiiii", -1, -1, 3, 0, 4680, 0, 4, 5, -1, -1, 0) + b"r1\0" + bytes([0x12, 0x48, 0x10]) + bytes([40, 20, 40, 20, 40]) + tags
+        one = read(f"RGZ4257bc4b_{model}\0".encode())
+        bam = b"BAM\1" + struct.pack("<i", 4) + b"@HD\n" + struct.pack("<i", 1) + struct.pack("<i", 2) + b"c\0" + struct.pack("<i", 9) + (struct.pack("<i", len(one)) + one) * 2
+        with tempfile.TemporaryDirectory() as folder:
+            for data, count, seq in ((gzip.compress(fastq.encode()), 9, "ACGT"), (gzip.compress(fastq.encode()[:-9]), 8, "ACGT"), (gzip.compress(bam) , 2, "ACGTA"), (gzip.compress(bam[:-5]), 1, "ACGTA")):
+                with mock.patch.object(gather, "part_of", lambda *_: data):
+                    path = gather.pores(dict(run="x", url="y"), Path(folder), 100)
+                self.assertEqual((path.read_text().count("\n+\n"), path.read_text().split("\n")[1]), (count, seq))
+                got = gather.names(path)
+                self.assertEqual((got["names"], sorted(got["values"])), (model, [20, 40]))
+        # A file that ends within a chain of small ones keeps the whole ones.
+        both = gzip.compress(b"one") + gzip.compress(b"two")
+        self.assertEqual([gather.unpacked(both), gather.unpacked(both[:-12]), gather.unpacked(b"plain")], [b"onetwo", b"onetwo"[:len(gather.unpacked(both[:-12]))], b"plain"])
+        whole = {str(q): 0.02 for q in range(1, 50)}
+        self.assertEqual([len(gather.refuse("ont-r10-sup", seen(names=n, values=whole, poor=1.0))) for n in (model, model.replace("sup", "hac"), model.replace("5.0", "5.2"))], [0, 1, 1])
+
     def test_hifi_reads_promise_99_percent(self):
         whole = {str(q): 0.01 for q in range(94)}
         self.assertEqual([len(gather.refuse("sequel2-hifi", seen(names="m64001e", values=whole, poor=x))) for x in (0.1, 0.9)], [0, 1])

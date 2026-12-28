@@ -365,14 +365,14 @@ fn past(change: i32, sub: bool, foreign: bool) -> usize {
 }
 
 fn rows(context: [u16; 6], past: usize, level: usize, before: &Before, repeat: u8, recent: [usize; 2], shape: Shape) -> [u16; ROWS] {
-    let mut out = [0; ROWS];
+    let mut out = [NONE; ROWS];
     out[..6].copy_from_slice(&context);
     out[6] = (LAST + past) as u16;
     out[7] = (LEVEL + level) as u16;
     out[8] = (QUALITY + before.last) as u16;
     out[9] = if shape.more { (QUALITY + shape.values + 1 + before.first) as u16 } else { out[8] };
     let own = QUALITY + 2 * (shape.values + 1);
-    out[10..].copy_from_slice(&if shape.more { [own + repeat as usize, own + repeat::KINDS + recent[0], own + repeat::KINDS + RECENT + 1 + recent[1]].map(|x| x as u16) } else { [NONE; 3] });
+    if shape.more { out[10..13].copy_from_slice(&[own + repeat as usize, own + repeat::KINDS + recent[0], own + repeat::KINDS + RECENT + 1 + recent[1]].map(|x| x as u16)) }
     out
 }
 
@@ -661,7 +661,7 @@ fn collect(r: &Read, seq: &[u8], steps: &[Step], bases: &[(usize, usize, Role)],
         let inside = i >= wanted.start;
         if inside {
             let mut rows = rows(context, before, levels.0[place(steps, j, r.reverse, levels.1)], &qualities, repeats[if r.reverse { source.end - s.start - s.len } else { s.start - source.start }], [0; 2], shape);
-            rows[11..].copy_from_slice(&qualities.raw());
+            rows[11..13].copy_from_slice(&qualities.raw());
             out.ticks.push(Tick { rows, outcome: s.outcome(turn), known: known[j], at: out.marks.len() as u32 });
             out.sites.push(site::note(site::key(seq, s.start, s.len, r.reverse), code(if r.reverse { complement(s.base) } else { s.base })));
         }

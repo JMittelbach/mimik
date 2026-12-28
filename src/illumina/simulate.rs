@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{extend, extra, flaws, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, LEVELS, ROOM, RUN};
+use super::{extend, extra, flaws, span, trios, Call, Illumina, CLEAN, FALLEN, FALLS, HALVES, LEVELS, ROOM, RUN};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::memory;
@@ -27,6 +27,7 @@ struct Tables {
     two: Alias,
     clean: Alias,
     fall: Alias,
+    first: Option<Alias>,
     ins_size: Alias,
     del_size: Alias,
     no_call: Vec<u32>,
@@ -48,6 +49,7 @@ impl Tables {
             two: Alias::new(&m.level, LEVELS),
             clean: Alias::new(&m.clean, CLEAN),
             fall: Alias::new(&m.fall, FALLS + 1),
+            first: m.repeats().then(|| Alias::new(&m.first, HALVES)),
             ins_size: Alias::new(&m.ins_size, m.ins_size.len()),
             del_size: Alias::new(&m.del_size, m.del_size.len()),
             no_call: threshold(&m.no_call),
@@ -179,7 +181,8 @@ fn fragment<'a>(job: &Job<'a>, t: &Tables, rng: &mut Rng) -> std::result::Result
 struct Mate {
     rng: Rng,
     mate: usize,
-    level: usize,
+    /// Of the read and of its first half.
+    level: [usize; 2],
     class: usize,
     /// Whether the class follows the errors.
     exact: bool,
@@ -215,7 +218,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, class: 0, exact: false, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: [0; 2], class: 0, exact: false, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -242,8 +245,9 @@ impl Mate {
         // 28 December 2026 take the lengths they learned for whole reads.
         let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
         let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX };
+        let half = t.first.as_ref().map_or(0, |x| x.sample(2 * row + (part < FALLS / 2) as usize, &mut rng));
         let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
-        *self = Mate { rng, mate, level, class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        *self = Mate { rng, mate, level: [level, half], class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.

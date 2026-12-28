@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Table rows added per tick and per quality.
-pub const ROWS: usize = 13;
+pub const ROWS: usize = 14;
 pub const EXTRA: usize = 5;
 /// Stands for a row that is not used. In a tick only used ones may stand before it.
 pub const NONE: u16 = u16::MAX;

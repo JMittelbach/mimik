@@ -131,7 +131,7 @@ def align(folder, preset, ref, files, out, sort=False):
 def train(profile, kind):
     """Pieces of the genomes of all training runs in one alignment. All runs give as many bases at the same depth, so that neither a
     deep run nor its genome counts more than others."""
-    paired, preset = gather.KINDS[profile][2], "sr" if gather.KINDS[profile][2] else "map-hifi"
+    paired, preset = gather.KINDS[profile][2], gather.preset(profile)
     root = TRAINED / f"{profile}-{kind.replace(' ', '-')}-many"
     aside(root, "built again")
     root.mkdir(parents=True)
@@ -190,7 +190,7 @@ def stage(profile, run):
     got.sort(key=lambda m: zlib.crc32(b"real " + m[0].split(None, 1)[0].encode()))
     if paired:
         got = cut(got, length_of(profile, run))
-    align(folder / "real", "sr" if paired else "map-hifi", "../ref.fa", fastq(folder / "real", "m", got[:int(1.5 * MOLECULES[paired])]), "map.sam")
+    align(folder / "real", gather.preset(profile), "../ref.fa", fastq(folder / "real", "m", got[:int(1.5 * MOLECULES[paired])]), "map.sam")
     return folder
 
 
@@ -213,7 +213,7 @@ def write(profile, run, label, model, more=(), seed=11):
         with pysam.FastxFile(str(out / files[0])) as a, pysam.FastxFile(str(out / files[1])) as b:
             texts = [tuple(f"@{r.name}\n{r.sequence}\n+\n{r.quality}\n" for r in m) for m in zip(a, b)]
         files = fastq(out, "m", cut(texts, length_of(profile, run)))
-    align(out, "sr" if paired else "map-hifi", "../ref.fa", files, "map.sam")
+    align(out, gather.preset(profile), "../ref.fa", files, "map.sam")
 
 
 def sequence_length(folder):

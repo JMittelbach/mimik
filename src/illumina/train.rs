@@ -1,6 +1,6 @@
 use super::simulate::{agreement, ending, slot, Ends, SLOTS};
 use super::flaws::{Clear, Half, Shared};
-use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, LEVELS, ROOM, RUN, SPANS, STATES};
+use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, EXTRAS, FALLEN, FALLS, HALVES, LEVELS, ROOM, RUN, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -75,7 +75,7 @@ impl Lesson<'_> {
     /// collapses. `excluded` names places that cannot be judged. Counts qualities like `Illumina::tilt` and returns the class
     /// of the read by its errors, where enough of it is known.
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, r: &Read, level: usize, wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
+    fn add(&mut self, r: &Read, level: [usize; 2], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
         let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
         origin(r, seq, &mut self.template);
         extend(&mut self.template, &self.adapter[r.mate], len);
@@ -129,6 +129,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     // Called bases in the middle and at the end of reads by mate and length.
     let mut called: HashMap<(usize, usize), [[u64; 5]; 2]> = HashMap::new();
     let mut means = [vec![0u64; 100 * 64], vec![0u64; 100 * 64]];
+    let mut halves = means.clone();
     let mut used = [false; 94];
     // First and last base covered on every contig, and the bases that are covered well and free of variants.
     let mut spans = vec![(usize::MAX, 0); reference.len()];
@@ -147,6 +148,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             let seen = called.entry((r.mate, r.seq.len())).or_default();
             for (at, seen) in [r.seq.len() / 2, r.seq.len().saturating_sub(1)].into_iter().zip(seen) { seen[called_base(r, at)] += 1 }
             means[r.mate][(mean(&r.qual) * 64.0) as usize] += 1;
+            halves[r.mate][(mean(first_half(r)) * 64.0) as usize] += 1;
             r.qual.iter().for_each(|&q| used[q as usize] = true);
         }
         if !reliable(r) {
@@ -200,6 +202,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let index = nearest(&alphabet);
     let cuts = means.map(|h| split(&h, LEVELS));
     let class = |r: &Read| part(&cuts[r.mate], mean(&r.qual));
+    let halves_at = halves.map(|h| split(&h, HALVES));
+    let half = |r: &Read| part(&halves_at[r.mate], mean(first_half(r)));
 
     let excluded = |c: usize, p: usize| {
         let bad = |p: usize| !good.get(c, p);
@@ -213,6 +217,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
+    let mut first = vec![0f32; 4 * LEVELS * HALVES];
     let (mut n_base, mut n_n) = (vec![0u64; k], vec![0u64; k]);
     let (mut ins, mut del, mut chance) = (vec![0f64; RUN], vec![0f64; RUN], vec![0f64; RUN]);
     let (mut ins_size, mut del_size) = (vec![0f32; 50], vec![0f32; 50]);
@@ -253,9 +258,13 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         let seq = &reference[r.contig].seq;
         let wrong_end = collapsed(r, seq);
         let fallen = falls_at(wrong_end, len);
-        if reliable(r) { fall[(r.mate * LEVELS + c) * (FALLS + 1) + if fallen < len { fallen * FALLS / len } else { FALLS }] += 1.0 }
+        if reliable(r) {
+            let (row, place) = (r.mate * LEVELS + c, if fallen < len { fallen * FALLS / len } else { FALLS });
+            fall[row * (FALLS + 1) + place] += 1.0;
+            first[(2 * row + (place < FALLS / 2) as usize) * HALVES + half(r)] += 1.0;
+        }
         if rng.unit() < keep {
-            if let Some(class) = lesson.add(r, c, wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
+            if let Some(class) = lesson.add(r, [c, half(r)], wrong_end, fallen, |p| excluded(r.contig, p), &mut data, &mut seen) {
                 classes[(r.mate * LEVELS + c) * CLEAN + class] += 1.0;
             }
         }
@@ -348,7 +357,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         scan(bam, reference, true, |x| report("Judging the network", x), |r| {
             if !fits(r) || rng.unit() >= UNSEEN / all { return Ok(()) }
             let wrong_end = collapsed(r, &reference[r.contig].seq);
-            lesson.add(r, class(r), wrong_end, falls_at(wrong_end, r.seq.len()), |_| false, &mut unseen, &mut unused);
+            lesson.add(r, [class(r), half(r)], wrong_end, falls_at(wrong_end, r.seq.len()), |_| false, &mut unseen, &mut unused);
             Ok(())
         })?;
         unseen.close();
@@ -370,6 +379,14 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     for row in fall.chunks_mut(FALLS + 1) {
         row.iter_mut().zip(&falls).for_each(|(x, p)| *x += 20.0 * p);
         normalise(row);
+    }
+    // A level that was not seen to collapse early takes the halves of its other reads, and one that was never seen any.
+    for x in first.chunks_mut(2 * HALVES) {
+        let (whole, early) = x.split_at_mut(HALVES);
+        early.iter_mut().zip(&*whole).for_each(|(a, b)| *a += 0.001 * b + 0.001);
+        whole.iter_mut().for_each(|a| *a += 0.001);
+        normalise(whole);
+        normalise(early);
     }
     let gc = recovery(&gc, &insert, reference, &spans);
     let usual = insert.iter().enumerate().map(|(i, x)| i as f64 * *x as f64).sum::<f64>() / insert.iter().map(|&x| x as f64).sum::<f64>();
@@ -409,6 +426,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         del_size,
         flaws,
         exact: true,
+        first,
         own,
         last: vec![1.0; 4],
     };
@@ -544,6 +562,12 @@ fn origin(r: &Read, reference: &[u8], out: &mut Vec<u8>) {
     let base = |p: isize| usize::try_from(p).ok().and_then(|p| reference.get(p)).copied().unwrap_or(b'N');
     out.clear();
     out.extend((0..n as isize).map(|j| if r.reverse { complement(base(first - j)) } else { base(first + j) }));
+}
+
+/// Qualities of the first half of a read, in the order of the alignment.
+fn first_half(r: &Read) -> &[u8] {
+    let n = r.qual.len();
+    if r.reverse { &r.qual[n / 2..] } else { &r.qual[..n.div_ceil(2)] }
 }
 
 /// Base called at a cycle, 4 for none.
