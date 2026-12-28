@@ -288,7 +288,17 @@ def fetch(row, folder, paired, glance=False):
 
 def pores(row, folder, size):
     """Reads from the beginning of a file as the laboratory sent it, with the basecaller in their names."""
-    out, data = folder / f"{row['run']}.fastq", unpacked(part_of(row["url"], size))
+    for wait in (60, 300, 900, 1800, None):  # a busy archive turns requests away for a while
+        try:
+            data = unpacked(part_of(row["url"], size))
+            break
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    out = folder / f"{row['run']}.fastq"
     if data[:4] == b"BAM\1":
         lines, at = [], 12 + int.from_bytes(data[4:8], "little")
         for _ in range(int.from_bytes(data[at - 4:at], "little")):
@@ -534,6 +544,7 @@ def one(row, profile):
 def gather(profile, wanted, part="open", which=None, jobs=4):
     """Runs of one part in the order of the draw until enough are of use, or enough of one kind."""
     rows, use = [r for r in book()[profile]["runs"] if r["part"] == part], 0
+    jobs = 1 if profile in PORES else jobs
     with ProcessPoolExecutor(jobs) as pool:
         for i in range(0, len(rows), jobs):
             if use >= wanted:
