@@ -9,8 +9,9 @@ Runs count in the order of the draw. The first VALID of a kind are for validatio
 The question has to be asked across genomes, as no two runs share one. For two real runs i and j, a classifier learns to tell
 reads of i from reads of j. Then simulated reads take the place of j, on the genome of j. Both times the genomes are the same two,
 so whatever they add is in both numbers. The classifier sees qualities and errors, but neither the bases nor what comes from the
-library: short reads are cut to one length, and only whole ones from longer fragments count. The difference is taken in units of d', which has no upper end where
-areas do: 0.76 stands for one, 0.92 for two and 0.98 for three standard deviations between two sets."""
+library: short reads are cut to one length, and only whole ones from longer fragments count. Clipped ends of long reads are left out.
+The difference is taken in units of d', which has no upper end where areas do: 0.76 stands for one, 0.92 for two and 0.98 for three
+standard deviations between two sets."""
 
 import gzip
 import json
@@ -39,6 +40,7 @@ CUT = {"novaseq-x": 145, "nextseq-2000": 145, "hiseq-2500": 249}   # common leng
 # Bases of genome from every training run by paired or not, the depth, and how far molecules may reach beyond a piece.
 PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000, False: 40_000}
 MOLECULES = {True: 8000, False: 1500}
+CLIPS = [5, 6]        # where `realism.measure` keeps the clipped ends of long reads
 GENOME = 3_000_000    # of every genome in a panel
 NEAR = 0.3            # d' by which a simulated run may lie further away than a real one
 LEVEL = 0.05
@@ -237,7 +239,9 @@ def features(args):
     with np.load(folder / "known.npz") as z:
         mask = {n: z[n] == 1 for n in ref}
     (_, quality, alignment, link), place = realism.load(folder / label, ref, mask, paired)
-    x = np.concatenate([quality, alignment[:, :-1] if paired else alignment, link], 1)
+    # Fragment lengths come from the library, and what is left of adapters at the ends of long reads from whoever trimmed them.
+    alignment = np.delete(alignment, -1 if paired else CLIPS, 1)
+    x = np.concatenate([quality, alignment, link], 1)
     long_ = place[:, 2] - place[:, 1] >= int(sequence_length(folder / label)) + 20 if paired else np.ones(len(x), bool)
     x = x[(place[:, 3] >= 50) & long_]
     return x[np.random.default_rng(1).permutation(len(x))[:MOLECULES[paired]]]

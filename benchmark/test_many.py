@@ -1,6 +1,7 @@
 """Rules of learning from many runs. python -m unittest test_many"""
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -37,6 +38,13 @@ class Judging(unittest.TestCase):
         got = many.cut([(read(151), read(151)), (read(151), read(120)), (read(150), read(151))], 145)
         self.assertEqual([[len(t.split("\n")[k]) for t in m for k in (1, 3)] for m in got], [[145] * 4] * 2)
         self.assertTrue(got[0][0].startswith("@r\nACGT") and got[0][0].endswith("I\n"))
+
+    def test_clipped_ends_are_left_out(self):
+        read = lambda ops, reverse: SimpleNamespace(query_sequence="ACGT" * 50, query_qualities=[30] * 200, reference_start=10, is_reverse=reverse, cigartuples=ops)
+        ref, known = np.tile([0, 1, 2, 3], 100), np.ones(400, bool)
+        for reverse in (False, True):
+            clipped = many.realism.describe(read([(4, 4), (0, 184), (4, 12)], reverse), ref, known)[2]
+            self.assertEqual([clipped[i] for i in many.CLIPS], [12, 4] if reverse else [4, 12])
 
     def test_distance_in_standard_deviations(self):
         rng = np.random.default_rng(1)
