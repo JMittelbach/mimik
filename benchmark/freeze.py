@@ -4,6 +4,7 @@ python benchmark/freeze.py         tell whether the methods are frozen and what 
 python benchmark/freeze.py write   freeze them: protocol, manifest, code, tools and models, all committed
 """
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -20,7 +21,10 @@ def now():
     download."""
     final = [{k: v for k, v in item.items() if k != "sha256"} for item in json.loads((HERE / "final.json").read_text())]
     microbes = {k: v for k, v in json.loads((HERE / "haploid.json").read_text()).items() if k != "sha256"}
-    return dict(documents={n: sha(HERE / n) for n in DOCUMENTS}, final=final, microbes=microbes, code=code(sorted(p.name for p in HERE.glob("*.py"))), tools=sha(HERE.parent / "pixi.lock"),
+    # What sealed runs hold is written into the draw when they are opened. The draw itself stays.
+    drawn = {p: [r if r["part"] == "open" else {k: v for k, v in r.items() if k not in ("seen", "why", "kind")} for r in x["runs"]] for p, x in json.loads((HERE / "gathered.json").read_text()).items()}
+    drawn = hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()
+    return dict(documents={n: sha(HERE / n) for n in DOCUMENTS}, final=final, microbes=microbes, drawn=drawn, code=code(sorted(p.name for p in HERE.glob("*.py"))), tools=sha(HERE.parent / "pixi.lock"),
                 simulator=sha(HERE.parent / "target/release/mimik"), models={p.name: sha(p) for p in sorted(MODELS.glob("*.mimik"))})
 
 

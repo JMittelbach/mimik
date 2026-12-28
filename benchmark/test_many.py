@@ -66,6 +66,31 @@ class Judging(unittest.TestCase):
         self.assertTrue(0.84 <= hit / 300 <= 0.95, hit / 300)
         self.assertGreater(np.mean(width), 0.8)
 
+    def test_no_verdict_without_enough_runs_or_a_sound_comparison(self):
+        def verdicts(runs, halves):
+            out = dict(profile="miseq", runs=runs, real=1.0, halves=halves, tools={x: dict(across=1.0, extra=0.0, low=-0.1, high=0.1, verdict="as close", own=1.0, each=[1.0]) for x in ("new", "former")})
+            with mock.patch.object(many, "parts", lambda *_: ([], [dict(run=r) for r in runs])), mock.patch.object(many, "write"), mock.patch.object(many, "judge", lambda *_: (out, None)), mock.patch.object(many, "show"):
+                many.test("miseq", False)
+            return {m["verdict"] for m in out["tools"].values()}
+        self.assertEqual([verdicts(["A", "B", "C", "D"], 0.05), verdicts(["A", "B", "C"], 0.05), verdicts(["A", "B", "C", "D"], 0.4)], [{"as close"}, {"described only"}, {"not sound"}])
+        self.assertRaisesRegex(SystemExit, "needs two", verdicts, ["A"], 0.0)
+
+    def test_sealed_runs_are_opened_until_enough_are_of_use(self):
+        rows = [dict(run=f"R{i}", part="sealed") for i in range(12)] + [dict(run="O", part="open", why=[], kind="k", seen=dict(cycles=301))]
+        def opens(profile, wanted, part, which):
+            use = 0
+            for r in rows:
+                if r["part"] == part and use < wanted:
+                    r.update(why=[] if int(r["run"][1:]) % 3 else ["faulty"], kind="k", seen=dict(cycles=301 if int(r["run"][1:]) != 1 else 251))
+                    use += not r["why"]
+        with mock.patch.object(many.gather, "book", lambda: {"miseq": dict(runs=rows)}), mock.patch.object(many.gather, "gather", opens), mock.patch.object(many, "WANTED", 5):
+            many.unseal("miseq", "k")
+            self.assertEqual([r["run"] for r in many.usable("miseq", "k", "sealed")], ["R2", "R4", "R5", "R7", "R8"])
+        for r in rows[:12]:
+            r.pop("why", None)
+        with mock.patch.object(many.gather, "book", lambda: {"miseq": dict(runs=rows)}), mock.patch.object(many.gather, "gather", lambda *_: None):
+            self.assertRaisesRegex(SystemExit, "does not answer", many.unseal, "miseq", "k")
+
     def test_verdicts(self):
         self.assertEqual([many.verdict(-0.1, 0.2), many.verdict(0.1, 0.5), many.verdict(0.4, 0.5)], ["as close", "inconclusive", "further"])
 

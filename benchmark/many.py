@@ -3,6 +3,9 @@
 many.py train PROFILE KIND            data/train/PROFILE-KIND-many: pieces of the genomes of all training runs, equally deep
 many.py write PROFILE KIND LABEL MODEL [vary]   reads of a model on the genome of every validation run
 many.py judge PROFILE KIND LABEL ...  is a simulated run as close to a real one as another real run is?
+many.py rehearse MODEL                all steps of the final test, on validation runs
+many.py final MODEL                   once, on the sealed runs, after the freeze. Results are kept in final2.json
+many.py show                          them as a table
 
 Runs count in the order of the draw. The first VALID of a kind are for validation, but at most half of them, the others for training.
 
@@ -29,7 +32,8 @@ from scipy.stats import norm, t as student
 
 import gather
 import realism
-from provenance import aside
+from freeze import frozen
+from provenance import HERE, aside
 from regions import ROOT as TRAINED
 
 HOME = Path("data/many")
@@ -42,18 +46,26 @@ PIECES, SPAN, DEEP, MARGIN = 2, {True: 70_000, False: 270_000}, 15, {True: 2_000
 MOLECULES = {True: 8000, False: 1500}
 CLIPS = [5, 6]        # where `realism.measure` keeps the clipped ends of long reads
 GENOME = 3_000_000    # of every genome in a panel
+# Models that a final test is about, with the runs they are held against. Two platforms write other quality values since their
+# last update, and a model writes one kind. NovaSeq 6000 is not here, as its model passed the first final test and stayed.
+TESTS = {"miseq": ("miseq", "whole scale"), "hiseq-2500": ("hiseq-2500", "whole scale"), "nextseq-2000": ("nextseq-2000", "older"), "nextseq-2000-q40": ("nextseq-2000", "newer"),
+         "novaseq-x": ("novaseq-x", "older"), "novaseq-x-q41": ("novaseq-x", "newer"), "revio-hifi": ("revio-hifi", "older"), "sequel2-hifi": ("sequel2-hifi", "whole scale"),
+         "ont-r10-sup": ("ont-r10-sup", "whole scale"), "ont-r10-hac": ("ont-r10-hac", "whole scale")}
+RESULTS, FORMER = HERE / "final2.json", Path("data/models-before-20261229")
+WANTED, FEWEST = 8, 4 # runs in a final test, and those that a verdict needs
+SAME_RUN = 0.2        # d' between halves of one run, at which something is wrong with the comparison itself
 NEAR = 0.3            # d' by which a simulated run may lie further away than a real one
 LEVEL = 0.05
 
 
 def usable(profile, kind, part="open"):
-    """Runs of one kind without fault, in the order of the draw."""
-    runs = [r for r in gather.book()[profile]["runs"] if r["part"] == part and r.get("kind") == kind and r.get("why") == []]
+    """Runs of one kind without fault, in the order of the draw. The open ones say how many cycles are usual."""
+    of = lambda part: [r for r in gather.book()[profile]["runs"] if r["part"] == part and r.get("kind") == kind and r.get("why") == []]
+    runs, cycles = of(part), [r["seen"]["cycles"] for r in of("open")]
     if not runs or not gather.KINDS[profile][2]:
         return runs
-    cycles = [r["seen"]["cycles"] for r in runs]
     most = max(sorted(set(cycles)), key=cycles.count)
-    return [r for r, c in zip(runs, cycles) if abs(c - most) <= (profile not in SAME)]
+    return [r for r in runs if abs(r["seen"]["cycles"] - most) <= (profile not in SAME)]
 
 
 def parts(profile, kind):
@@ -286,10 +298,11 @@ def judge(profile, runs, labels, most=6):
         sets = dict(zip([(j[1], j[0].name) for j in jobs], pool.map(features, jobs)))
         tasks = [(i, j, label) for i, j in pairs for label in ("real", *labels)] + [(i, i, label) for i in range(n) for label in labels]
         found = dict(zip(tasks, pool.map(apart, [sets[label, runs[j]] for i, j, label in tasks], [sets["real", runs[i]] for i, j, label in tasks])))
+        halves = list(pool.map(apart, [sets["real", r][::2] for r in runs], [sets["real", r][1::2] for r in runs]))
     table = {label: np.full((n, n), np.nan) for label in ("real", *labels)}
     for (i, j, label), x in found.items():
         table[label][i, j] = x
-    out = dict(profile=profile, runs=runs, real=round(float(np.nanmean(table["real"])), 3), tools={})
+    out = dict(profile=profile, runs=runs, real=round(float(np.nanmean(table["real"])), 3), halves=round(float(np.mean(halves)), 3), tools={})
     for label in labels:
         own = np.diag(table[label]).copy()
         across = table[label].copy()
@@ -300,13 +313,63 @@ def judge(profile, runs, labels, most=6):
 
 
 def show(out):
-    print(f"{out['profile']}: {len(out['runs'])} runs, two real runs lie {out['real']:.2f} apart")
+    print(f"{out['profile']}: {len(out['runs'])} runs, two real runs lie {out['real']:.2f} apart, halves of one {out['halves']:.2f}")
     for label, m in out["tools"].items():
         print(f"  {label:16} {m['across']:.2f}, further than a real run by {m['extra']:+.2f} ({m['low']:+.2f} to {m['high']:+.2f}): {m['verdict']}. From the run on the same genome {m['own']:.2f}  {m['each']}")
 
 
+def unseal(profile, kind):
+    """Opens sealed runs in the order of the draw until enough can be compared or none is left. No run is passed over because the
+    network failed."""
+    left = None
+    while (missing := WANTED - len(usable(profile, kind, "sealed"))) > 0:
+        rows = [r for r in gather.book()[profile]["runs"] if r["part"] == "sealed"]
+        closed = sum("why" not in r for r in rows)
+        if not closed:
+            return
+        if closed == left:
+            raise SystemExit("The archive does not answer. Start again later, nothing is lost")
+        left = closed
+        # Some faultless runs have another number of cycles and do not count here.
+        gather.gather(profile, sum(r.get("why") == [] and r["kind"] == kind for r in rows) + missing, "sealed", kind)
+
+
+def test(name, sealed):
+    """The new model and the one it replaces against runs that neither learned from. A verdict needs enough runs and a sound comparison."""
+    (profile, kind), kept = TESTS[name], json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+    if sealed:
+        frozen()
+        if name in kept:
+            raise SystemExit(f"{name} was tested already. Its runs are used up")
+        unseal(profile, kind)
+    runs = [r["run"] for r in (usable(profile, kind, "sealed") if sealed else parts(profile, kind)[1])][:WANTED]
+    if len(runs) < 2:
+        raise SystemExit(f"{name}: {len(runs)} runs are of use, a comparison needs two")
+    former = FORMER / f"{profile}.mimik"
+    for run in runs:
+        write(profile, run, "new", f"data/models/{name}.mimik")
+        write(profile, run, "former", former)
+    out = judge(profile, runs, ["new", "former"])[0]
+    for m in out["tools"].values():
+        m["verdict"] = "not sound" if abs(out["halves"]) > SAME_RUN else m["verdict"] if len(runs) >= FEWEST else "described only"
+    show(out)
+    if sealed:
+        RESULTS.write_text(json.dumps({**kept, name: out}, indent=1) + "\n")
+
+
+def table():
+    print("| Model | Runs | Two real runs | New model | Difference (90% interval) | Verdict | Former model | Verdict |\n|---|---:|---:|---:|---|---|---:|---|")
+    for name, x in json.loads(RESULTS.read_text()).items():
+        new, old = x["tools"]["new"], x["tools"]["former"]
+        print(f"| {name} | {len(x['runs'])} | {x['real']:.2f} | {new['across']:.2f} | {new['extra']:+.2f} ({new['low']:+.2f} to {new['high']:+.2f}) | {new['verdict']} | {old['across']:.2f} | {old['verdict']} |")
+
+
 def main():
     warnings.filterwarnings("ignore")
+    if sys.argv[1] in ("rehearse", "final"):
+        return test(sys.argv[2], sys.argv[1] == "final")
+    if sys.argv[1] == "show":
+        return table()
     what, profile, kind, *rest = sys.argv[1:]
     learn, valid = parts(profile, kind)
     if what == "train":

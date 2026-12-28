@@ -1,6 +1,6 @@
 # The final test, 28 December 2026
 
-Mimik against real runs that no model had seen, next to ART, InSilicoSeq, Badread and CycSim. The rules were fixed beforehand in [PROTOCOL.md](PROTOCOL.md). Good and bad results are all here, whatever they say. Panel E, the speed test, has not been run yet.
+Mimik against real runs that no model had seen, next to ART, InSilicoSeq, Badread and CycSim. The rules were fixed beforehand in [PROTOCOL-1.md](PROTOCOL-1.md). Good and bad results are all here, whatever they say. Panel E, the speed test, has not been run yet.
 
 ## In short
 
