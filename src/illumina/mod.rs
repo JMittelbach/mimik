@@ -22,23 +22,32 @@ pub fn clean(errors: usize) -> usize {
     if errors < 3 { errors } else { ((errors - 1).ilog2() as usize + 2).min(CLEAN - 1) }
 }
 
-/// Reads with one or two errors get exactly as many. Besides the classes, which then mean that all their errors are still to
-/// come, three states tell what was written: the only error, the first of two, both. Reads with more errors keep one class, as
-/// they would run out of cycles before the last one was written.
+/// Reads with few errors get exactly as many. For one or two the classes mean that all their errors are still to come, and three
+/// states tell what was written: the only error, the first of two, both.
 pub const STATES: usize = 3;
 const DONE: [usize; STATES] = [FALLEN + 1, FALLEN + 2, FALLEN + 3];
+/// Models made since 28 December 2026 count up to so many. States for three errors and more tell how many of them are still to come.
+/// Reads with even more keep one class, as they would run out of cycles before the last one was written.
+pub const COUNTED: usize = 8;
+const LEFT: usize = FALLEN + 1 + STATES;
+/// Reads whose errors are counted by their number: one, two, three to four, five to eight.
+pub const GROUPS: usize = 4;
+pub fn group(errors: usize) -> Option<usize> { (1..=COUNTED).contains(&errors).then(|| clean(errors) - 1) }
+
+/// Class of a read before its first cycle, if its errors are counted one by one.
+pub fn counted(errors: usize) -> usize { if (3..=COUNTED).contains(&errors) { LEFT + errors } else { clean(errors) } }
 
 /// Class of a read after one more error.
 pub fn next(class: usize) -> usize {
-    match class { 1 => DONE[0], 2 => DONE[1], x if x == DONE[1] => DONE[2], x => x }
+    match class { 1 => DONE[0], 2 => DONE[1], x if x == DONE[1] => DONE[2], x if x > LEFT => x - 1, x => x }
 }
 
-/// Whether a read of this class, with one or two errors, still lacks one.
-pub fn owes(class: usize) -> bool { class == 1 || class == 2 || class == DONE[1] }
+/// Whether a read of this class, whose errors are counted, still lacks one.
+pub fn owes(class: usize) -> bool { class == 1 || class == 2 || class == DONE[1] || class > LEFT }
 
 /// Class at each cycle of a read. `wrong` lists the cycles with an error, in order.
 pub fn course(wrong: &[usize], cycles: usize) -> Vec<usize> {
-    let (mut class, mut left) = (clean(wrong.len()), wrong.iter().peekable());
+    let (mut class, mut left) = (counted(wrong.len()), wrong.iter().peekable());
     (0..cycles).map(|t| {
         while left.next_if(|&&w| w < t).is_some() { class = next(class) }
         class
@@ -51,6 +60,8 @@ pub const SPANS: usize = 16;
 pub const FALLEN: usize = CLEAN + 1;
 /// Where that happens, in equal parts of the read. The last entry means nowhere.
 pub const FALLS: usize = 32;
+/// Letters beyond an adapter are told apart up to this distance.
+pub const BEYOND: usize = 32;
 /// Homopolymer lengths are pooled from here on.
 pub const RUN: usize = 16;
 /// Longest reads.
@@ -107,6 +118,13 @@ pub struct Illumina {
     /// Some real pairs in the order of their levels, `PAIR` numbers each.
     #[serde(default)]
     pub pairs: Vec<u8>,
+    /// How many reads have 0, 1, 2 ... errors, up to `COUNTED`.
+    #[serde(default)]
+    pub numbers: Vec<f32>,
+    /// Beyond an adapter the machine has nothing to read, and writes any letters, [mate][distance from the adapter][letter]. Empty where no
+    /// read went that far.
+    #[serde(default)]
+    pub dark: Vec<f32>,
     /// Which pairs suit the letters of a molecule, see `suits`.
     #[serde(default)]
     pub suits: Vec<f32>,
@@ -148,7 +166,7 @@ pub const GRADES: usize = 16;
 pub const PAIR: usize = 2 + 2 * COURSE;
 pub const COURSE: usize = 1 + SEGMENTS;
 /// Rows that models have since 28 December 2026.
-pub const MORE: usize = KINDS + LAST + 4 * SEGMENTS * GRADES;
+pub const MORE: usize = COUNTED + 1 + KINDS + LAST + 4 * SEGMENTS * GRADES;
 /// The row of a tick that tells the class of the read.
 const CLASS: usize = 9;
 
@@ -175,17 +193,18 @@ pub fn rows(trio: &[u8], at: usize, cycle: usize, mate: usize, level: usize, cou
     let quality = CYCLE + 2 * cycles;
     // The grade of this part of the read and of the next one.
     let segment = cycle * SEGMENTS / cycles;
-    let graded = entries(cycles, values) + STATES + KINDS + LAST + (mate * SEGMENTS + segment) * GRADES;
+    let repeats = entries(cycles, values) + STATES + COUNTED + 1;
+    let graded = repeats + KINDS + LAST + (mate * SEGMENTS + segment) * GRADES;
     [
         three(BEFORE - 2), 64 + three(BEFORE - 5), 128 + three(0), 192 + three(BEFORE + 1), 256 + three(BEFORE - 1),
         CYCLE + mate * cycles + cycle, quality + call as usize * (values + 1) + last[0], quality + 4 * (values + 1) + last[1],
         quality + 5 * (values + 1) + mate * LEVELS + level, quality + 5 * (values + 1) + 2 * LEVELS + class,
         // Models made before 28 December 2026 see no repeats.
-        repeat.map_or(NONE as usize, |x| entries(cycles, values) + STATES + x as usize),
+        repeat.map_or(NONE as usize, |x| repeats + x as usize),
         // Rows that are missing have to come last.
         if repeat.is_some() { graded + course[1 + segment] as usize } else { NONE as usize },
         if repeat.is_some() { graded + 2 * SEGMENTS * GRADES + course[(2 + segment).min(SEGMENTS)] as usize } else { NONE as usize },
-        if repeat.is_some() && cycle + 1 == cycles { entries(cycles, values) + STATES + KINDS + mate * 64 + three(BEFORE - 1) } else { NONE as usize },
+        if repeat.is_some() && cycle + 1 == cycles { repeats + KINDS + mate * 64 + three(BEFORE - 1) } else { NONE as usize },
     ].map(|x| x as u16)
 }
 
@@ -200,6 +219,9 @@ pub const ROOM: usize = 60;
 impl Illumina {
     /// Whether the network has the rows of `MORE`.
     pub fn repeats(&self) -> bool { self.exact && self.lengths.first().is_some_and(|&l| self.net.entries > entries(l, self.alphabet.len()) + STATES) }
+
+    /// How many of `GROUPS` the model tells apart.
+    pub fn groups(&self) -> usize { if self.repeats() { GROUPS } else { 2 } }
 
     pub fn check(&self) -> std::result::Result<(), &'static str> {
         let k = self.alphabet.len();
@@ -230,7 +252,7 @@ impl Illumina {
         if ![&self.no_call, &self.ins, &self.del].iter().all(|t| chances(t)) || self.ins.iter().zip(&self.del).any(|(a, b)| a + b > 1.0) {
             return Err("chances are invalid");
         }
-        if !(self.own.is_empty() || self.own.len() == 4 * self.lengths[0]) || self.own.iter().any(|x| !x.is_finite() || *x < 0.0) {
+        if !(self.own.is_empty() || self.own.len() == 2 * self.groups() * self.lengths[0]) || self.own.iter().any(|x| !x.is_finite() || *x < 0.0) {
             return Err("places of errors are invalid");
         }
         if !(self.last.is_empty() || self.last.len() == 4) || self.last.iter().any(|x| !x.is_finite() || *x <= 0.0) {
@@ -239,6 +261,12 @@ impl Illumina {
         let sound = |x: &[u8]| x[..2].iter().all(|&l| (l as usize) < LEVELS) && x[2..].chunks(COURSE).all(|x| x[0] as usize <= FALLS && x[1..].iter().all(|&g| (g as usize) < GRADES));
         if self.pairs.is_empty() == self.repeats() || self.pairs.len() % PAIR > 0 || !self.pairs.chunks(PAIR).all(sound) || !self.pairs.chunks(PAIR).is_sorted_by_key(|x| (x[0], x[1])) {
             return Err("courses of pairs are invalid");
+        }
+        if self.numbers.len() != if self.repeats() { COUNTED + 1 } else { 0 } || self.numbers.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+            return Err("numbers of errors are invalid");
+        }
+        if !(self.dark.is_empty() || self.repeats() && self.dark.len() == 8 * BEYOND && drawable(&self.dark, 4)) {
+            return Err("letters beyond adapters are invalid");
         }
         if self.suits.len() != if self.repeats() { suits::SIZE } else { 0 } || !suits::check(&self.suits) {
             return Err("what suits the letters is invalid");
@@ -273,9 +301,11 @@ mod tests {
         assert_eq!(course(&[1, 3], 6), [2, 2, DONE[1], DONE[1], DONE[2], DONE[2]]);
         assert_eq!(course(&[0], 3), [1, DONE[0], DONE[0]]);
         assert_eq!(course(&[], 3), [0; 3]);
-        assert_eq!(course(&[0, 1, 2, 3, 4], 6), [clean(5); 6]);
+        assert_eq!(course(&[0, 2, 5], 7), [3, 2, 2, 1, 1, 1, 0].map(|left| LEFT + left));
+        assert_eq!(course(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 9), [clean(9); 9]);
+        assert_eq!([0, 1, 2, 3, 4, 5, 8, 9].map(group), [None, Some(0), Some(1), Some(2), Some(2), Some(3), Some(3), None]);
         // In the last cycle, a class that owes an error means that this one is wrong.
-        for wrong in [&[][..], &[2], &[5], &[1, 4], &[3, 5], &[4, 5], &[1, 2, 5]] { assert_eq!(owes(course(wrong, 6)[5]), wrong.len() < 3 && wrong.contains(&5), "{wrong:?}") }
+        for wrong in [&[][..], &[2], &[5], &[1, 4], &[3, 5], &[4, 5], &[1, 2, 5], &[0, 1, 2]] { assert_eq!(owes(course(wrong, 6)[5]), wrong.contains(&5), "{wrong:?}") }
         // No state of a read with few errors looks like that of another one, and each has a row of its own.
         assert_eq!(rows(&[0; 40], 0, 0, 0, 0, &[0; COURSE], DONE[2], [0; 2], Call::Right, 10, 4, None)[CLASS] as usize, entries(10, 4) + STATES - 1);
     }
@@ -291,11 +321,11 @@ mod tests {
         trios(&t, &mut trio);
         let t = trio.clone();
         assert_eq!(rows(&t, 0, 0, 0, 0, &[0; COURSE], 0, [5, 5], Call::Right, 20, 5, None), [3, 64, 128, 192 + 63, 256 + 15, 320, 365, 389, 390, 454, NONE, NONE, NONE, NONE]);
-        assert_eq!(rows(&t, 0, 0, 0, 0, &[0; COURSE], 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 1..], [3, KINDS + LAST, KINDS + LAST + 2 * SEGMENTS * GRADES].map(|x| (entries(20, 5) + STATES + x) as u16).into_iter().chain([NONE]).collect::<Vec<_>>());
+        assert_eq!(rows(&t, 0, 0, 0, 0, &[0; COURSE], 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 1..], [3, KINDS + LAST, KINDS + LAST + 2 * SEGMENTS * GRADES].map(|x| (entries(20, 5) + STATES + COUNTED + 1 + x) as u16).into_iter().chain([NONE]).collect::<Vec<_>>());
         assert_eq!(rows(&t, 0, 99, 1, LEVELS - 1, &[GRADES as u8 - 1; COURSE], 0, [5, 5], Call::Right, 100, 5, Some(3))[CLASS + 3] as usize, entries(100, 5) + STATES + MORE - 1);
         // The last cycle has rows of its own, here for A, C and G of the second mate.
         trios(&[b"AAAAAAAAAAAAAAAAAA".as_slice(), b"ACGTACGT"].concat(), &mut trio);
-        assert_eq!(rows(&trio, 19, 19, 1, 0, &[0; COURSE], 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 4] as usize, entries(20, 5) + STATES + KINDS + 64 + 6);
+        assert_eq!(rows(&trio, 19, 19, 1, 0, &[0; COURSE], 0, [5, 5], Call::Right, 20, 5, Some(3))[CLASS + 4] as usize, entries(20, 5) + STATES + COUNTED + 1 + KINDS + 64 + 6);
         let top = rows(&t, 19, 19, 1, LEVELS - 1, &[GRADES as u8 - 1; COURSE], FALLEN, [5, 5], Call::AfterGap, 20, 5, None);
         assert_eq!((top[5], top[6], top[7], top[9] as usize), (359, 383, 389, entries(20, 5) - 1));
         // After a deletion the bases move on while the cycle does not.

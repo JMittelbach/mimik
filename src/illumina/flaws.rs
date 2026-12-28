@@ -76,6 +76,17 @@ impl Shared {
     }
 }
 
+/// Flaws are read with any quality, as right bases are. So they cannot be more frequent than errors are among the bases of that quality
+/// which has the fewest. `seen` holds wrong bases and all bases by mate and quality. Both mates may err alike, and where they often do,
+/// what they share is more than the flaws.
+pub fn limit(flaws: &mut [f32], seen: &[[u64; 2]]) {
+    let usual = flaws.iter().sum::<f32>() as f64 / 4.0;
+    // A value counts if it is not by chance that it has few errors.
+    let rates = seen.iter().filter(|x| x[1] as f64 * usual >= 100.0).map(|x| (x[0] as f64 + (x[0] as f64).sqrt()) / x[1] as f64);
+    let least = rates.fold(f64::INFINITY, f64::min);
+    if least < usual { flaws.iter_mut().for_each(|x| *x *= (least / usual) as f32) }
+}
+
 pub fn check(flaws: &[f32]) -> bool {
     flaws.is_empty() || flaws.len() == 16 && flaws.iter().all(|x| (0.0..0.01).contains(x))
 }
@@ -190,6 +201,17 @@ mod tests {
         let found = shared.learn(&Clear { wrong: 1e5, bases: 1e6 });
         assert!(check(&found) && (found[4] / 1e-3 - 1.0).abs() < 0.15 && found[4] == found[11] && found[1] < 1e-4 && found[0] == 0.0, "{found:?}");
         assert!(Shared::default().learn(&Clear::default()).is_empty());
+    }
+
+    #[test]
+    fn flaws_are_no_more_frequent_than_the_rarest_errors() {
+        let flaws = |seen: &[[u64; 2]]| { let mut x = vec![1e-4f32; 16]; limit(&mut x, seen); x.iter().sum::<f32>() / 4.0 };
+        // 400 in a million. Bases of one quality are wrong 200 times in a million, others more often.
+        assert!((flaws(&[[2000, 10_000_000], [9000, 10_000_000], [0, 0]]) / 2.04e-4 - 1.0).abs() < 0.01);
+        assert!((flaws(&[[5000, 10_000_000], [9000, 10_000_000]]) / 4e-4 - 1.0).abs() < 1e-4);
+        // Too few bases of a quality tell nothing.
+        assert!((flaws(&[[0, 10_000], [9000, 10_000_000]]) / 4e-4 - 1.0).abs() < 1e-4);
+        limit(&mut [], &[]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::fasta::{code, complement, gc_percent, runs, Contig};
-use super::{cuts, suits, extend, extra, flaws, span, trios, Call, Illumina, CLEAN, COURSE, FALLEN, FALLS, LEVELS, PAIR, ROOM, RUN};
+use super::{cuts, suits, BEYOND, extend, extra, flaws, span, trios, Call, Illumina, CLEAN, COURSE, FALLEN, FALLS, LEVELS, PAIR, ROOM, RUN};
 use crate::engine::{self, compress, Block, Genome, Out, Totals};
 use crate::net::{draw, wide, State, PAD, PARTS, WIDTH};
 use crate::memory;
@@ -227,6 +227,8 @@ struct Mate {
     class: usize,
     /// Whether the class follows the errors.
     exact: bool,
+    /// Where the template goes on beyond the adapter.
+    dark: usize,
     /// Last cycle that the class speaks of. Errors still to come are due then. Models made before 28 December 2026 have none.
     end: usize,
     /// Row of `Illumina::own`, for reads with one or two errors of the machine.
@@ -259,7 +261,7 @@ struct Mate {
 
 impl Default for Mate {
     fn default() -> Self {
-        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, course: [0; COURSE], class: 0, exact: false, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
+        Mate { rng: Rng::new(0, 0), mate: 0, level: 0, course: [0; COURSE], class: 0, exact: false, dark: usize::MAX, end: usize::MAX, own: None, fall: 0, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), run: Vec::new(), real: 0, seq: Vec::new(), qual: Vec::new(),
             at: 0, last: [0; 2], call: Call::Right, inserted: 0, right: 0, aligned: 0, genomic: 0, flaws: Vec::new(), drawn: None }
     }
 }
@@ -272,7 +274,9 @@ impl Mate {
         template.clear();
         let real = source.len().min(length + ROOM);
         if plus { template.extend_from_slice(&source[..real]) } else { template.extend(source.iter().rev().take(real).map(|&b| complement(b))) }
+        let dark = if m.dark.is_empty() { usize::MAX } else { real + m.adapter[mate].len() };
         extend(&mut template, &m.adapter[mate], length);
+        for i in dark.min(template.len())..template.len() { template[i] = BASES[draw(&m.dark[(mate * BEYOND + (i - dark).min(BEYOND - 1)) * 4..][..4], &mut rng)] }
         trios(&template, &mut trio);
         if m.repeats() { repeat::mark(&template, true, &mut repeat) }
         runs(&template, &mut run);
@@ -283,13 +287,23 @@ impl Mate {
         let row = mate * LEVELS + level;
         let mut class = t.clean.sample(row, &mut rng);
         if !m.flaws.is_empty() { class = flaws::rest(class, flaws.iter().filter(|x| x.0 < length).count(), [m.clean[row * CLEAN], m.clean[row * CLEAN + 1]], t.flawed(length), &mut rng) }
+        // Of the numbers that a class holds, one is drawn and then written exactly.
+        let errors = match class {
+            3 | 4 if m.repeats() => {
+                let (from, to) = ((1 << (class - 2)) + 1, 1 << (class - 1));
+                let n = from + draw(&m.numbers[from..=to], &mut rng) - flaws.len().min(2);
+                class = super::counted(n);
+                n
+            }
+            _ => if class < 3 { class } else { usize::MAX },
+        };
         let part = if pair.is_some() { course[0] as usize } else { t.fall.sample(row, &mut rng) };
         // A shorter read is the beginning of a longest one, which may collapse later and still lack an error. Models made before
         // 28 December 2026 take the lengths they learned for whole reads.
         let whole = if !m.repeats() && m.lengths.contains(&length) { length } else { m.lengths[0] };
-        let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX };
-        let own = (!m.own.is_empty() && (class == 1 || class == 2)).then(|| (2 * mate + class - 1) * m.lengths[0]);
-        *self = Mate { rng, mate, level, course, class, exact: m.exact, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
+        let fall = if part < FALLS { ((part as f64 + rng.unit()) * whole as f64 / FALLS as f64) as usize } else { usize::MAX }.min(dark);
+        let own = if m.own.is_empty() { None } else { super::group(errors).filter(|&g| g < m.groups()).map(|g| (m.groups() * mate + g) * m.lengths[0]) };
+        *self = Mate { rng, mate, level, course, class, exact: m.exact, dark, end: if m.repeats() { whole.min(fall).wrapping_sub(1) } else { usize::MAX }, own, fall, template, trio, repeat, run, real, seq, qual, flaws, last: [k; 2], drawn: self.drawn.take(), ..Mate::default() };
     }
 
     /// Starts or passes an indel before this cycle. True after a deletion.
@@ -362,6 +376,7 @@ fn sequence(m: &Illumina, t: &Tables, length: usize, mates: &mut [Mate]) {
                 for (b, w) in odds.iter_mut().enumerate() { if b != truth { *w *= m.last[2 * x.mate + (b != before) as usize] } }
             }
             if cycle == x.end && x.at < x.real && super::owes(x.class) { odds[truth] = 0.0 }
+            if x.at >= x.dark { for (b, w) in odds.iter_mut().enumerate() { *w = (b == truth) as u8 as f32 } }
             let base = x.base(gap, odds);
             x.seq.push(base);
             next.push((i, extra(x.call, code(base))));

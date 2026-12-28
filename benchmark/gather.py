@@ -75,6 +75,7 @@ def preset(profile):
 
 HEAD = 65_536         # bytes that show the names of the first reads
 SINCE = "2024-06-01"  # the basecaller of the models came out in May 2024
+CELL = re.compile(r"(?:RG:?Z:?|runid=)([0-9a-f]{8})")  # begins the name of a run, which all samples on a flow cell share
 MODEL = re.compile(r"dna_r[\d.]+_e[\d.]+_\d+bps_(?:fast|hac|sup)@v\d+\.\d+\.\d+")
 
 
@@ -118,7 +119,8 @@ def scan():
         for wait in (1, 20, 120):
             time.sleep(wait)
             try:
-                return row | dict(models=sorted(set(MODEL.findall(unpacked(part_of(row["url"], HEAD)).decode("latin1")))))
+                text = unpacked(part_of(row["url"], HEAD)).decode("latin1")
+                return row | dict(models=sorted(set(MODEL.findall(text))), cell=min(CELL.findall(text), default=None))
             except urllib.error.HTTPError as error:
                 return row | dict(models=[], error=error.code)
             except OSError:
@@ -173,7 +175,7 @@ def rank(x):
 
 
 def draw(profile, used, seen):
-    """Runs in random order with a genome of their own sample. No two share study, laboratory or day of release. Studies in `seen` had
+    """Runs in random order with a genome of their own sample. No two share study, laboratory, day of release or flow cell. Studies in `seen` had
     been looked at before this order was settled, so none of them can be sealed."""
     why, studies = Counter(), defaultdict(list)
     for row in archive(profile):
@@ -186,9 +188,9 @@ def draw(profile, used, seen):
         if len(out) >= SEALED + OPEN:
             break
         for row in sorted(studies[study], key=lambda r: rank(r["run_accession"]))[:3]:
-            keys = {("lab", catalogue.lab({**row, "library_name": ""})), ("day", row["first_public"])} - {("lab", None), ("day", "")}
+            keys = {("lab", catalogue.lab({**row, "library_name": ""})), ("day", row["first_public"]), ("cell", row.get("cell"))} - {("lab", None), ("day", ""), ("cell", None)}
             if keys & taken:
-                why["laboratory or day already drawn"] += 1
+                why["laboratory, day or flow cell already drawn"] += 1
                 continue
             looked += 1
             found = genome(row["sample_accession"])

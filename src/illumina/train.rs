@@ -2,7 +2,7 @@ use super::simulate::{agreement, ending, slot, Ends, SLOTS};
 use super::cuts::{self, Cuts};
 use super::suits::{self, Known};
 use super::flaws::{Clear, Half, Shared};
-use super::{ADAPTER, CLASS, clean, course, entries, extend, extra, rows, span, trios, Call, Illumina, CLEAN, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, LEVELS, PAIR, ROOM, RUN, SEGMENTS, SPANS, STATES};
+use super::{ADAPTER, BEYOND, CLASS, clean, course, entries, extend, extra, rows, span, trios, group, Call, Illumina, CLEAN, COUNTED, CYCLES, COURSE, EXTRAS, FALLEN, FALLS, GRADES, GROUPS, LEVELS, PAIR, ROOM, RUN, SEGMENTS, SPANS, STATES};
 use crate::bam::{info, mean, normalise, part, scan, split, Read, MAX_INSERT};
 use crate::fasta::{code, complement, gc_percent, masks_variants, runs, Contig};
 use crate::memory;
@@ -32,7 +32,7 @@ const CORRECTIONS: usize = 8;
 /// Shortest clip that counts as a collapse.
 const SHORT: usize = 10;
 /// Longest adapter learned.
-const TAIL: usize = 100;
+const TAIL: usize = 120;
 
 /// Differences or depth on each strand at one reference base.
 type Site = [u16; 2];
@@ -60,6 +60,12 @@ fn reliable(r: &Read) -> bool {
 struct Lesson<'a> {
     reference: &'a [Contig],
     adapter: &'a [Vec<u8>; 2],
+    /// Whether the machine had nothing to read beyond the adapter.
+    dark: [bool; 2],
+    /// Letters there, [mate][distance from the adapter][letter].
+    beyond: Vec<f32>,
+    /// Reads by their number of errors.
+    numbers: [f32; COUNTED + 1],
     /// Whether adapter trimming spoiled the last cycle of a mate.
     cut: [bool; 2],
     cycles: usize,
@@ -82,10 +88,22 @@ impl Lesson<'_> {
     fn add(&mut self, r: &Read, level: usize, way: &[u8], wrong_end: usize, fallen: usize, excluded: impl Fn(usize) -> bool, data: &mut Data, seen: &mut [u64]) -> Option<usize> {
         let (seq, len, k) = (&self.reference[r.contig].seq, r.seq.len(), self.values);
         origin(r, seq, &mut self.template);
+        let dark = if self.dark[r.mate] { self.template.len() + self.adapter[r.mate].len() } else { usize::MAX };
         extend(&mut self.template, &self.adapter[r.mate], len);
+        follow(r, &mut self.path);
+        let mut fallen = fallen;
+        let end = self.template.len();
+        for (t, s) in self.path.iter().enumerate().filter(|(_, s)| (dark..end.max(dark)).contains(&s.at)) {
+            // Whatever the machine writes in the dark is what it was to write.
+            fallen = fallen.min(t);
+            let b = if r.reverse { complement(r.seq[len - 1 - t]) } else { r.seq[t] };
+            if code(b) < 4 {
+                self.beyond[(r.mate * BEYOND + (s.at - dark).min(BEYOND - 1)) * 4 + code(b)] += 1.0;
+                self.template[s.at] = b;
+            }
+        }
         trios(&self.template, &mut self.trio);
         repeat::mark(&self.template, true, &mut self.repeat);
-        follow(r, &mut self.path);
         data.starts.push(data.ticks.len() as u32);
         let (mut last, mut before, mut base) = ([k; 2], Call::Right, 4);
         let (begin, mut wrong, mut checked) = (data.ticks.len(), Vec::new(), 0);
@@ -117,7 +135,8 @@ impl Lesson<'_> {
         (checked * 10 >= fallen * 9).then(|| {
             // The class is the last row and was written as unknown.
             data.ticks[begin..].iter_mut().zip(course(&wrong, fallen)).for_each(|(t, class)| t.rows[CLASS] = (t.rows[CLASS] as usize + class - CLEAN) as u16);
-            if let n @ (1 | 2) = wrong.len() { wrong.iter().for_each(|t| self.few[(2 * r.mate + n - 1) * self.cycles + t] += 1.0) }
+            if let Some(x) = self.numbers.get_mut(wrong.len()) { *x += 1.0 }
+            if let Some(g) = group(wrong.len()) { wrong.iter().for_each(|t| self.few[(GROUPS * r.mate + g) * self.cycles + t] += 1.0) }
             clean(wrong.len())
         })
     }
@@ -199,7 +218,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
     let cycles = supported[0];
     memory::compare(super::simulate::AGREE * WIDTH * cycles, size_of::<(u32, u32, u8)>())?;
-    let adapter = [0, 1].map(|m| consensus(&tails[m]).unwrap_or(ADAPTER[m].to_vec()));
+    let found = [0, 1].map(|m| consensus(&tails[m]).unwrap_or((ADAPTER[m].to_vec(), false)));
+    let dark = [found[0].1, found[1].1];
+    let adapter = found.map(|x| x.0);
     let cut = [0, 1].map(|m| called.get(&(m, cycles)).is_some_and(|x| trimmed(x, code(adapter[m][0]))));
 
     let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
@@ -223,7 +244,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let keep = budget / (total as f64 * cycles as f64);
     let (mut rng, mut choice) = (Rng::new(effort.seed, 0), Rng::new(effort.seed, 1));
     let mut data = Data::with_room(sample.min(total as usize * cycles));
-    let mut lesson = Lesson { reference, adapter: &adapter, cut, cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 4 * cycles], ends: Ends::default() };
+    let mut lesson = Lesson { reference, adapter: &adapter, cut, dark, beyond: vec![0.0; 8 * BEYOND], numbers: [0.1; COUNTED + 1], cycles, values: k, index, template: Vec::new(), trio: Vec::new(), repeat: Vec::new(), path: Vec::new(), few: vec![0.0; 2 * GROUPS * cycles], ends: Ends::default() };
     let mut classes = vec![0.1f32; 2 * LEVELS * CLEAN];
     let mut seen = vec![0u64; SLOTS * k];
     let mut fall = vec![0f32; 2 * LEVELS * (FALLS + 1)];
@@ -241,6 +262,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let mut waiting: HashMap<u64, (u8, u8, [u8; COURSE], bool)> = HashMap::new();
     // Mates that overlap show which errors were in the molecule.
     let (mut halves, mut shared, mut clear): (HashMap<u64, Half>, _, _) = (HashMap::new(), Shared::default(), Clear::default());
+    // Wrong bases and all, by mate and quality.
+    let mut rates = vec![[0u64; 2]; 2 * 94];
     let mut run: Vec<u8> = Vec::new();
     let mut reads = 0u64;
     let (mut identity, mut informative) = (0.0, 0u64);
@@ -320,6 +343,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
                     if code(seq[at]) > 3 { continue }
                     chance[(run[at - from] as usize).min(RUN - 1)] += 1.0;
                     if b == seq[at] { good += 1 } else { bad += 1 }
+                    let rate = &mut rates[r.mate * 94 + r.qual[i + j] as usize];
+                    *rate = [rate[0] + (b != seq[at]) as u64, rate[1] + 1];
                     if r.qual[i + j] >= super::flaws::GOOD {
                         half.good[at - r.start] = true;
                         if b != seq[at] { half.wrong.push((at, b)) }
@@ -367,7 +392,9 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     }
 
     data.close();
-    let mut few = std::mem::replace(&mut lesson.few, vec![0.0; 4 * cycles]);
+    let mut few = std::mem::replace(&mut lesson.few, vec![0.0; 2 * GROUPS * cycles]);
+    let (numbers, mut beyond) = (lesson.numbers.to_vec(), std::mem::take(&mut lesson.beyond));
+    let dark = if beyond.iter().sum::<f32>() < 1000.0 { Vec::new() } else { beyond.iter_mut().for_each(|x| *x += 1.0); beyond.chunks_mut(4).for_each(normalise); beyond };
     let ends = lesson.ends;
     let mut made = Made::of(&data, effort);
     let net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + super::MORE, EXTRAS, k, ROUNDS, |share, loss| {
@@ -389,13 +416,20 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         unseen.close();
         made.unseen = Some(net.test(&unseen));
     }
-    let flaws = shared.learn(&clear);
+    let mut flaws = shared.learn(&clear);
+    super::flaws::limit(&mut flaws, &rates);
+    if std::env::var_os("MIMIK_LOSS").is_some() {
+        let share = |m: usize| { let x: Vec<f32> = (0..CLEAN).map(|c| classes[m * LEVELS * CLEAN..(m + 1) * LEVELS * CLEAN].iter().skip(c).step_by(CLEAN).sum()).collect(); let all: f32 = x.iter().sum(); x.iter().map(|x| x / all).collect::<Vec<_>>() };
+        eprintln!("flaws per million {:.0} of {:.0?}, classes of errors {:.4?} {:.4?}, numbers {numbers:.0?}", flaws.iter().sum::<f32>() * 2.5e5, flaws.iter().map(|x| x * 1e6).collect::<Vec<_>>(), share(0), share(1));
+    }
     let own = {
         let flawed = 1.0 - (-flaws.iter().map(|&x| x as f64).sum::<f64>() / 4.0 * cycles as f64).exp();
-        few.chunks_mut(2 * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
+        few.chunks_mut(GROUPS * cycles).zip(classes.chunks(LEVELS * CLEAN)).flat_map(|(few, classes)| {
             let reads = [0, 1, 2].map(|k| classes.iter().skip(k).step_by(CLEAN).map(|&x| x as f64).sum());
-            let (one, two) = few.split_at_mut(cycles);
-            super::flaws::own([one, two], reads, flawed)
+            let (one, two) = few[..2 * cycles].split_at_mut(cycles);
+            let mut out = super::flaws::own([one, two], reads, flawed);
+            out.resize(GROUPS * cycles, 1.0);
+            out
         }).collect()
     };
     classes.chunks_mut(CLEAN).for_each(normalise);
@@ -449,6 +483,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         exact: true,
         pairs: pairs.into_flattened(),
         suits,
+        numbers,
+        dark,
         cuts: cuts.learn(),
         own,
         last: vec![1.0; 4],
@@ -512,14 +548,21 @@ fn tail(r: &Read, seen: &mut [[u32; 4]]) {
     }
 }
 
-/// The most common base at every place seen in enough reads, or None when even the start of an adapter is unclear.
-fn consensus(seen: &[[u32; 4]]) -> Option<Vec<u8>> {
+/// The most common base at every place seen in enough reads, or None when even the start of an adapter is unclear. Where the machine
+/// has nothing more to read, no base is as common as in the adapter. This tells whether such places were seen, and they are left out.
+fn consensus(seen: &[[u32; 4]]) -> Option<(Vec<u8>, bool)> {
     let enough = seen.iter().take_while(|n| n.iter().sum::<u32>() >= 20);
     let best: Vec<(u32, u8, bool)> = enough.map(|n| {
         let (i, &x) = n.iter().enumerate().max_by_key(|x| (x.1, 3 - x.0)).unwrap();
         (x, b"ACGT"[i], x * 2 > n.iter().sum())
     }).collect();
-    (best.len() >= 12 && best[..12].iter().all(|b| b.2)).then(|| best.iter().map(|b| b.1).collect())
+    (best.len() >= 12 && best[..12].iter().all(|b| b.2)).then(|| {
+        let share: Vec<f64> = best.iter().zip(seen).map(|(b, n)| b.0 as f64 / n.iter().sum::<u32>() as f64).collect();
+        let clear = 0.8 * share[..12].iter().sum::<f64>() / 12.0;
+        let end = share.iter().rposition(|&s| s >= clear).unwrap_or(0) + 1;
+        let dark = end >= 12 && end + 5 <= best.len();
+        (best[..if dark { end } else { best.len() }].iter().map(|b| b.1).collect(), dark)
+    })
 }
 
 /// First cycle of a clipped read end of low quality that still resembles the reference, or the length of the read. Other
@@ -693,7 +736,17 @@ mod tests {
         assert_eq!(consensus(&seen), None);
         tail(&one, &mut seen);
         tail(&two, &mut seen);
-        assert_eq!(consensus(&seen).unwrap(), adapter);
+        assert_eq!(consensus(&seen).unwrap(), (adapter.to_vec(), false));
+        // Beyond an adapter of 14 bases the machine writes A three times out of eight, which is no adapter.
+        let clear = |b: usize| { let mut n = [1; 4]; n[b] = 97; n };
+        let mut places: Vec<[u32; 4]> = b"AGATCGGAAGAGCA".iter().map(|&b| clear(code(b))).collect();
+        assert_eq!(consensus(&places).unwrap(), (b"AGATCGGAAGAGCA".to_vec(), false));
+        places.extend([[75, 10, 5, 10], [60, 15, 10, 15], [40, 20, 20, 20], [38, 20, 21, 21], [37, 21, 21, 21]]);
+        assert_eq!(consensus(&places).unwrap(), (b"AGATCGGAAGAGCA".to_vec(), true));
+        // Other machines write G where they see nothing, as surely as the adapter.
+        places.truncate(14);
+        places.extend([clear(2); 9]);
+        assert_eq!(consensus(&places).unwrap(), (b"AGATCGGAAGAGCAGGGGGGGGG".to_vec(), false));
         // A long fragment adds nothing, and bases without a majority are no adapter.
         tail(&Read { template: 30, ..one }, &mut seen);
         assert_eq!(seen[0].iter().sum::<u32>(), 20);
