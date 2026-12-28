@@ -262,10 +262,10 @@ GLANCE = {True: 3000, False: 60}   # spots that tell the machine
 
 def fetch(row, folder, paired, glance=False):
     """Spots from the middle of a run, away from the edge of the flow cell where files begin."""
-    if "url" in row:
-        # A quality of a nanopore read takes about five bits and a base two.
-        return [pores(row, folder, 300_000 if glance else int(0.9 * min(BASES[0] * row["size"], BASES[1])))]
-    if glance:
+    if glance and "url" in row:
+        # A few reads tell whether the archive has the run. Its basecaller is known from the file of the laboratory.
+        most = 40
+    elif glance:
         most = GLANCE[paired]
     elif paired:
         most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
@@ -278,6 +278,9 @@ def fetch(row, folder, paired, glance=False):
         done = subprocess.run([str(dump), "--split-3", "--origfmt", "-N", str(first), "-X", str(first + most - 1), "-O", str(folder), row["run"]], capture_output=True, text=True)
         if done.returncode == 0:
             break
+        if "url" in row and "failed to resolve accession" in done.stderr:
+            # A quality of a nanopore read takes about five bits and a base two.
+            return [pores(row, folder, 300_000 if glance else int(0.9 * min(BASES[0] * row["size"], BASES[1])))]
         time.sleep(20 * (i + 1))
     else:
         raise OSError(f"{row['run']} could not be downloaded: {done.stderr[-200:]}")

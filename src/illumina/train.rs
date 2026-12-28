@@ -560,10 +560,7 @@ fn adjust(lift: &mut [f32; 2], tilt: &mut [f32], real: &[u64], written: &[u64]) 
         for (x, f) in real[rows][k..].iter_mut().zip(flaws) { *x = x.saturating_sub((*f as f64 * share).round() as u64) }
     }
     let real = &real[..];
-    for (s, tilt) in tilt.chunks_mut(k).enumerate() {
-        // Two half steps. Where the network is sure of a quality its share follows a factor only slowly, so nothing swings back.
-        for _ in 0..2 { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
-    }
+    for (s, tilt) in tilt.chunks_mut(k).enumerate() { steer(tilt, &real[s * k..][..k], &written[s * k..][..k]) }
     for (part, lift) in lift.iter_mut().enumerate() {
         let sums = |x: &[u64]| [slot(part == 1, false), slot(part == 1, true)].map(|s| x[s * k..][..k].iter().sum::<u64>());
         let mut odds = [1.0, *lift];

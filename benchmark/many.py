@@ -4,7 +4,7 @@ many.py train PROFILE KIND            data/train/PROFILE-KIND-many: pieces of th
 many.py write PROFILE KIND LABEL MODEL [vary]   reads of a model on the genome of every validation run
 many.py judge PROFILE KIND LABEL ...  is a simulated run as close to a real one as another real run is?
 
-Runs count in the order of the draw. The first VALID of a kind are for validation, the others for training.
+Runs count in the order of the draw. The first VALID of a kind are for validation, but at most half of them, the others for training.
 
 The question has to be asked across genomes, as no two runs share one. For two real runs i and j, a classifier learns to tell
 reads of i from reads of j. Then simulated reads take the place of j, on the genome of j. Both times the genomes are the same two,
@@ -55,7 +55,8 @@ def usable(profile, kind, part="open"):
 
 def parts(profile, kind):
     runs = usable(profile, kind)
-    return runs[VALID:], runs[:VALID]
+    first = min(VALID, len(runs) // 2)
+    return runs[first:], runs[:first]
 
 
 def home(run):
