@@ -85,7 +85,7 @@ A run can have several reasons. What this showed:
 * **Ten runs filed as HiSeq 2500 were written by a MiSeq.** Their read names are gone, but a MiSeq hardly ever gives a quality of 40 or
   more, and a HiSeq does so all the time. All runs that kept the name of a MiSeq fail this rule and no run with the name of a HiSeq does. With
   them the new HiSeq model was no better than the old one, without them it is. No such run was in the first final test.
-* **ONT runs with a genome of their own sample are rare.** Seven for SUP and three for HAC in the whole archive.
+* **ONT runs with a genome of their own sample are rare.** Only seven studies for SUP and three for HAC have one.
 * **The ONT SUP model had seen showcase runs only.** Its cells hold 0.08% errors, those of three other laboratories 0.2 to 1.1%.
 * **Leftover adapter is no fact about the machine.** Laboratories trim long reads or do not, so clipped ends are left out when runs are compared.
 
@@ -107,7 +107,7 @@ The cells of long reads agree with each other in length, errors and promised acc
 * Runs of the NextSeq and NovaSeq X were called cut although the software of the machine removes adapters by itself.
 * The last base of a read was treated like any other. It is wrong in up to 30% of MiSeq reads and then mostly repeats the one before.
 * Reads that should have had no error still got one now and then, because the corrections after training multiplied a small chance. Reads from
-  short fragments were given the errors of whole reads. Together this wrote twice as many reads with a single error as real runs have there.
+  short fragments were given the errors of whole reads: about 1.0 in 1,000 bases, where real runs have 0.3 to 0.6.
 * The classifier does not see at which letter of a read an error or a quality stands. The first ten letters alone told MiSeq reads of Mimik from
   real ones at 0.62, where 0.5 is chance. After the corrections it is 0.51 to 0.52.
 * 16 runs of the NovaSeq X were refused as cut at first. Only their adapters had been trimmed, so they are of use.
