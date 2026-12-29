@@ -109,4 +109,6 @@ Models trained from 27 December 2026 on also write what happens rarely, as often
 
 ## Licence
 
-The code is under the [MIT licence](LICENSE). Sequencing data and models trained on them keep the terms of the data. The Oxford Nanopore benchmark reads are CC BY-NC 4.0: credit them and do not use them commercially.
+The code is under the [MIT licence](LICENSE).
+
+**The models `ont-r10-sup` and `ont-r10-hac` are not. They are CC BY-NC 4.0: no commercial use, and credit to Oxford Nanopore Technologies**, whose open data they learned from. The other models keep the terms of their public sources. [data/models/LICENSE.md](data/models/LICENSE.md) lists all of them. Sequencing data that the benchmark downloads keep their own terms too.

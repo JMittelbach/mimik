@@ -90,3 +90,4 @@ art_modern-log.d/
 !data/models/
 data/models/*
 !data/models/*.mimik
+!data/models/LICENSE.md
