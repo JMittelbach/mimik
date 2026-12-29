@@ -44,6 +44,9 @@ class Judging(unittest.TestCase):
             with mock.patch.object(many.gather, "book", lambda: {"ont-r10-sup": dict(runs=first + late)}):
                 a, b = many.parts("ont-r10-sup", "whole scale")
             self.assertEqual((a[:4], b[:3]), (learn, valid))
+            leaf = row(200, lab="y", plastid=True)
+            with mock.patch.object(many.gather, "book", lambda: {"ont-r10-sup": dict(runs=first + [leaf] + late)}):
+                self.assertEqual(many.parts("ont-r10-sup", "whole scale"), (a[:1] + [leaf] + a[1:], b))
             self.assertEqual(([r["run"] for r in b[3:]], [r["run"] for r in a[4:]]), ([f"R{101 + k}" for k in range(more)], [f"R{101 + k}" for k in range(more, n)]))
 
     def test_only_whole_reads_of_one_length_are_compared(self):

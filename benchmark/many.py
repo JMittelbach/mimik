@@ -73,10 +73,10 @@ def usable(profile, kind, part="open"):
 
 def parts(profile, kind):
     """Runs for training and for validation. Those with a laboratory in their record come from the third draw. A run that a finished final
-    test has opened can test nothing any more, so it may teach."""
-    learn, valid = [r for r in usable(profile, kind, "sealed") if r.get("tested")], []
+    test has opened can test nothing any more, so it may teach. Chloroplasts only teach, as few reads come from them."""
+    learn, valid = [r for r in usable(profile, kind, "sealed") if r.get("tested")] + [r for r in usable(profile, kind) if r.get("plastid")], []
     for late in (False, True):
-        runs = [r for r in usable(profile, kind) if ("lab" in r) == late]
+        runs = [r for r in usable(profile, kind) if ("lab" in r) == late and not r.get("plastid")]
         first = min(VALID - len(valid), len(runs) // 2)
         learn, valid = learn + runs[first:], valid + runs[:first]
     return learn, valid

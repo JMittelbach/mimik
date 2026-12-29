@@ -86,16 +86,30 @@ class Draw(unittest.TestCase):
         rng = np.random.default_rng(3)
         leaf, rest = ("".join("ACGT"[k] for k in rng.integers(0, 4, n)) for n in (60_000, 400_000))
         record = lambda name, s: f"@{name} more\n{s}\n+\n{'I' * len(s)}\n"
-        inside = [record(f"in{k}", (leaf + leaf)[a:a + 3000]) for k, a in enumerate(rng.integers(0, 60_000, 250))]     # some cross the place where the circle was cut
-        outside = [record(f"out{k}", rest[a:a + 3000]) for k, a in enumerate(rng.integers(0, 390_000, 700))] + [record(f"half{k}", leaf[a:a + 1500] + rest[a:a + 1500]) for k, a in enumerate(rng.integers(0, 50_000, 50))]
+        inside = [record(f"in{k}", leaf[a:a + 3000]) for k, a in enumerate(rng.integers(0, 57_000, 250))]
+        outside = [record(f"across{k}", (leaf + leaf)[a:a + 3000]) for k, a in enumerate(rng.integers(57_800, 59_200, 10))] + [record(f"out{k}", rest[a:a + 3000]) for k, a in enumerate(rng.integers(0, 390_000, 700))] + [record(f"half{k}", leaf[a:a + 1500] + rest[a:a + 1500]) for k, a in enumerate(rng.integers(0, 50_000, 50))]
         with tempfile.TemporaryDirectory() as folder:
             reads = Path(folder) / "r.fastq"
             reads.write_text("".join(outside + inside))
-            self.assertEqual(gather.belonging(reads, f">leaf\n{leaf}\n", Path(folder)), 0.25)
+            self.assertEqual(gather.belonging(reads, f">leaf\n{leaf}\n", Path(folder)), round(250 / 1010, 4))
             self.assertEqual(reads.read_text(), "".join(inside))
-            reads.write_text("".join(outside + inside[:100]))
+            reads.write_text("".join(outside + inside[:190]))
             with self.assertRaises(LookupError):
                 gather.belonging(reads, f">leaf\n{leaf}\n", Path(folder))
+
+    def test_what_a_chloroplast_holds_twice_stays_known(self):
+        rng, back = np.random.default_rng(5), str.maketrans("ACGT", "TGCA")
+        large, twice, small = ("".join("ACGT"[k] for k in rng.integers(0, 4, n)) for n in (30_000, 12_000, 8_000))
+        leaf = large + twice + small + twice.translate(back)[::-1]
+        near = "".join("ACGT"["ACGT".index(c) - 1] if k % 997 == 500 else c for k, c in enumerate(leaf))
+        reads = "".join(f"@r{k}\n{leaf[a:a + 3000]}\n+\n{'I' * 3000}\n" for k, a in enumerate(rng.integers(0, len(leaf) - 3000, 800)))
+        for sure, unknown in ((0, False), (20, True)):
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(gather, "sequence", return_value=f">leaf\n{near}\n"):
+                (Path(folder) / "r.fastq").write_text(reads)
+                got = "".join(gather.corrected(["x"], Path(folder), Path(folder) / "r.fastq", sure=sure).split("\n")[1:])
+            self.assertEqual(got.count("N") > 10_000, unknown)
+            if not unknown:
+                self.assertEqual(got[1000:-1000], leaf[1000:-1000])     # the ends are hardly covered
 
     def test_what_is_written_about_an_experiment(self):
         text = """<EXPERIMENT_PACKAGE><EXPERIMENT><TITLE>WGS of a yeast</TITLE><DESIGN><DESIGN_DESCRIPTION>Dorado 0.8.1 SUP</DESIGN_DESCRIPTION><LIBRARY_DESCRIPTOR><LIBRARY_NAME>Y1</LIBRARY_NAME><LIBRARY_SELECTION>RANDOM</LIBRARY_SELECTION></LIBRARY_DESCRIPTOR></DESIGN></EXPERIMENT>

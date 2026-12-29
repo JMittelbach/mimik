@@ -401,20 +401,20 @@ def sequence(accession):
 
 
 def belonging(reads, text, folder):
-    """Leaves only the reads that belong to a small part of the genome from end to end, and says how many of all did."""
+    """Leaves only the reads that belong to a small part of the genome from end to end, and says how many of all did. Those across the
+    ends of its circle go too, as do long ones of the other form of a chloroplast, whose small half is turned around."""
     (folder / "part.fa").write_text(text)
     hits = subprocess.run(["minimap2", "-t", "4", "-cx", "map-ont", "--secondary=no", "part.fa", reads.name], cwd=folder, capture_output=True, text=True, check=True).stdout
-    spans = defaultdict(lambda: [10**9, 0, 0])
+    spans = defaultdict(float)
     for x in (line.split("\t") for line in hits.splitlines()):
-        a, b, n = spans[x[0]][0], spans[x[0]][1], int(x[1])
-        spans[x[0]] = [min(a, int(x[2])), max(b, int(x[3])), n]
+        spans[x[0]] = max(spans[x[0]], (int(x[3]) - int(x[2])) / int(x[1]))
     lines = reads.read_text().split("\n")
     records = ["\n".join(lines[i:i + 4]) + "\n" for i in range(0, len(lines) - 3, 4)]
-    # A circle is written as a line, so a read may lie on both of its ends.
-    mine = [r for r in records if (s := spans.get(r[1:].split(None, 1)[0])) and s[1] - s[0] >= 0.9 * s[2]]
+    mine = [r for r in records if spans.get(r[1:].split(None, 1)[0], 0) >= 0.9]
     reads.write_text("".join(mine))
-    if len(mine) < 200:
-        raise LookupError(f"only {len(mine)} of {len(records)} reads come from chloroplasts")
+    deep = sum(len(r.split("\n", 2)[1]) for r in mine) / sum(len(x) for x in text.split("\n") if not x.startswith(">"))
+    if deep < 10:  # no genome is read less deeply
+        raise LookupError(f"{len(mine)} of {len(records)} reads come from chloroplasts and cover their genome {deep:.0f} times")
     return round(len(mine) / len(records), 4)
 
 
@@ -422,14 +422,15 @@ def reference(row, folder, reads=None):
     """The genome of the sample, or that of its closest relative, corrected by the reads."""
     path = folder / "ref.fa"
     if not path.exists():
-        path.write_text(sequence(row["genome"]) if "genome" in row else corrected(row["genomes"], folder, reads))
+        path.write_text(sequence(row["genome"]) if "genome" in row else corrected(row["genomes"], folder, reads, sure=0 if row.get("plastid") else 20))
     with pysam.FastxFile(str(path)) as f:
         return {r.name: r.sequence for r in f}
 
 
-def corrected(near, folder, reads, rounds=3):
+def corrected(near, folder, reads, rounds=3, sure=20):
     """The relative that most bases of some reads agree with, with the letters that the reads of this sample show. What they do not
-    cover becomes unknown. Errors that most reads share would be hidden, but strains differ in far more places than that."""
+    cover becomes unknown. Errors that most reads share would be hidden, but strains differ in far more places than that. Chloroplasts
+    hold a sixth of their genome twice, letter by letter, so there it does not matter which of both a read belongs to."""
     known, best = folder / "near.fa", (-1, "")
     some = folder / "some.fastq"
     with reads.open() as f, some.open("w") as out:
@@ -444,7 +445,7 @@ def corrected(near, folder, reads, rounds=3):
         maps = subprocess.run(["minimap2", "-t", "4", "-ax", "map-ont", "--secondary=no", known.name, reads.name], cwd=folder, capture_output=True, check=True).stdout
         subprocess.run(["samtools", "sort", "-m", "256M", "-o", "near.bam", "-"], cwd=folder, input=maps, capture_output=True, check=True)
         pysam.index(str(folder / "near.bam"))
-        done = subprocess.run(["samtools", "consensus", "-a", "--config", "r10.4_sup", "--min-MQ", "20", "--show-del", "no", "--show-ins", "yes", "near.bam"], cwd=folder, capture_output=True, text=True, check=True)
+        done = subprocess.run(["samtools", "consensus", "-a", "--config", "r10.4_sup", "--min-MQ", str(sure), "--show-del", "no", "--show-ins", "yes", "near.bam"], cwd=folder, capture_output=True, text=True, check=True)
         best = 0, plain(done.stdout)
     return best[1]
 
