@@ -70,19 +70,17 @@
   },
   "revio-hifi": {
     "instrument": "Revio",
-    "chemistry": "binding 102-739-100, sequencing 102-118-800",
-    "basecaller": "5.0",
-    "reads_from": "human, four SMRT cells: m84039_230928_220759_s4, m84039_231006_220627_s2, m84059_240304_183205_s3, m84059_240304_203144_s4",
-    "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common, so variant callers report more false indels than with real reads. Dense clusters of errors are too rare. Best of three training seeds by the loss on a validation run."
+    "chemistry": "HiFi, any library",
+    "reads_from": "half human, four SMRT cells: m84039_230928_220759_s4, m84039_231006_220627_s2, m84059_240304_183205_s3, m84059_240304_203144_s4, half 14 runs of microbes, each from another study and held against the genome of its own sample: SRR40515488, SRR36863481, SRR37901017, SRR35316131, SRR35387635, SRR34660033, SRR40604288, SRR39332520, SRR29688561, SRR38850237, SRR35295969, SRR30918162, SRR32255271, SRR34288659",
+    "licence": "public GIAB reference data, acknowledge NIST, and public in the Sequence Read Archive",
+    "limits": "The model writes the average of many laboratories, --vary-run a run of its own."
   },
   "sequel2-hifi": {
-    "instrument": "Sequel II",
-    "chemistry": "101-644-500, library of 11 kb",
-    "basecaller": "5.0.0",
-    "reads_from": "GIAB HG005, four SMRT cells: m64011_190322_203904, m64011_190324_024600, m64011_190410_223303, m64013_190327_045517",
-    "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common. For libraries of 15 to 20 kb use sequel2-hifi-20kb. Best of three training seeds by the loss on a validation run."
+    "instrument": "Sequel II and IIe",
+    "chemistry": "HiFi, any library",
+    "reads_from": "23 runs of microbes, each from another study and held against the genome of its own sample: SRR15345381, SRR26473136, SRR35898010, SRR35310066, SRR25608256, SRR28785304, SRR25991521, SRR30162148, ERR12742679, SRR33468291, SRR27458461, SRR30742838, SRR38673298, SRR30814234, SRR31609072, SRR28560684, SRR28961922, SRR23280353, SRR26961106, SRR32326504, SRR32076116, SRR41029254, ERR14041884",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "The model writes the average of many laboratories, --vary-run a run of its own. Learned from microbes only. For human libraries of 15 to 20 kb like those of NIST (Genome in a Bottle) use sequel2-hifi-20kb."
   },
   "sequel2-hifi-20kb": {
     "instrument": "Sequel II",
@@ -90,6 +88,6 @@
     "basecaller": "5.0.0",
     "reads_from": "GIAB HG005, five SMRT cells: m64017_200730_190124, m64017_200801_011415, m64017_200802_073944, m64109_200304_195708, m64109_200309_192110",
     "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Lone, confident wrong bases are too common. Best of three training seeds by the loss on a validation run."
+    "limits": "Learned from one library of one laboratory, and far from reads of others, for which there is sequel2-hifi. Lone, confident wrong bases are too common. Best of three training seeds by the loss on a validation run."
   }
 }

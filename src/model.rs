@@ -49,6 +49,9 @@ pub struct Made {
     /// Pieces of reads that they lie in, with the length that a tenth, half and nine tenths of them do not exceed.
     pub pieces: u64,
     pub lengths: [u32; 3],
+    /// The model that the network started from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     /// Mean loss of errors and of qualities, by quality, on reads of a run that took no part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unseen: Option<[f64; 2]>,
@@ -61,6 +64,7 @@ impl Made {
         let at = |share: f64| n.get((share * n.len() as f64) as usize).copied().unwrap_or(0);
         Made {
             seed: effort.seed, budget: effort.budget, guided: effort.guided, unseen: None,
+            start: effort.start.as_ref().map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()),
             places: n.iter().map(|&x| x as u64).sum(), certain: data.ticks.iter().filter(|t| t.known).count() as u64,
             pieces: n.len() as u64, lengths: [at(0.1), at(0.5), at(0.9)],
         }
@@ -225,6 +229,29 @@ fn tables<'de, D: Deserializer<'de>>(platform: &str, d: D) -> std::result::Resul
         "nanopore" => Long::deserialize(d).map(Profile::Nanopore),
         _ => Err(D::Error::custom(format!("unknown platform {platform}"))),
     }
+}
+
+/// The model that a training starts from, if one was asked for. It has to know the qualities of the reads. `used` counts their bases.
+pub fn start(effort: &Effort, platform: &str, used: &[u64; 94]) -> Result<Option<Profile>> {
+    let Some(path) = &effort.start else { return Ok(None) };
+    let profile = Model::load(path)?.profile;
+    let unfit = |cause: &str| Problem::new("Cannot start from this model").fact("Model", path.display()).cause(cause);
+    let (name, values) = match &profile { Profile::Illumina(m) => ("illumina", &m.alphabet), Profile::Pacbio(m) => ("pacbio", &m.alphabet), Profile::Nanopore(m) => ("nanopore", &m.alphabet) };
+    if name != platform {
+        return Err(unfit("it is for another platform").fact("Reads", platform).fact("Learned from", name).advice("Start from a model of the same platform, or leave out --start.").into());
+    }
+    let strange: u64 = (0..94).filter(|&q| !values.contains(&q)).map(|q| used[q as usize]).sum();
+    if strange * 100 > used.iter().sum::<u64>() {
+        let list = |x: &mut dyn Iterator<Item = u8>| { let x: Vec<u8> = x.collect(); if x.len() > 8 { format!("{} values from {} to {}", x.len(), x[0], x[x.len() - 1]) } else { x.iter().map(u8::to_string).collect::<Vec<_>>().join(", ") } };
+        return Err(unfit("its base qualities are not those of the reads").fact("In the reads", list(&mut (0..94).filter(|&q| used[q as usize] > 0))).fact("In the model", list(&mut values.iter().copied()))
+            .advice("Start from a model of the same machine and software, or leave out --start.").into());
+    }
+    Ok(Some(profile))
+}
+
+/// How much more often than the network says a quality is written before anything was corrected. One that no read holds hardly ever is.
+pub fn untilted(alphabet: &[u8], used: &[u64; 94], rows: usize) -> Vec<f32> {
+    (0..rows).flat_map(|_| alphabet.iter().map(|&q| if used[q as usize] > 0 { 1.0 } else { 1e-30 })).collect()
 }
 
 /// Whether these are different Phred values in rising order.

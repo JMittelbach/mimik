@@ -467,6 +467,21 @@ impl<const H: usize> Net<H> {
         Net { entries, extras, values, weights: weights.into() }
     }
 
+    /// A copy with other tables. Row `i` of its tick table is row `from(i)` of this one. Rows that this one lacks say nothing.
+    pub fn with_rows(&self, entries: usize, extras: usize, from: impl Fn(usize) -> usize) -> Self {
+        let (old, new) = (layout::<H>(self.entries, self.extras, self.values), layout::<H>(entries, extras, self.values));
+        let mut weights = vec![0f32; new.end];
+        let mut copy = |at: usize, i: usize, x: &[f32]| weights[at + i * x.len()..][..x.len()].copy_from_slice(x);
+        for (i, j) in (0..entries).map(|i| (i, from(i))).filter(|x| x.1 < self.entries) {
+            copy(new.gate, i, self.row(old.gate, j, Self::G));
+            copy(new.skip, i, self.row(old.skip, j, Self::M));
+            copy(new.risk, i, self.row(old.risk, j, Self::M));
+        }
+        for i in 0..extras.min(self.extras) { copy(new.extra, i, self.row(old.extra, i, Self::M)) }
+        weights[new.turn..].copy_from_slice(&self.weights[old.turn..]);
+        Net { entries, extras, values: self.values, weights: weights.into() }
+    }
+
     fn row(&self, at: usize, i: usize, n: usize) -> &[f32] {
         &self.weights[at + i * n..][..n]
     }
@@ -701,9 +716,14 @@ impl<const H: usize> Net<H> {
     }
 
     /// Fits a network by gradient descent with moment estimates (Adam) and a rate that falls to 2%.
-    pub fn train(data: &Data, seed: u64, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(f64, Option<[f64; 2]>)) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn train(data: &Data, start: Option<Self>, seed: u64, entries: usize, extras: usize, values: usize, rounds: usize, mut report: impl FnMut(f64, Option<[f64; 2]>)) -> Self {
         let mut rng = Rng::new(seed, 0);
         let mut net = Net::new(entries, extras, values, &mut rng);
+        if let Some(start) = start {
+            assert!((start.entries, start.extras, start.values) == (entries, extras, values), "a network of another shape");
+            net = start;
+        }
         let size = net.weights.len();
         let (mut m, mut v) = (vec![0f32; size], vec![0f32; size]);
         let mut grads = vec![vec![0f32; size]; GROUPS];
@@ -860,6 +880,21 @@ mod tests {
     }
 
     #[test]
+    fn other_tables_keep_what_was_learned() {
+        let net = Net::<32>::new(44, 8, 4, &mut Rng::new(8, 0));
+        // Two rows more in the middle, which repeat the one before, and three at the end that nobody knows.
+        let new = net.with_rows(49, 9, |i| if i < 20 { i } else { (i - 2).max(19) });
+        let (a, b) = (layout::<32>(44, 8, 4), layout::<32>(49, 9, 4));
+        assert_eq!(new.weights.len(), b.end);
+        for (old, now, n) in [(a.gate, b.gate, Net::<32>::G), (a.skip, b.skip, Net::<32>::M), (a.risk, b.risk, Net::<32>::M)] {
+            for (i, j) in [(0, 0), (19, 19), (20, 19), (21, 19), (22, 20), (45, 43)] { assert_eq!(new.row(now, i, n), net.row(old, j, n), "row {i}") }
+            assert!((46..49).all(|i| new.row(now, i, n).iter().all(|&x| x == 0.0)));
+        }
+        assert!(new.row(b.extra, 7, Net::<32>::M) == net.row(a.extra, 7, Net::<32>::M) && new.row(b.extra, 8, Net::<32>::M).iter().all(|&x| x == 0.0));
+        assert_eq!(new.weights[b.turn..], net.weights[a.turn..]);
+    }
+
+    #[test]
     fn gradient_matches_small_changes() {
         let mut rng = Rng::new(8, 0);
         let data = toy(&mut rng, 3, 40);
@@ -889,7 +924,7 @@ mod tests {
     fn learns_memory_and_writes_what_it_scores() {
         let mut rng = Rng::new(9, 0);
         let data = toy(&mut rng, 400, 60);
-        let net = Net::<32>::train(&data, 1, 44, 8, 4, 100, |_, _| {});
+        let net = Net::<32>::train(&data, None, 1, 44, 8, 4, 100, |_, _| {});
         let [_, quality] = net.test(&data);
         // Repeats at 90% plus a quarter of the rest leave 0.35 nats, four equal values would cost 1.39.
         assert!(quality < 0.45, "{quality}");

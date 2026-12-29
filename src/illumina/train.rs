@@ -13,7 +13,7 @@ use crate::site::{self, Agreement, SPREADS};
 use crate::tiles::{Marks, Tile, Tiles, TILE};
 use crate::uneven::{self, Middles};
 use crate::problem::Problem;
-use crate::model::{nearest, Made};
+use crate::model::{nearest, untilted, Made};
 use crate::{Effort, Report, Result};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use std::collections::HashMap;
@@ -248,7 +248,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let adapter = found.map(|x| x.0);
     let cut = [0, 1].map(|m| called.get(&(m, cycles)).is_some_and(|x| trimmed(x, code(adapter[m][0]))));
 
-    let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize] > 0).collect();
+    let start = match crate::model::start(effort, "illumina", &used)? { Some(crate::model::Profile::Illumina(m)) => Some(m), _ => None };
+    let alphabet: Vec<u8> = start.as_ref().map_or_else(|| (0..94).filter(|&q| used[q as usize] > 0).collect(), |m| m.alphabet.clone());
     let sure = super::flaws::good(&used);
     let k = alphabet.len();
     let index = nearest(&alphabet);
@@ -411,7 +412,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         Ok(())
     })?;
     if chance.iter().sum::<f64>() < 1e6 {
-        return Err(Problem::new("Too little sequence is covered well enough").file(bam).fact("Needed", format!("{MIN_DEPTH}x, to tell errors from variants")).advice("Use a deeper BAM, or cut it down to a region that is covered well.").into());
+        return Err(Problem::new("Too little sequence is covered well enough").file(bam).fact("Needed", format!("1 million bases of reads in places of {MIN_DEPTH}x or more, to tell errors from variants")).advice("Use a deeper BAM, or cut it down to a region that is covered well.").into());
     }
     if insert.iter().sum::<f32>() < 1000.0 {
         return Err(Problem::new("Too few read pairs to learn fragment lengths").file(bam).fact("Needed", "1,000 pairs that face each other").advice("Use a BAM of paired reads with more complete pairs.").into());
@@ -423,7 +424,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     let dark = if beyond.iter().sum::<f32>() < 1000.0 { Vec::new() } else { beyond.iter_mut().for_each(|x| *x += 1.0); beyond.chunks_mut(4).for_each(normalise); beyond };
     let ends = lesson.ends;
     let mut made = Made::of(&data, effort);
-    let net = Net::train(&data, effort.seed, entries(cycles, k) + STATES + super::MORE, EXTRAS, k, ROUNDS, |share, loss| {
+    let net = Net::train(&data, start.map(|m| super::adapted(&m, cycles)), effort.seed, entries(cycles, k) + STATES + super::MORE, EXTRAS, k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
@@ -500,7 +501,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         uneven,
         site: [0.0; SPREADS],
         lift: [1.0; 2],
-        tilt: vec![1.0; SLOTS * k],
+        tilt: untilted(&alphabet, &used, SLOTS),
         level: pair,
         clean: classes,
         fall,

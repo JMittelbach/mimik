@@ -71,6 +71,9 @@ enum Command {
         /// How much the network learns from, times the usual amount. Time and memory grow with it
         #[arg(long, default_value = "1", value_parser = budget)]
         budget: f64,
+        /// A .mimik file of the same kind of machine to start from instead of from nothing. Few reads then teach much more
+        #[arg(long, value_name = "MODEL")]
+        start: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -178,7 +181,7 @@ fn publish(files: Vec<Pending>) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Train { reference, bam, platform, output, seed, budget, common } => train(&reference, &bam, platform, output, Effort { seed, budget, ..Default::default() }, &common),
+        Command::Train { reference, bam, platform, output, seed, budget, start, common } => train(&reference, &bam, platform, output, Effort { seed, budget, start, ..Default::default() }, &common),
         Command::Dna { reference, model, coverage, output, read_length, seed, vary_run, common } => dna(&reference, &model, coverage, &output, Wish { read_length, seed, vary_run }, &common),
         Command::Models { info } => {
             let text = match info { Some(which) => catalog::info(&which)?, None => catalog::list()? };

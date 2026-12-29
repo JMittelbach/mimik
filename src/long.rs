@@ -8,7 +8,7 @@ use crate::bam::{info, mean, normalise, part, scan, split, Read};
 use crate::engine::{self, compress, Block, Genome, Out, Place, Totals};
 use crate::fasta::{code, complement, gc_percent, masks_variants, Contig};
 use crate::memory;
-use crate::model::{alphabet, chances, drawable, nearest, Made};
+use crate::model::{alphabet, chances, drawable, nearest, untilted, Made, Profile};
 use crate::net::{draw, wide, Data, Mark, Net, State, Tick, EXTRA, NONE, PAD, PARTS, ROWS, SKIP, WIDTH, steer};
 use crate::repeat;
 use crate::rng::{Alias, Rng};
@@ -792,7 +792,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     // Pass one finds read lengths, qualities and the read quality that marks the better 60%.
     let mut means = vec![0u64; 94 * 64];
     let mut lengths: Vec<u32> = Vec::new();
-    let mut used = [false; 94];
+    let mut used = [0u64; 94];
     let (mut aligned, mut worst) = (0f64, 0f64);
     scan(bam, reference, false, |x| report("Checking alignments", x), |r| {
         if r.hard { return Ok(()) }
@@ -801,7 +801,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
             aligned += r.seq.len() as f64;
             means[(usual(r) * 64.0) as usize] += 1;
             worst = worst.max(promised(r.qual.iter().copied()));
-            r.qual.iter().for_each(|&q| used[(q as usize).min(93)] = true);
+            r.qual.iter().for_each(|&q| used[(q as usize).min(93)] += 1);
         }
         Ok(())
     })?;
@@ -809,7 +809,8 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     if total < 200 {
         return Err(Problem::new("Too few reads to learn from").file(bam).fact("Usable", format!("{total} long reads")).fact("Needed", 200).advice("Use a BAM with more primary alignments of mapping quality 20 or more.").into());
     }
-    let alphabet: Vec<u8> = (0..94).filter(|&q| used[q as usize]).collect();
+    let start = match crate::model::start(effort, if guided { "nanopore" } else { "pacbio" }, &used)? { Some(Profile::Nanopore(m) | Profile::Pacbio(m)) => Some(m), _ => None };
+    let alphabet: Vec<u8> = start.as_ref().map_or_else(|| (0..94).filter(|&q| used[q as usize] > 0).collect(), |m| m.alphabet.clone());
     if alphabet.len() < 3 {
         return Err(Problem::new("The base qualities carry no information").file(bam).fact("Different values", alphabet.len()).advice("Use reads with real base qualities. PacBio CLR reads have none.").into());
     }
@@ -1022,7 +1023,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
     classify(&mut data, &recent, shape);
     data.close();
     let mut made = Made::of(&data, effort);
-    let net = Net::train(&data, effort.seed, shape.entries(), shape.extras(), k, ROUNDS, |share, loss| {
+    let net = Net::train(&data, start.map(|m| m.net.with_rows(shape.entries(), shape.extras(), |i| i)), effort.seed, shape.entries(), shape.extras(), k, ROUNDS, |share, loss| {
         report("Training model", share);
         if let (Some(loss), true) = (loss, std::env::var_os("MIMIK_LOSS").is_some()) { eprintln!("trained {share:.2} errors {:.5} qualities {:.5}", loss[0], loss[1]) }
     });
@@ -1075,7 +1076,7 @@ pub fn train(bam: &Path, reference: &[Contig], effort: &Effort, report: Report) 
         stretch, courses: if guided { courses.into_iter().map(|x| thin(x, COURSES)).collect() } else { Vec::new() },
         joint: vec![1.0; NEAR * TOGETHER], recent, stands, more: more.iter().map(|x| x.0 / x.1.max(1.0)).collect(),
         adapters: clips.map(|x| Adapter::find(&x)), slips: noticed(slips.learn(k, READS), effort.seed), worst: (worst * 1.0001).min(1.0),
-        ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: vec![1.0; ROLES * k], alphabet, net,
+        ragged: ragged.iter().map(|x| x / ragged_seen.max(1.0)).collect(), ragged_size, ragged_quality, drift, odds: vec![1.0; LONG * PARTS[3]], tilt: untilted(&alphabet, &used, ROLES), alphabet, net,
         fold: folds.len() as f32 / reads.max(1) as f32, folds: thin(folds, FOLDS),
         site: [0.0; SPREADS], uneven: uneven::learn(&middles, reference, &gc, lengths[lengths.len() / 2] as usize), gc, spans, groups: { quality.chunks_mut(READS).for_each(normalise); quality },
     };

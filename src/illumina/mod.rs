@@ -190,6 +190,20 @@ pub fn entries(cycles: usize, values: usize) -> usize {
     CYCLE + 2 * cycles + 5 * (values + 1) + 2 * LEVELS + CLEAN + 2
 }
 
+/// The network of a model for reads of another length. Models made before 28 December 2026 lack some rows.
+pub fn adapted(m: &Illumina, cycles: usize) -> Net<MEMORY> {
+    m.net.with_rows(entries(cycles, m.alphabet.len()) + STATES + MORE, EXTRAS, |i| same_row(i, cycles, m.lengths[0]))
+}
+
+/// The row for reads of `had` cycles that means the same as row `i` for reads of `cycles`. Every cycle keeps its row, and the last one that
+/// of the last.
+fn same_row(i: usize, cycles: usize, had: usize) -> usize {
+    if i < CYCLE { return i }
+    if i >= CYCLE + 2 * cycles { return i - 2 * cycles + 2 * had }
+    let (mate, cycle) = ((i - CYCLE) / cycles, (i - CYCLE) % cycles);
+    CYCLE + mate * had + if cycle + 1 == cycles { had - 1 } else { cycle.min(had - 1) }
+}
+
 /// Every three neighbouring bases of a template as one number, starting `BEFORE` bases ahead of it. Unknown ones count as A.
 pub fn trios(template: &[u8], out: &mut Vec<u8>) {
     out.clear();
@@ -336,6 +350,20 @@ mod tests {
     fn reads_are_grouped_by_how_far_their_fragment_reaches() {
         assert_eq!([900, 300, 299, 225, 224, 150, 75, 74, 1].map(|n| reach(n, 300)), [0, 0, 4, 4, 3, 3, 2, 1, 1]);
         assert!((1..70).all(|n| reach(n, 60) < REACH));
+    }
+
+    #[test]
+    fn rows_mean_the_same_at_another_read_length() {
+        for (cycles, had) in [(20, 30), (30, 20), (25, 25)] {
+            let row = |mate: usize, cycle: usize, cycles: usize| rows(&[0; 80], 0, cycle, mate, 3, &[0; COURSE], 1, [2, 1], Call::Right, cycles, 4, None);
+            for (mate, cycle, there) in [(0, 0, 0), (1, 0, 0), (0, 7, 7), (1, 18, 18), (0, cycles - 1, had - 1), (1, cycles - 1, had - 1)] {
+                let same: Vec<u16> = row(mate, cycle, cycles)[..=CLASS].iter().map(|&i| same_row(i as usize, cycles, had) as u16).collect();
+                assert_eq!(same, row(mate, there, had)[..=CLASS], "{cycles} {had} {mate} {cycle}");
+            }
+            assert_eq!(same_row(entries(cycles, 4) + STATES + MORE - 1, cycles, had), entries(had, 4) + STATES + MORE - 1);
+        }
+        // A cycle that the other model never saw is like its last one.
+        assert_eq!(same_row(CYCLE + 25, 30, 20), CYCLE + 19);
     }
 
     #[test]

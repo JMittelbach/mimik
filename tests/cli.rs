@@ -459,6 +459,26 @@ fn short_reads_are_learned_and_written() {
         assert!((share - 0.225).abs() < 0.04 && copied as f64 > 0.6 * last as f64, "{m}: {share} {copied} of {last}");
         assert!(other < reads.len() / 50, "{m}: {other} errors elsewhere in {} reads", reads.len());
     }
+    // A training can start from a model, also from one of reads that are a little longer.
+    let mut cut: Vec<Raw> = reads.iter().map(|r| {
+        // The machine stopped a cycle earlier.
+        let (n, back) = (r.seq.len() - 1, r.flag & 0x10 != 0);
+        let kept = if back { 1..n + 1 } else { 0..n };
+        Raw { start: r.start + back as i32, ops: vec![(M, n as u32)], seq: r.seq[kept.clone()].to_vec(), qual: r.qual[kept].to_vec(), name: r.name.clone(), ..*r }
+    }).collect();
+    cut.sort_by_key(|r| r.start);
+    bam(&d.at("cut.bam"), "coordinate", "ILLUMINA", &[("c", g.len())], &cut);
+    let o = mimik(&d, "train --reference g.fa --bam cut.bam --start x.mimik --output on.mimik --threads 4");
+    assert!(o.status.success() && said(&o).contains("started from x"), "{}", said(&o));
+    let on = Model::load(&d.at("on.mimik")).unwrap();
+    assert_eq!(on.made.unwrap().start.as_deref(), Some("x"));
+    let Profile::Illumina(on) = on.profile else { panic!("wrong platform") };
+    assert_eq!((on.lengths[0], &on.alphabet[..]), (59, &[25, 37][..]));
+    assert!(mimik(&d, "dna --reference g.fa --model on.mimik --coverage 5x --output on").status.success());
+    // Models of other qualities are refused with a reason.
+    save(&d, "other.mimik", perfect(vec![60], 100..200));
+    let o = mimik(&d, "train --reference g.fa --bam cut.bam --start other.mimik --output no.mimik");
+    assert!(!o.status.success() && said(&o).contains("its base qualities are not those of the reads") && !d.at("no.mimik").exists(), "{}", said(&o));
 }
 
 #[test]

@@ -102,7 +102,8 @@ pub fn title(m: &Model, path: &Path) -> String {
 
 /// What the network of a model learned from.
 pub fn made(m: &Made) -> String {
-    format!("{} positions in {} pieces of reads, half of them longer than {}. Errors are certain at {:.0}%. Seed {}, budget {}",
+    let start = m.start.as_ref().map_or(String::new(), |x| format!(", started from {x}"));
+    format!("{} positions in {} pieces of reads, half of them longer than {}. Errors are certain at {:.0}%. Seed {}, budget {}{start}",
         count(m.places), count(m.pieces), count(m.lengths[1] as u64), 100.0 * m.certain as f64 / m.places.max(1) as f64, m.seed, m.budget)
 }
 
