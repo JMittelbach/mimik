@@ -191,7 +191,7 @@ The option gives every simulation the character of a run of its own. In the two 
 
 ## What changed after the rules were frozen
 
-The methods were frozen three times. Every record is kept (`freeze-1.json`, `freeze-2.json`, `freeze.json`). Models, simulator, choice of runs and the limits of all verdicts never changed.
+The methods were frozen three times. Every record is kept (`freeze-1.json`, `freeze-2.json`, `freeze-3.json`). Models, simulator, choice of runs and the limits of all verdicts never changed.
 
 1. **00:47, first freeze** (`ba6c381`). The test stopped while the MiSeq panels were being built: with `--vary-run`, fragments have other lengths, and 19,594 pairs were written instead of 20,000. No score existed.
 2. **10:05, second freeze** (`6c255ac`). The pairs of the option are counted before they are written. The five MiSeq panels were then finished by calling the same function directly, so that nothing had to be downloaded again. Panels A and C ran, then panel B stopped: CycSim had written 2.02 and 2.05% too many bases for the two Sequel II platforms, where 2% were allowed.
