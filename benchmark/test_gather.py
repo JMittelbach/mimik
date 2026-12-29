@@ -111,6 +111,18 @@ class Draw(unittest.TestCase):
             if not unknown:
                 self.assertEqual(got[1000:-1000], leaf[1000:-1000])     # the ends are hardly covered
 
+    def test_the_list_of_known_basecallers_says_how_each_is_known(self):
+        said = lambda k, text, **more: dict(run=f"SRR{k}", study=f"PRJ{k}", species="E", lab="L", date="2025-01-01", reads="10", bases="100", text=text, files=[None]) | more
+        texts = [said(1, "Dorado 0.8.1, dna_r10.4.1_e8.2_400bps_sup@v5.0.0"), said(2, "Dorado 0.8.1 SUP"), said(3, "Dorado"), said(4, "Dorado 1.0 HAC, duplex"), said(5, "Dorado 0.8.1 SUP")]
+        named = [dict(run_accession="ERR1", study_accession="PRJ5", scientific_name="E", center_name="L", first_public="2025-01-01", read_count="10", base_count="100", url="x.bam", models=[gather.KINDS["ont-r10-sup"][0]]),
+                 dict(run_accession="ERR2", study_accession="PRJ6", models=[])]
+        runs = [dict(run="SRR1", study="PRJ1", part="sealed"), dict(run="ERR1", study="PRJ5", part="open", why=[])]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gather, "HOME", Path(folder)), mock.patch.object(gather, "describe", return_value=texts), mock.patch.object(gather, "book", return_value={"ont-r10-sup": dict(runs=runs)}):
+            (Path(folder) / "ont.jsonl").write_text("".join(gather.json.dumps(r) + "\n" for r in named))
+            got = {r["study"]: r for r in gather.listed()}
+        self.assertEqual({s: (r["proof"], r["model"][-10:], r.get("state"), r.get("plain", True)) for s, r in got.items()},
+                         {"PRJ1": ("told", "sup@v5.0.0", "sealed, never open", True), "PRJ2": ("inferred", "sup@v5.0.0", None, True), "PRJ4": ("inferred", "hac@v5.2.0", None, False), "PRJ5": ("named", "sup@v5.0.0", "of use", True)})
+
     def test_what_is_written_about_an_experiment(self):
         text = """<EXPERIMENT_PACKAGE><EXPERIMENT><TITLE>WGS of a yeast</TITLE><DESIGN><DESIGN_DESCRIPTION>Dorado 0.8.1 SUP</DESIGN_DESCRIPTION><LIBRARY_DESCRIPTOR><LIBRARY_NAME>Y1</LIBRARY_NAME><LIBRARY_SELECTION>RANDOM</LIBRARY_SELECTION></LIBRARY_DESCRIPTOR></DESIGN></EXPERIMENT>
             <Organization><Name>Somewhere</Name></Organization><STUDY alias="PRJNA7" accession="SRP1"/><SAMPLE><SAMPLE_NAME><SCIENTIFIC_NAME>Yarrowia lipolytica</SCIENTIFIC_NAME></SAMPLE_NAME><IDENTIFIERS><EXTERNAL_ID namespace="BioSample">SAMN7</EXTERNAL_ID></IDENTIFIERS></SAMPLE>

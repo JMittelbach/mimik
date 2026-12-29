@@ -6,6 +6,7 @@ python benchmark/gather.py scan                read which basecaller wrote the n
 python benchmark/gather.py draw PROFILE        settle the random order and the sealed part, once, before a read is seen
 python benchmark/gather.py open PROFILE N      fetch open runs in this order until N are of use, and check them all
 python benchmark/gather.py told PROFILE        a third draw of nanopore runs, by what laboratories write about their basecaller
+python benchmark/gather.py list                nanopore-runs.json: every study whose basecaller is known, and what became of it. See FINDING-DATA.md
 python benchmark/gather.py show                what became of every run
 """
 
@@ -305,6 +306,30 @@ def plastids(species):
     found = json.loads(ask(f"{TEXTS}/esearch.fcgi", urllib.parse.urlencode(dict(db="nuccore", retmax=200, retmode="json", idtype="acc", term=term)).encode()) or b"{}")
     time.sleep(0.4)
     return sorted(found.get("esearchresult", {}).get("idlist", []), key=rank)[:3]
+
+
+def listed():
+    """One run of every nanopore study and basecaller model that is known, whether of use here or not, for whoever looks for runs next.
+    `proof` says how the model is known: named in the file itself, told by the laboratory, or inferred from its version of Dorado."""
+    out, drawn = {}, {r["study"]: r for p in PORES for r in book().get(p, {}).get("runs", [])}
+    for r in map(json.loads, (HOME / "ont.jsonl").open()):
+        if len(r["models"]) == 1:
+            out[r["study_accession"], r["models"][0]] = dict(run=r["run_accession"], species=r["scientific_name"], lab=r["center_name"], date=r["first_public"], reads=int(r["read_count"] or 0), bases=int(r["base_count"] or 0), proof="named", url=r["url"])
+    for r in sorted(describe(), key=lambda r: rank(r["run"])):
+        text = f"{r['text']} | {' '.join(f or '' for f in r['files'])}"
+        if not (model := written(text)):
+            continue
+        key = r["study"], f"dna_r10.4.1_e8.2_400bps_{model[0]}@v{model[1]}.0"
+        word = NAMED.search(text) or NUMBER.search(text)
+        if key not in out or out[key]["proof"] != "named" and drawn.get(r["study"], {}).get("run") == r["run"]:
+            at = max(0, (word or TOOL.search(text)).start() - 80)
+            out[key] = dict(run=r["run"], species=r["species"], lab=r["lab"], date=r["date"], reads=int(r["reads"] or 0), bases=int(r["bases"] or 0), proof="told" if word else "inferred", said=" ".join(text[at:at + 200].split()))
+            if MADE.search(f"{text} {r['species']}"):
+                out[key]["plain"] = False   # duplex, corrected, enriched or of many organisms
+    for (study, model), x in out.items():
+        if (d := drawn.get(study)) and d["run"] == x["run"]:
+            x["state"] = "sealed, never open" if d["part"] == "sealed" and "why" not in d else "of use" if d.get("why") == [] else "refused: " + "; ".join(d.get("why") or ["not opened"])
+    return [dict(study=s, model=m, **x) for (s, m), x in sorted(out.items(), key=lambda k: (k[0][1], k[0][0]))]
 
 
 def draw_told(profile, entry):
@@ -801,6 +826,10 @@ def main():
         for r in entry["runs"]:
             if "lab" in r:
                 print(r["run"], r["species"], r["part"], len(r["genomes"]) if "genomes" in r else r["genome"], r["size"], r["lab"], sep=" | ")
+    if sys.argv[1] == "list":
+        rows = listed()
+        FILE.with_name("nanopore-runs.json").write_text("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n]\n")
+        print(len(rows), "studies,", dict(Counter(r["proof"] for r in rows)))
     if sys.argv[1] == "open":
         gather(sys.argv[2], int(sys.argv[3]), which=sys.argv[4] if sys.argv[4:] else None)
     if sys.argv[1] == "look":  # single runs of the open part, by hand

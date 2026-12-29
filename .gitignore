@@ -6,11 +6,27 @@ __pycache__/
 .ruff_cache/
 target/
 .env
+.env.*
 .DS_Store
+.vscode/
+.idea/
+*~
+*.swp
+*.tmp
 
-# All benchmark inputs, outputs, indexes, logs and reports
-data/
+# Settings and credentials of assistants and clouds on this computer
+.agents/
+.aws/
+.codex/
+.claude/settings.local.json
+
+# All benchmark inputs, outputs, indexes, logs and raw results: 400 GB that the scripts of benchmark/ fetch or make again.
+# Only the finished models are kept, see the end of this file. GitHub refuses files over 100 MB.
+data/*
 results/
+*.7z
+*.tgz
+*.tar.*
 *.log
 *.gz
 *.bz2
@@ -69,3 +85,8 @@ art_modern-log.d/
 !benchmark/hg002.tsv
 !benchmark/lab.tsv
 !benchmark/final.tsv
+
+# The finished models, under 2 MB each
+!data/models/
+data/models/*
+!data/models/*.mimik
