@@ -16,6 +16,7 @@ library: short reads are cut to one length, and only whole ones from longer frag
 The difference is taken in units of d', which has no upper end where areas do: 0.76 stands for one, 0.92 for two and 0.98 for three
 standard deviations between two sets."""
 
+import fcntl
 import gzip
 import json
 import os
@@ -345,6 +346,17 @@ def unseal(profile, kind):
         gather.gather(profile, sum(r.get("why") == [] and r["kind"] == kind for r in rows) + missing, "sealed", kind)
 
 
+def keep(name, out):
+    """Adds a result. Several models may be tested at once."""
+    gather.HOME.mkdir(parents=True, exist_ok=True)
+    with (gather.HOME / "lock").open("w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        kept = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+        if name in kept:
+            raise SystemExit(f"{name} was tested already")
+        RESULTS.write_text(json.dumps({**kept, name: out}, indent=1) + "\n")
+
+
 def test(name, sealed):
     """The new model and the one it replaces against runs that neither learned from. A verdict needs enough runs and a sound comparison."""
     (profile, kind), kept = TESTS[name], json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
@@ -368,7 +380,7 @@ def test(name, sealed):
         m["verdict"] = "not sound" if abs(out["halves"]) > SAME_RUN else m["verdict"] if len(runs) >= FEWEST else "described only"
     show(out)
     if sealed:
-        RESULTS.write_text(json.dumps({**kept, name: out}, indent=1) + "\n")
+        keep(name, out)
 
 
 def table():

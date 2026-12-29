@@ -80,6 +80,16 @@ class Judging(unittest.TestCase):
         self.assertEqual([verdicts(["A", "B", "C", "D"], 0.05), verdicts(["A", "B", "C"], 0.05), verdicts(["A", "B", "C", "D"], 0.4)], [{"as close"}, {"described only"}, {"not sound"}])
         self.assertRaisesRegex(SystemExit, "needs two", verdicts, ["A"], 0.0)
 
+    def test_results_are_added_and_never_replaced(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(many, "RESULTS", Path(d) / "r.json"), mock.patch.object(many.gather, "HOME", Path(d)):
+            many.keep("a", dict(real=1))
+            many.keep("b", dict(real=2))
+            with self.assertRaises(SystemExit):
+                many.keep("a", dict(real=3))
+            self.assertEqual(many.json.loads(many.RESULTS.read_text()), dict(a=dict(real=1), b=dict(real=2)))
+
     def test_sealed_runs_are_opened_until_enough_are_of_use(self):
         rows = [dict(run=f"R{i}", part="sealed") for i in range(12)] + [dict(run="O", part="open", why=[], kind="k", seen=dict(cycles=301))]
         def opens(profile, wanted, part, which):
