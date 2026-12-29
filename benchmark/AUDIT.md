@@ -91,6 +91,8 @@ A run can have several reasons. What this showed:
 
 ## Weak rather than faulty
 
+This describes the training runs of the former models, before this round.
+
 * **HiSeq 2500**: the model learned from five flow cells of one library. One laboratory, one sample.
 * **NextSeq 2000**: two runs of yeast, and both runs for the choice of methods are faulty.
 * **Sequel II**: each model learned from one donor and one library. The 11 kb runs for the choice of methods used chemistry from before the release.
@@ -99,6 +101,18 @@ A run can have several reasons. What this showed:
 * **NovaSeq X, MiSeq**: five and seven runs of microbes from different laboratories. Fewer than the differences between runs ask for.
 
 The cells of long reads agree with each other in length, errors and promised accuracy, and none is faulty.
+
+What became of it:
+
+* **MiSeq, HiSeq 2500, NextSeq 2000 and NovaSeq X** learned again from 5 to 40 runs of as many studies, and have models for both kinds of quality values.
+* **Revio** learned from its four human cells and 14 runs of microbes, half of the reads each. Runs of microbes alone gave as good a model for
+  microbes and a much worse one for human reads (distance 2.2 to 2.4 instead of 1.1).
+* **Sequel II**: `sequel2-hifi` learned from 23 runs of microbes. It is closer to other laboratories (1.79 instead of 2.98) and further from the human
+  library that the former model came from (about 2.1 instead of 0.75). Mixtures of both were good at neither. `sequel2-hifi-20kb` stays as it was.
+* **ONT SUP stays as it was.** With the three usable laboratories added, three trainings were all further from unseen human reads (1.59, 1.67 and 1.77
+  instead of 1.54). On the microbes, each run judged by a model that had not seen it, the gain was small (2.04 instead of 2.20) and one of the three
+  runs got worse. Three runs cannot settle this.
+* **ONT HAC stays as it was**, as only one run could be used.
 
 ## Faults of ours
 
