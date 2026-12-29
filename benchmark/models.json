@@ -1,23 +1,33 @@
 {
   "hiseq-2500": {
     "instrument": "HiSeq 2500",
-    "chemistry": "rapid run, 2 x 250, TruSeq PCR-free",
-    "reads_from": "GIAB HG005 (NIST), five flow cells: H2YGKBCXX, H2YHCBCXX, H2YVCBCXX, H2YVKBCXX, H2YVWBCXX",
-    "licence": "public GIAB reference data, acknowledge NIST",
-    "limits": "Too many errors compared with HG002 runs, whose fragments are shorter. Learned from one library."
+    "chemistry": "rapid run, 2 x 250",
+    "reads_from": "18 runs of microbes, each from another study and held against the genome of its own sample: SRR12123467, SRR8200489, SRR35159771, SRR9847396, SRR23821306, SRR12217173, ERR4314131, SRR8034150, SRR14360276, SRR23981327, SRR3750600, SRR5188280, SRR10032644, SRR10058594, SRR11447435, SRR6310833, SRR15342704, SRR4449162",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "The model writes the average of many laboratories, --vary-run a run of its own. The human runs of NIST (Genome in a Bottle) hold about half as many errors again as it writes. Learned from microbes only."
   },
   "miseq": {
     "instrument": "MiSeq",
-    "chemistry": "2 x 301, kit not stated",
-    "reads_from": "E. coli K-12 and Caulobacter, one run each of DRR398230, SRR28521145, ERR1473739, DRR198805, SRR9962839, SRR14561568, SRR5713464",
+    "chemistry": "2 x 301, any kit",
+    "reads_from": "40 runs of microbes, each from another study and held against the genome of its own sample: SRR23726382, SRR13557749, SRR20632767, SRR13447461, SRR28978120, SRR3151820, SRR3703042, SRR5168322, SRR8581243, SRR11443977, SRR7309770, SRR11931228, SRR3185098, SRR19513210, SRR3204496, SRR8074896, SRR14229269, SRR7706402, SRR18432419, SRR39248546, SRR10145031, SRR2972861, SRR12566372, SRR5410551, SRR15367573, SRR10439325, SRR8238186, SRR13857245, SRR13148980, SRR35048185, SRR39355863, SRR6337986, SRR26106134, SRR14750047, SRR13721298, SRR9076754, SRR8927018, SRR8592698, SRR6745653, SRR5264635",
     "licence": "public in the Sequence Read Archive",
-    "limits": "MiSeq runs differ a lot in error rate and fragment length. The model writes their average. In one of the seven runs a third of the fragments are shorter than the read. Errors at quality 30 and above are about 1.8 times as frequent as in the training runs."
+    "limits": "MiSeq runs differ a lot in errors, qualities and fragment lengths. The model writes their average, --vary-run a run of its own. Learned from microbes only."
   },
   "nextseq-2000": {
     "instrument": "NextSeq 2000",
-    "reads_from": "yeast, SRR29767343 and SRR37349630",
+    "chemistry": "2 x 151",
+    "qualities": "2, 12, 26 and 34. For runs with 40 as their best quality take nextseq-2000-q40",
+    "reads_from": "13 runs of microbes, each from another study and held against the genome of its own sample: SRR22875066, SRR31420894, SRR20695158, SRR23909028, SRR28863083, SRR19559035, SRR24656784, SRR30166926, SRR33442744, SRR30129705, SRR30918700, SRR32253726, SRR39132958",
     "licence": "public in the Sequence Read Archive",
-    "limits": "Learned from yeast only and not tested on human reads."
+    "limits": "Learned from microbes only and not tested on human reads."
+  },
+  "nextseq-2000-q40": {
+    "instrument": "NextSeq 2000",
+    "chemistry": "2 x 151",
+    "qualities": "2, 12, 24 and 40, as written since 2025. For runs with 34 as their best quality take nextseq-2000",
+    "reads_from": "5 runs of microbes, each from another study and held against the genome of its own sample: SRR38464919, SRR36540124, SRR35241220, SRR41235981, SRR36576899",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "Learned from few runs, of microbes only, and not tested on human reads."
   },
   "novaseq-6000": {
     "instrument": "NovaSeq 6000",
@@ -28,7 +38,17 @@
   },
   "novaseq-x": {
     "instrument": "NovaSeq X",
-    "reads_from": "E. coli, P. aeruginosa, M. tuberculosis (two) and S. pombe, one run each: SRR33540975, SRR41893973, SRR31892396, SRR34500970, SRR35259559",
+    "chemistry": "2 x 151",
+    "qualities": "2, 12, 24 and 40. For runs with 9 in place of 12 take novaseq-x-q9",
+    "reads_from": "24 runs of microbes, each from another study and held against the genome of its own sample: SRR35850980, SRR31841446, SRR33237976, SRR31558531, SRR31658500, SRR35958547, SRR32657228, SRR36530841, SRR30553679, SRR34974040, SRR33129610, SRR34435795, SRR35893576, SRR35295316, SRR28475418, SRR39800927, SRR41237972, SRR32574503, SRR39041545, SRR34170470, SRR30316889, SRR32268898, SRR33455906, SRR31904123",
+    "licence": "public in the Sequence Read Archive",
+    "limits": "Learned from microbes only and not tested on human reads."
+  },
+  "novaseq-x-q9": {
+    "instrument": "NovaSeq X",
+    "chemistry": "2 x 151",
+    "qualities": "2, 9, 24 and 40, as written since 2025. For runs with 12 in place of 9 take novaseq-x",
+    "reads_from": "16 runs of microbes, each from another study and held against the genome of its own sample: SRR38757632, SRR39712427, SRR38361615, SRR35049992, SRR42168670, SRR38443248, SRR33285803, SRR42277041, SRR40199021, SRR39297587, SRR41693662, SRR35564816, SRR36034972, SRR40534364, SRR38850238, SRR36403541",
     "licence": "public in the Sequence Read Archive",
     "limits": "Learned from microbes only and not tested on human reads."
   },

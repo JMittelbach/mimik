@@ -78,16 +78,21 @@ def crowded(clean, factor):
     return tilted(low)
 
 
-def leaning(depth, gc):
-    """Change of the logarithm of depth with the GC share, by weighted least squares over places of 1 kb."""
+EVEN = 0.03  # usual standard deviation of the GC share between places of 1 kb of one microbe
+
+
+def leaning(depth, gc, own=False):
+    """Change of the logarithm of depth with the GC share, by weighted least squares over places of 1 kb. Runs on genomes of their
+    `own` cover any share, but each a narrow range of it. The less a genome varies the less it tells, so its slope is drawn to none."""
     ok = np.isfinite(gc)
-    bins = np.arange(0.3, 0.66, 0.05)
+    bins = np.arange(0.1, 0.9, 0.02) if own else np.arange(0.3, 0.66, 0.05)
     at = np.searchsorted(bins, gc[ok])
     n, total, middle = np.bincount(at, minlength=len(bins) + 1), np.bincount(at, depth[ok], len(bins) + 1), np.bincount(at, gc[ok], len(bins) + 1)
     use = (n >= 20) & (total > 0)
     if use.sum() < 3:
         return 0.0
-    return float(np.polyfit(middle[use] / n[use], np.log(total[use] / n[use]), 1, w=np.sqrt(n[use]))[0])
+    trust = 1 / (1 + (EVEN / np.std(gc[ok])) ** 2) if own else 1
+    return trust * float(np.polyfit(middle[use] / n[use], np.log(total[use] / n[use]), 1, w=np.sqrt(n[use]))[0])
 
 
 def alone(args):
@@ -102,7 +107,8 @@ def alone(args):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "ref.fa").write_text("".join(f">{n}\n{s}\n" for n, s in ref.items()))
         got = sorted(many.molecules(many.home(run) / "map.bam", paired), key=lambda m: zlib.crc32(b"character " + m[0].split(None, 1)[0].encode()))
-        many.align(folder, many.gather.preset(profile), "ref.fa", many.fastq(folder, "r", got[:amount]), "map.sam")
+        got = [tuple(map(many.usual, m)) if profile in many.gather.VALUES else m for m in got[:amount]]
+        many.align(folder, many.gather.preset(profile), "ref.fa", many.fastq(folder, "r", got), "map.sam")
     ref, known = {n: anatomy.CODE[np.frombuffer(s.encode(), np.uint8)] for n, s in ref.items()}, {n: x == 1 for n, x in known.items()}
     rows, at = anatomy.rows(folder, ref, known, paired), 0
     main = max(ref, key=lambda n: len(ref[n]))
@@ -111,7 +117,7 @@ def alone(args):
         if n == main:
             depth, gc = rows["depth"][at:at + size], shares({n: s})
         at += size
-    return Set(profile, run, {**rows, "depth": depth}, sums(known)), leaning(depth, gc)
+    return Set(profile, run, {**rows, "depth": depth}, sums(known)), leaning(depth, gc, own=True)
 
 
 def gathered(profile, kind, amount=30_000):

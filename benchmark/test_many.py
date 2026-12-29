@@ -39,6 +39,9 @@ class Judging(unittest.TestCase):
         self.assertEqual([[len(t.split("\n")[k]) for t in m for k in (1, 3)] for m in got], [[145] * 4] * 2)
         self.assertTrue(got[0][0].startswith("@r\nACGT") and got[0][0].endswith("I\n"))
 
+    def test_one_number_for_one_quality(self):
+        self.assertEqual(many.usual("@J!\nACGTN\n+\nIJ#!*\n"), "@J!\nACGTN\n+\nII##*\n")
+
     def test_clipped_ends_are_left_out(self):
         read = lambda ops, reverse: SimpleNamespace(query_sequence="ACGT" * 50, query_qualities=[30] * 200, reference_start=10, is_reverse=reverse, cigartuples=ops)
         ref, known = np.tile([0, 1, 2, 3], 100), np.ones(400, bool)

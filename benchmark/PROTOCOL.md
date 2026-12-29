@@ -19,7 +19,7 @@ What is judged is the default mode of `mimik dna`.
 
 | Model | Sealed runs drawn | What can be concluded |
 |---|---:|---|
-| `miseq`, `hiseq-2500`, `nextseq-2000`, `nextseq-2000-q40`, `novaseq-x`, `novaseq-x-q41` | 60 for each machine | Verdict |
+| `miseq`, `hiseq-2500`, `nextseq-2000`, `nextseq-2000-q40`, `novaseq-x`, `novaseq-x-q9` | 60 for each machine | Verdict |
 | `sequel2-hifi` | 60 | Verdict |
 | `revio-hifi` | 28 | Verdict |
 | `ont-r10-sup` | 2 | Description only |

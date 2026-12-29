@@ -149,6 +149,10 @@ class Character(unittest.TestCase):
         gc = rng.uniform(0.3, 0.6, 5000)
         self.assertAlmostEqual(character.leaning(rng.poisson(50 * np.exp(2 * (gc - 0.45))), gc), 2, delta=0.1)
         self.assertEqual(character.leaning(np.ones(5), gc[:5]), 0)
+        # A microbe of uneven GC tells the slope, one of even GC only a part of it, wherever its GC lies.
+        for spread, part in ((0.09, 0.9), (0.03, 0.5)):
+            gc = rng.normal(0.7, spread, 20_000)
+            self.assertAlmostEqual(character.leaning(rng.poisson(50 * np.exp(2 * (gc - 0.45))), gc, own=True), 2 * part, delta=0.15)
 
     def test_the_score_rewards_the_right_spread(self):
         rng = np.random.default_rng(3)

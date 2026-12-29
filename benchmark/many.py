@@ -49,7 +49,7 @@ GENOME = 3_000_000    # of every genome in a panel
 # Models that a final test is about, with the runs they are held against. Two platforms write other quality values since their
 # last update, and a model writes one kind. NovaSeq 6000 is not here, as its model passed the first final test and stayed.
 TESTS = {"miseq": ("miseq", "whole scale"), "hiseq-2500": ("hiseq-2500", "whole scale"), "nextseq-2000": ("nextseq-2000", "older"), "nextseq-2000-q40": ("nextseq-2000", "newer"),
-         "novaseq-x": ("novaseq-x", "older"), "novaseq-x-q41": ("novaseq-x", "newer"), "revio-hifi": ("revio-hifi", "older"), "sequel2-hifi": ("sequel2-hifi", "whole scale"),
+         "novaseq-x": ("novaseq-x", "older"), "novaseq-x-q9": ("novaseq-x", "newer"), "revio-hifi": ("revio-hifi", "older"), "sequel2-hifi": ("sequel2-hifi", "whole scale"),
          "ont-r10-sup": ("ont-r10-sup", "whole scale"), "ont-r10-hac": ("ont-r10-hac", "whole scale")}
 RESULTS, FORMER = HERE / "final2.json", Path("data/models-before-20261229")
 WANTED, FEWEST = 8, 4 # runs in a final test, and those that a verdict needs
@@ -130,6 +130,15 @@ def shorter(text, length):
     return "\n".join(x[:length] if k in (1, 3) else x for k, x in enumerate(text.rstrip("\n").split("\n"))) + "\n"
 
 
+# Some files hold another number for the same quality, 41 for 40 or 0 for 2. A model of both would mix them in one file.
+SAME_VALUE = str.maketrans({chr(33 + a): chr(33 + b) for a, b in ((41, 40), (0, 2))})
+
+
+def usual(text):
+    *rest, quality = text.rstrip("\n").split("\n")
+    return "\n".join([*rest, quality.translate(SAME_VALUE)]) + "\n"
+
+
 def cut(records, length):
     """Whole reads only, all cut to one length. Trimmed ones would tell what somebody did to a run later."""
     return [m for m in ([shorter(t, length) for t in m] for m in records) if all(len(t.split("\n", 2)[1]) == length for t in m)]
@@ -165,6 +174,8 @@ def train(profile, kind):
             # and looks wrong wherever that was due. Without its last base the read is as good as any. The last base of a HiSeq is much
             # worse than all others, and would teach the last but one of longer reads.
             got = [tuple(shorter(t, row["seen"]["cycles"] - 1) for t in m) for m in got]
+        if profile in gather.VALUES:
+            got = [tuple(map(usual, m)) for m in got]
         depth = sum(len(t.split("\n", 2)[1]) for m in got for t in m) / max(1, length)
         if depth > DEEP:
             got = [m for m in got if zlib.crc32(b"deep " + m[0].split(None, 1)[0].encode()) < DEEP / depth * 2**32]
