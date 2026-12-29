@@ -1,0 +1,203 @@
+{
+ "commit": "565934cce550ed2db7b9f42138e638d494698560",
+ "state": {
+  "documents": {
+   "PROTOCOL.md": "03e7ef093c5b71e8cbc88f5b534e35766f3042b7f7c4118c4e607531e22eb20b",
+   "protocol.json": "c65d926d38c806f3bf91019cc518ad8f33a3aecd897dcdf2a122c9673aa7f2b4",
+   "manifest.json": "eb2b46563f875c0288823f31e345ceb2c5a7ae78e89217c4dee35923e0bf88da",
+   "datasets.json": "849e6b9677257c720b223be52a93abcc57462bed63241f2624ad98e580de35a0",
+   "pools.json": "f9888fd6666d0f0c0fbaa52d97486590bde68585b1cd2dcb3a1324329ef42634",
+   "models.json": "84534c4bfe3f14c4fc2561126cd452ae6a12a9fc2555ddc4bd4b40f578e30fb8"
+  },
+  "final": [
+   {
+    "group": "HG001",
+    "sample": "HG001",
+    "assembly": "GRCh38",
+    "study": "GIAB HG001",
+    "rights": "public GIAB reference sample, acknowledge NIST",
+    "file": "HG001-benchmark.vcf",
+    "url": "https://giab.s3.amazonaws.com/release/NA12878_HG001/NISTv4.2.1/GRCh38/HG001_GRCh38_1_22_v4.2.1_benchmark.vcf.gz",
+    "region": "chr7:86605001-87605000 chr13:27696001-28696000 chr15:89757001-90757000"
+   },
+   {
+    "group": "HG001",
+    "sample": "HG001",
+    "assembly": "GRCh38",
+    "study": "GIAB HG001",
+    "rights": "public GIAB reference sample, acknowledge NIST",
+    "file": "HG001-benchmark.bed",
+    "url": "https://giab.s3.amazonaws.com/release/NA12878_HG001/NISTv4.2.1/GRCh38/HG001_GRCh38_1_22_v4.2.1_benchmark.bed"
+   },
+   {
+    "group": "HG001",
+    "sample": "HG001",
+    "assembly": "GRCh38",
+    "study": "GIAB HG001",
+    "rights": "public GIAB reference sample, acknowledge NIST",
+    "file": "HG001-hiseq.bam",
+    "index_name": "HG001-hiseq.bam",
+    "url": "https://giab.s3.amazonaws.com/data/NA12878/NIST_NA12878_HG001_HiSeq_300x/NHGRI_Illumina300X_novoalign_bams/HG001.GRCh38_full_plus_hs38d1_analysis_set_minus_alts.300x.bam",
+    "region": "chr7:86605001-87605000 chr13:27696001-28696000 chr15:89757001-90757000",
+    "profile": "hiseq-2500",
+    "platform": "HiSeq 2500 rapid v1, 2 x 148",
+    "flowcells": [
+     "H814YADXX",
+     "H81VLADXX",
+     "H88WKADXX",
+     "H88U0ADXX"
+    ],
+    "lane": "1"
+   },
+   {
+    "group": "HG001",
+    "sample": "HG001",
+    "assembly": "GRCh38",
+    "study": "GIAB HG001",
+    "rights": "public GIAB reference sample, acknowledge NIST",
+    "file": "HG001-hifi20.bam",
+    "index_name": "HG001-hifi20.bam",
+    "url": "https://giab.s3.amazonaws.com/data/NA12878/PacBio_CCS_15kb_20kb_chemistry2/GRCh38/GIAB_5mC_CpG/HG001.GRCh38.deepvariant.haplotagged.bam",
+    "region": "chr7:86605001-87605000 chr13:27696001-28696000 chr15:89757001-90757000",
+    "profile": "sequel2-hifi-20kb",
+    "platform": "Sequel II CCS"
+   }
+  ],
+  "microbes": {
+   "references": {
+    "ecoli": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=U00096.3&rettype=fasta",
+     "organism": "Escherichia coli K-12 MG1655"
+    },
+    "yeast": {
+     "url": "https://ftp.ensembl.org/pub/release-110/fasta/saccharomyces_cerevisiae/dna/Saccharomyces_cerevisiae.R64-1-1.dna.toplevel.fa.gz",
+     "organism": "Saccharomyces cerevisiae S288C"
+    },
+    "nissle": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP022686.1&rettype=fasta",
+     "organism": "Escherichia coli Nissle 1917"
+    },
+    "pao1": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE004091.2&rettype=fasta",
+     "organism": "Pseudomonas aeruginosa PAO1"
+    },
+    "h37rv": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AL123456.3&rettype=fasta",
+     "organism": "Mycobacterium tuberculosis H37Rv"
+    },
+    "pombe": {
+     "url": "https://ftp.ensemblgenomes.ebi.ac.uk/pub/fungi/release-58/fasta/schizosaccharomyces_pombe/dna/Schizosaccharomyces_pombe.ASM294v2.dna.toplevel.fa.gz",
+     "organism": "Schizosaccharomyces pombe 972h-"
+    },
+    "subtilis": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AL009126.3&rettype=fasta",
+     "organism": "Bacillus subtilis 168"
+    },
+    "putida": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE015451.2&rettype=fasta",
+     "organism": "Pseudomonas putida KT2440"
+    },
+    "aureus": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP000253.1&rettype=fasta",
+     "organism": "Staphylococcus aureus NCTC 8325"
+    },
+    "caulobacter": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP001340.1&rettype=fasta",
+     "organism": "Caulobacter vibrioides NA1000"
+    },
+    "bl21": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=CP001509.3&rettype=fasta",
+     "organism": "Escherichia coli BL21(DE3)"
+    },
+    "typhimurium": {
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=AE006468.2&rettype=fasta",
+     "organism": "Salmonella Typhimurium LT2"
+    }
+   },
+   "profiles": {
+    "novaseq-x": {
+     "reference": "ecoli",
+     "train": [],
+     "test": [
+      "SRR32314267",
+      "SRR33285751"
+     ]
+    },
+    "nextseq-2000": {
+     "reference": "yeast",
+     "train": [
+      "SRR29767343",
+      "SRR37349630"
+     ],
+     "test": [
+      "SRR31620076",
+      "SRR35971150"
+     ]
+    },
+    "miseq": {
+     "reference": "ecoli",
+     "train": [],
+     "test": [
+      "DRR171213",
+      "SRR30616035"
+     ]
+    },
+    "novaseq-6000": {
+     "reference": "ecoli",
+     "train": [],
+     "test": [
+      "SRR30815953",
+      "SRR28362223"
+     ]
+    }
+   },
+   "spots": {
+    "SRR39865434": 980360,
+    "SRR33540975": 5701440,
+    "SRR32314267": 5547304,
+    "SRR33285751": 1959302,
+    "SRR29767343": 2550670,
+    "SRR37349630": 5562722,
+    "SRR31620076": 2055446,
+    "SRR35971150": 20110747,
+    "DRR452205": 640558,
+    "DRR398230": 777002,
+    "DRR171213": 760683,
+    "SRR30616035": 3081467,
+    "SRR30815953": 11216674,
+    "SRR28362223": 4124868,
+    "SRR39853573": 12879614,
+    "SRR39858473": 9509162,
+    "SRR41893973": 3699249,
+    "SRR31892396": 5361847,
+    "SRR35259559": 14793147,
+    "SRR28521145": 769965,
+    "ERR1473739": 1097394,
+    "DRR198805": 2757949,
+    "SRR27106981": 696082
+   },
+   "unsuitable": {
+    "SRR39865434": "Fragments of about 98 bases, 73% of reads contain adapter",
+    "DRR452205": "Fragments of about 160 bases, 89% of reads contain adapter"
+   }
+  },
+  "drawn": "06cc177a561b48d88755f063ce9d2ea6160adadd39ddcc9c0f7fa423be329006",
+  "code": "21572ff8ea3acbf3616b503e4241cc7b73f574dc97e23ddf569ee9e613515a12",
+  "tools": "7712e4ce3a4b51cc33e2bcbe4d6395d36ab77ba68eef0d87815ed57cedc0fb7e",
+  "simulator": "22193d0944b90d7c50916da0f96911ea737c654046957500d40982094eab26ee",
+  "models": {
+   "hiseq-2500.mimik": "2a419647fb7a95f3384a37c315c38dd1617191dc61818e4d69dbadff694572b0",
+   "miseq.mimik": "797c0d1ebc9982bcc6219358d0e70a47518ee2427110d96f3619ed2d956d65a2",
+   "nextseq-2000-q40.mimik": "e4418aefa2e7690ec714eee61001c0a0bcc0abb4eeb02f1d18691753830f4495",
+   "nextseq-2000.mimik": "287b65791b5a9ece806522b6116f88bb8763ea283cf692bb34f62b601f1f32cc",
+   "novaseq-6000.mimik": "01e20a617d4272007f4474b3e702afd536227d14bfd0f4a3256b06f12838342f",
+   "novaseq-x-q9.mimik": "3c7ba5ca80738a7f40f57dd32dc4cacd5699163a3192407a5740295c8867eeb9",
+   "novaseq-x.mimik": "fb979bc6353536c2392c866dccab9f4f50d4401b13ee34809bc18596873125a4",
+   "ont-r10-hac.mimik": "ba195ebfb880b7eb77aff13bea54fd7dff8c3e0554ecf90707899e6f20836060",
+   "ont-r10-sup.mimik": "a5d38d4487e31738c9707ea85bd24788b5e704460c772fae5f99645b244be057",
+   "revio-hifi.mimik": "0e852a268cbbed02bc3ed704149bbdd819f95835ea06333213ba999ab50ebfaa",
+   "sequel2-hifi-20kb.mimik": "c58ac0bfcd4d6f9a8dc77999391e5030a167cf6034c8099c6d6a0cc4109dca80",
+   "sequel2-hifi.mimik": "ee701812b7ed18363256644777afcfa96b0d9c03973894b52f5e5a6a79e9c3da"
+  }
+ }
+}
