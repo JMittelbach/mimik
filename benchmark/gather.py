@@ -357,7 +357,7 @@ def fetch(row, folder, paired, glance=False):
 
 def pores(row, folder, size):
     """Reads from the beginning of a file as the laboratory sent it, with the basecaller in their names."""
-    for wait in (60, 300, 900, 1800, None):  # a busy archive turns requests away for a while
+    for wait in (15, 15, 30, 60, 120, 300, 900, 1800, None):  # a busy archive turns every second request away, and at times all
         try:
             data = unpacked(part_of(row["url"], size))
             break
