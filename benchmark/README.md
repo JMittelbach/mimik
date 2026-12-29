@@ -27,7 +27,7 @@ python benchmark/stability.py change PROFILE OLD NEW     # was a change more tha
 python benchmark/study.py OLD NEW [CHARACTER]            # writes STUDY.md and a page with figures for every profile
 ```
 
-The final test ran on 28 December 2026. Its results are in [FINAL.md](FINAL.md). It has its own [protocol](PROTOCOL.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
+The final test ran on 28 December 2026. Its results are in [FINAL.md](FINAL.md). It has its own [protocol](PROTOCOL-1.md), with every number in [protocol.json](protocol.json) and every run in [manifest.json](manifest.json):
 
 ```bash
 pixi run --locked catalogue                    # check all runs and their parts, show the coverage of each platform
@@ -43,6 +43,14 @@ pixi run --locked behaviour FOLDER ...         # D: variant calling, folders of 
 pixi run --locked speed PROFILE [quick]        # E: time, memory and disk. Close other programs first
 pixi run --locked saturation plan PROFILE      # would more runs, reads, training or size help? Then run and report
 pixi run --locked frozen                       # are the methods frozen, and what changed since
+```
+
+Eight models are newer than that test. [AUDIT.md](AUDIT.md) tells which runs they learned from and which were refused. The [protocol](PROTOCOL.md) of a second test on new sealed runs, listed in [gathered.json](gathered.json), is a draft and the test has not been run:
+
+```bash
+python benchmark/many.py rehearse MODEL        # the whole test on validation runs
+python benchmark/many.py final MODEL           # the test itself, once, after the freeze. Opens the sealed runs
+python benchmark/many.py show                  # all results beside each other
 ```
 
 `final final`, `drawn final` and the HG001 panels refuse to start before `frozen write`. What a verdict is about is the default mode of `mimik dna`. The option `--vary-run` is only described.

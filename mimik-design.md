@@ -125,14 +125,17 @@ Mimik generates basecalled reads from real empirical profiles. Users choose thei
 | ONT | `ont-r9` | R9.4.1 |
 | PacBio | `revio-hifi` | Revio HiFi |
 | PacBio | `sequel2-hifi` | Sequel II HiFi |
+| PacBio | `sequel2-hifi-20kb` | Sequel II HiFi, human libraries of 15 to 20 kb |
 | PacBio | `sequel2-clr` | Sequel II CLR |
 | Illumina | `novaseq-x` | NovaSeq X |
+| Illumina | `novaseq-x-q9` | NovaSeq X, newer runs with other quality values |
 | Illumina | `novaseq-6000` | NovaSeq 6000 |
 | Illumina | `nextseq-2000` | NextSeq 2000 |
+| Illumina | `nextseq-2000-q40` | NextSeq 2000, newer runs with qualities up to 40 |
 | Illumina | `hiseq-2500` | HiSeq 2500 |
 | Illumina | `miseq` | MiSeq |
 
-All 11 profiles ship with the installation and work offline. Support whole-genome DNA on all three platforms. Support bulk short-read RNA-seq and both paired and single ends on Illumina. Validate DNA and RNA behaviour separately even when they share an instrument ID. Document exact chemistry and software versions in metadata. Never silently substitute a different instrument or unvalidated profile.
+All 14 profiles ship with the installation and work offline. Support whole-genome DNA on all three platforms. Support bulk short-read RNA-seq and both paired and single ends on Illumina. Validate DNA and RNA behaviour separately even when they share an instrument ID. Document exact chemistry and software versions in metadata. Never silently substitute a different instrument or unvalidated profile.
 
 Defer long-read transcriptomics, single-cell protocols, raw signals, built-in expression profiles and true-alignment BAM output. Leave room for them without implementing unused features now.
 
