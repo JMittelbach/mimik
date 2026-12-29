@@ -5,6 +5,7 @@ genome is an exact reference for its run, whatever the strain. gathered.json hol
 python benchmark/gather.py scan                read which basecaller wrote the nanopore runs of the archive, before they are drawn
 python benchmark/gather.py draw PROFILE        settle the random order and the sealed part, once, before a read is seen
 python benchmark/gather.py open PROFILE N      fetch open runs in this order until N are of use, and check them all
+python benchmark/gather.py told PROFILE        a third draw of nanopore runs, by what laboratories write about their basecaller
 python benchmark/gather.py show                what became of every run
 """
 
@@ -23,6 +24,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
@@ -158,14 +160,14 @@ def unfit(row, profile):
     return None
 
 
-def genome(sample):
+def genome(sample, most=12e6):
     """The best genome made from a sample: complete ones first, then those in few pieces. Names of contaminated ones are kept out."""
     reply = ask(f"{GENOMES}/biosample/{sample}/dataset_report?page_size=50")
     good = []
     for r in json.loads(reply or b"{}").get("reports", []):
         info, stats = r["assembly_info"], r["assembly_stats"]
         size, pieces = int(stats["total_sequence_length"]), int(stats.get("number_of_contigs", 1))
-        if r["accession"].startswith("GCA") and not info.get("atypical") and 1e6 <= size <= 12e6 and pieces <= 300 and info.get("assembly_status", "current") == "current":
+        if r["accession"].startswith("GCA") and not info.get("atypical") and 1e6 <= size <= most and pieces <= 300 and info.get("assembly_status", "current") == "current":
             good.append((info["assembly_level"] != "Complete Genome", pieces, r["accession"], size, info.get("sequencing_tech", "")[:80]))
     return min(good, default=None)
 
@@ -208,14 +210,20 @@ def draw(profile, used, seen):
 
 RELATIVES = 12          # complete genomes of a species that are compared with a sample
 SMALL = 15_000_000      # largest genome that a small part of a run covers
+LARGE = 45_000_000      # the same for the third draw, which takes more of such a run. Moulds, many algae and malaria parasites are smaller
+LEAF = 80_000_000       # bases of a plant that are read to find those of its chloroplasts, which are many in every cell
 
 
-def related(species):
-    """Complete genomes of a species in random order, and their usual size."""
-    reply = ask(f"{GENOMES}/taxon/{urllib.parse.quote(species)}/dataset_report?filters.assembly_level=complete_genome&filters.assembly_version=current&filters.exclude_atypical=true&page_size=1000")
-    found = [(r["accession"], int(r["assembly_stats"]["total_sequence_length"])) for r in json.loads(reply or b"{}").get("reports", []) if r["accession"].startswith("GCA")]
-    found = [x for x in found if x[1] <= SMALL]
-    return sorted((a for a, _ in found), key=rank)[:RELATIVES], sorted(n for _, n in found)[len(found) // 2] if found else 0
+def related(species, most=SMALL):
+    """Complete genomes of a species in random order, and their usual size. Of larger organisms few are complete, so those in few pieces count too."""
+    for level in ("&filters.assembly_level=complete_genome",) + ("",) * (most > SMALL):
+        reply = ask(f"{GENOMES}/taxon/{urllib.parse.quote(species)}/dataset_report?filters.assembly_version=current&filters.exclude_atypical=true&page_size=1000{level}")
+        found = [(r["accession"], int(r["assembly_stats"]["total_sequence_length"])) for r in json.loads(reply or b"{}").get("reports", []) if r["accession"].startswith("GCA") and (level or int(r["assembly_stats"].get("number_of_contigs", 1)) <= 100)]
+        found = [x for x in found if 1e6 <= x[1] <= most]
+        if found:
+            break
+    size = sorted(n for _, n in found)[len(found) // 2] if found else 0
+    return sorted((a for a, _ in found), key=rank)[:RELATIVES if size <= SMALL else 3], size
 
 
 def draw_more(profile, entry):
@@ -238,6 +246,104 @@ def draw_more(profile, entry):
                             length=round(int(row["base_count"]) / int(row["read_count"])), genomes=near, size=size))
     seal(out)
     return dict(entry, more=time.strftime("%Y-%m-%d"), runs=entry["runs"] + out)
+
+
+TEXTS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+WORDS = ["dorado", '"super accuracy"', '"super accurate"', '"high accuracy basecalling"', *(f'"{m}@v5.{v}.0"' for m in ("sup", "hac") for v in (0, 2)), '"dna_r10.4.1_e8.2_400bps_sup"']
+MODE = {"sup": re.compile(r"\bsup\b|super[- ]?(?:high[- ])?accura|_sup[_.@\]\d]", re.I), "hac": re.compile(r"\bhac\b|high[- ]accura|_hac[_.@\d]", re.I)}
+NAMED = re.compile(r"r10\.?4\.?1?[\w.]*?_(sup|hac)[@_ -]*v?(\d\.\d)", re.I)
+NUMBER = re.compile(r"\b(?:sup|super[- ]?accura\w+|hac)\b[^|.;]{0,40}?v?\.?\s?(5\.[02]|4\.[123])(?:\.0)?\b|(?:sup|hac)[@_-]?v?(5\.[02]|4\.[123])", re.I)
+TOOL = re.compile(r"dorado[^|;\d]{0,40}?v?\.?\s?(\d+)\.(\d+)", re.I)
+OTHER = re.compile(r"r9\.?4|LSK1(?:09|10)|MIN106|PRO002|guppy|R10\.3", re.I)          # chemistry or program from before
+MADE = re.compile(r"duplex|herro|error[- ]?correct|polished reads|metagenom|adaptive sampling|cas9|amplicon", re.I)  # not the plain reads of one organism
+
+
+def written(text):
+    """Mode and version of the basecaller as a laboratory describes it, None if that stays open. Dorado 0.7 to 0.9 takes version 5.0 of
+    the models for this chemistry unless told otherwise, and Dorado 1 takes 5.2. Its builds inside the machine count from 7 and tell nothing."""
+    if m := NAMED.search(text):
+        return m[1].lower(), m[2]
+    mode = next((m for m, words in MODE.items() if words.search(text)), None)
+    if not mode or OTHER.search(text):
+        return None
+    if m := NUMBER.search(text):
+        return mode, m[1] or m[2]
+    if m := TOOL.search(text):
+        return (mode, "5.0") if m[1] == "0" and m[2] in "789" else (mode, "5.2") if m[1] == "1" else None
+    return None
+
+
+def describe():
+    """What laboratories wrote about every nanopore experiment that names its basecaller. Most files of the archive have lost that name."""
+    kept, wait = HOME / "told.jsonl", 0.4   # the archive allows three questions a second
+    if not kept.exists():
+        found = json.loads(ask(f"{TEXTS}/esearch.fcgi", urllib.parse.urlencode(dict(db="sra", retmax=50000, retmode="json", term=f'"oxford nanopore"[Platform] AND "wgs"[Strategy] AND ({" OR ".join(WORDS)})')).encode()))["esearchresult"]["idlist"]
+        lines = []
+        for i in range(0, len(found), 150):
+            time.sleep(wait)
+            for p in ElementTree.fromstring(ask(f"{TEXTS}/efetch.fcgi", urllib.parse.urlencode(dict(db="sra", retmode="xml", id=",".join(found[i:i + 150]))).encode())).iter("EXPERIMENT_PACKAGE"):
+                lines += told(p)
+        kept.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return [json.loads(line) for line in kept.open()]
+
+
+def told(package):
+    """The runs of one experiment and all that is written about it."""
+    e, s = package.find("EXPERIMENT"), package.find("STUDY")
+    parts = [e.findtext("TITLE"), *(e.findtext(f".//{t}") for t in ("DESIGN_DESCRIPTION", "LIBRARY_CONSTRUCTION_PROTOCOL", "LIBRARY_NAME")), *(f"{a.findtext('TAG')}: {a.findtext('VALUE')}" for a in e.iter("EXPERIMENT_ATTRIBUTE")),
+             *(f"{x.tag}: {x.text}" for x in e.iter() if x.tag in ("PROGRAM", "VERSION", "NOTES"))]
+    project = next((x.text for x in s.iter("EXTERNAL_ID") if x.get("namespace") == "BioProject"), s.get("accession"))
+    for r in package.iter("RUN"):
+        yield dict(run=r.get("accession"), reads=r.get("total_spots"), bases=r.get("total_bases"), date=(r.get("published") or "")[:10], study=s.get("alias") if (s.get("alias") or "").startswith("PRJ") else project,
+                   sample=next((x.text for x in package.iter("EXTERNAL_ID") if x.get("namespace") == "BioSample"), None), species=package.findtext("SAMPLE/SAMPLE_NAME/SCIENTIFIC_NAME"), lab=package.findtext("Organization/Name"),
+                   selection=e.findtext(".//LIBRARY_SELECTION"), text=" | ".join(p for p in parts if p), files=[f.get("filename") for f in r.iter("SRAFile") if f.get("supertype") == "Original"])
+
+
+def plastids(species):
+    """Complete chloroplast genomes of a plant."""
+    term = f'"{species}"[Organism] AND (chloroplast[Title] OR plastid[Title]) AND "complete genome"[Title] AND 90000:250000[SLEN]'
+    found = json.loads(ask(f"{TEXTS}/esearch.fcgi", urllib.parse.urlencode(dict(db="nuccore", retmax=200, retmode="json", idtype="acc", term=term)).encode()) or b"{}")
+    time.sleep(0.4)
+    return sorted(found.get("esearchresult", {}).get("idlist", []), key=rank)[:3]
+
+
+def draw_told(profile, entry):
+    """Runs whose laboratory names the basecaller of this model in words or in its files, one of each laboratory in random order, of any
+    organism with a genome of up to `LARGE` letters, or of a plant with known chloroplasts. The genome is that of the sample, or of a
+    relative that the reads correct. Two fifths are sealed before any is opened."""
+    out, why, studies = [], Counter(), defaultdict(list)
+    want = profile.rsplit("-", 1)[1], re.search(r"@v(\d\.\d)", KINDS[profile][0])[1]
+    drawn, first = {r["study"] for p in PORES for r in book().get(p, {}).get("runs", [])}, {r["run"] for r in entry["runs"]}
+    lab = lambda name, day: catalogue.lab(dict(center_name=(name or "").split(";")[0])) or day      # the day of release stands for a laboratory without a name
+    filed = [dict(run=r["run_accession"], reads=r["read_count"], bases=r["base_count"], date=r["first_public"], study=r["study_accession"], sample=r["sample_accession"], species=r["scientific_name"], lab=r["center_name"],
+                  selection=r["library_selection"], text="", files=[], url=r["url"]) for r in archive(profile)]
+    taken = {lab(r["lab"], r["date"]) for r in filed if r["run"] in first}
+    for r in filed + describe():
+        words = f"{r['text']} | {' '.join(f or '' for f in r['files'])}"
+        if ("url" in r or written(words) == want) and r["date"] >= SINCE and r["study"] not in used() | drawn and r["species"] and not MADE.search(f"{words} {r['species']}"):
+            studies[r["study"]].append(r)
+    for study in sorted(studies, key=rank):
+        for r in sorted(studies[study], key=lambda r: rank(r["run"]))[:3]:
+            reason = unfit(dict(library_source="GENOMIC", library_selection=r["selection"], read_count=r["reads"], base_count=r["bases"]), profile)
+            if reason or lab(r["lab"], r["date"]) in taken:
+                why[reason or "laboratory already drawn"] += 1
+                continue
+            own, near, leaf = genome(r["sample"], LARGE), [], []
+            size = own[3] if own else 0
+            if not own:
+                near, size = related(r["species"], LARGE)
+            if not own and not near:
+                leaf, size = plastids(r["species"]), 155_000
+            time.sleep(0.25)
+            if not own and not near and not leaf:
+                why["no genome of up to 45 million letters and no chloroplast"] += 1
+                continue
+            taken.add(lab(r["lab"], r["date"]))
+            out.append(dict(**({"url": r["url"]} if "url" in r else {}), run=r["run"], study=study, species=r["species"], date=r["date"], reads=int(r["reads"]), length=round(int(r["bases"]) / int(r["reads"])), size=size, lab=r["lab"],
+                            **(dict(genome=own[2], pieces=own[1], by=own[4]) if own else dict(genomes=near or leaf)), **(dict(plastid=True) if leaf else {})))
+            break
+    seal(out)
+    return dict(entry, told=time.strftime("%Y-%m-%d"), told_studies=len(studies), told_refused=dict(why.most_common()), runs=entry["runs"] + out)
 
 
 def seal(runs, seen=()):
@@ -287,8 +393,29 @@ def plain(text):
 
 
 def sequence(accession):
+    if not accession.startswith("GC"):  # a chloroplast is no assembly of its own
+        time.sleep(0.4)
+        return plain(ask(f"{TEXTS}/efetch.fcgi?db=nuccore&rettype=fasta&retmode=text&id={accession}").decode("ascii"))
     with zipfile.ZipFile(io.BytesIO(ask(f"{GENOMES}/accession/{accession}/download?include_annotation_type=GENOME_FASTA"))) as box:
         return plain(box.read(next(n for n in box.namelist() if n.endswith("_genomic.fna"))).decode("ascii"))
+
+
+def belonging(reads, text, folder):
+    """Leaves only the reads that belong to a small part of the genome from end to end, and says how many of all did."""
+    (folder / "part.fa").write_text(text)
+    hits = subprocess.run(["minimap2", "-t", "4", "-cx", "map-ont", "--secondary=no", "part.fa", reads.name], cwd=folder, capture_output=True, text=True, check=True).stdout
+    spans = defaultdict(lambda: [10**9, 0, 0])
+    for x in (line.split("\t") for line in hits.splitlines()):
+        a, b, n = spans[x[0]][0], spans[x[0]][1], int(x[1])
+        spans[x[0]] = [min(a, int(x[2])), max(b, int(x[3])), n]
+    lines = reads.read_text().split("\n")
+    records = ["\n".join(lines[i:i + 4]) + "\n" for i in range(0, len(lines) - 3, 4)]
+    # A circle is written as a line, so a read may lie on both of its ends.
+    mine = [r for r in records if (s := spans.get(r[1:].split(None, 1)[0])) and s[1] - s[0] >= 0.9 * s[2]]
+    reads.write_text("".join(mine))
+    if len(mine) < 200:
+        raise LookupError(f"only {len(mine)} of {len(records)} reads come from chloroplasts")
+    return round(len(mine) / len(records), 4)
 
 
 def reference(row, folder, reads=None):
@@ -336,7 +463,7 @@ def fetch(row, folder, paired, glance=False):
         most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
     else:
         deep, bases = BASES if "genome" in row else MORE
-        most = int(min(deep * row["size"], bases) / row["length"])
+        most = int((LEAF if row.get("plastid") else max(min(deep * row["size"], bases), 10 * row["size"])) / row["length"])
     first = max(0, row["reads"] - most) // 2 + 1
     dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
     files = [folder / f"{row['run']}{x}.fastq" for x in (("_1", "_2") if paired else ("",))]
@@ -529,11 +656,12 @@ def get(row, profile):
             (folder / "seen.json").write_text(json.dumps(out | dict(facts=FACTS)))
             return out
         files = fetch(row, folder, paired)
+        part = {"leaf": belonging(files[0], sequence(row["genomes"][0]), folder)} if row.get("plastid") else {}
         ref = reference(row, folder, files[0])
     except LookupError as error:
         out = dict(refused=str(error))
     else:
-        out = names(files[0])
+        out = names(files[0]) | part
         with (folder / "map.log").open("w") as log:
             maps = subprocess.Popen(["minimap2", "-t", "2", "-ax", preset(profile), "ref.fa", *(f.name for f in files)], cwd=folder, stdout=subprocess.PIPE, stderr=log)
             subprocess.run(["samtools", "sort", "-m", "256M", "-o", "map.bam", "-"], cwd=folder, stdin=maps.stdout, stderr=log, check=True)
@@ -657,6 +785,16 @@ def main():
         save(sys.argv[2], entry)
         for r in entry["runs"]:
             print(r["run"], r["species"], r["part"], len(r["genomes"]) if "genomes" in r else r["genome"], r["size"])
+    if sys.argv[1] == "told":
+        entry = book()[sys.argv[2]]
+        if "told" in entry:
+            raise SystemExit("Already drawn")
+        entry = draw_told(sys.argv[2], entry)
+        save(sys.argv[2], entry)
+        print(entry["told_studies"], "studies,", entry["told_refused"])
+        for r in entry["runs"]:
+            if "lab" in r:
+                print(r["run"], r["species"], r["part"], len(r["genomes"]) if "genomes" in r else r["genome"], r["size"], r["lab"], sep=" | ")
     if sys.argv[1] == "open":
         gather(sys.argv[2], int(sys.argv[3]), which=sys.argv[4] if sys.argv[4:] else None)
     if sys.argv[1] == "look":  # single runs of the open part, by hand

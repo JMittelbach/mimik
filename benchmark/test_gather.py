@@ -1,7 +1,9 @@
 """Rules of the second draw. python -m unittest test_gather"""
 
+import tempfile
 import unittest
 from collections import Counter
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -48,6 +50,59 @@ class Draw(unittest.TestCase):
         self.assertEqual(len({int(r["run"][1:]) // 6 for r in entry["runs"]}), 2 + len(new))   # one run of each laboratory
         self.assertFalse({"S0", "S12", "S20"} & {r["study"] for r in new})
         self.assertEqual([r["part"] for r in new], ["sealed"] * (2 * len(new) // 5) + ["open"] * (len(new) - 2 * len(new) // 5))
+
+    def test_laboratories_describe_their_basecaller_in_many_ways(self):
+        for text, meant in {"Dorado v0.9.1 with the SUP model (dna_r10.4.1_e8.2_400bps_sup@v5.0.0).": ("sup", "5.0"), "R10.4.1 SUP v5.0.0": ("sup", "5.0"), "Lion_dorado0.8.0_sup5.0.0_5mCG.bam": ("sup", "5.0"),
+                            "basecalled using Dorado v0.7.3 with the 'sup' (super-accurate) model version 5.0.0.": ("sup", "5.0"), "Basecalled with dorado 0.7.3 SUP": ("sup", "5.0"), "Dorado v.0.9.0 (super accurate mode)": ("sup", "5.0"),
+                            "Dorado v0.9.1 in high-accuracy mode": ("hac", "5.0"), "Dorado v7.6.7 with model dna_r10.4.1_e8.2_400bps_sup@v4.3.0": ("sup", "4.3"), "Dorado 1.1.0, super accuracy": ("sup", "5.2"),
+                            "dna_r10.4.1_e8.2_400bps_hac@v5.2.0": ("hac", "5.2"),
+                            # an old chemistry or program, a build inside the machine, no mode, or no version leaves it open
+                            "Guppy v5.016 super accuracy mode": None, "FLO-MIN106, Dorado 0.7.2 SUP": None, "Dorado v7.9.8 super accuracy": None, "Dorado 0.8.1": None, "super accurate basecalling": None, "Dorado 0.5.3 sup": None, "support by 5.0 grants": None}.items():
+            self.assertEqual(gather.written(text), meant, text)
+
+    def test_a_draw_by_descriptions_takes_one_run_of_each_laboratory(self):
+        def run(k, **more):
+            return dict(run=f"SRR{k}", reads="50000", bases="250000000", date=f"2025-01-{k:02}", study=f"PRJ{k}", sample=f"SAMN{k}", species="Yarrowia lipolytica", lab=f"Laboratory {k}", selection="RANDOM", text="Dorado 0.8.1 SUP", files=[None]) | more
+        rows = [run(k) for k in range(1, 11)] + [run(11, lab="laboratory 1", date="2025-02-01"), run(12, lab="Laboratory 2", date="2025-02-02"), run(13, text="Dorado 0.8.1 HAC"), run(14, text="Dorado 0.8.1 SUP duplex"), run(15, species="soil metagenome"),
+                                                 run(16, date="2024-01-01"), run(17, bases="60000000"), run(18, study="S1"), run(19, sample="none")]
+        filed = [dict(run_accession=r, read_count="50000", base_count="250000000", first_public="2025-01-05", study_accession=s, sample_accession="none", scientific_name=n, center_name=c, library_selection="RANDOM", url="x/y.bam")
+                 for r, s, n, c in (("ERR1", "S9", "Escherichia coli", "Laboratory 5;Lab"), ("ERR2", "S8", "Vitis vinifera", "Laboratory 20"))]
+        own = lambda sample, most: None if sample in ("SAMN3", "none") else (False, 2, f"GCA_{sample}", 20_000_000, "ONT")
+        with mock.patch.object(gather, "describe", return_value=rows), mock.patch.object(gather, "archive", return_value=filed), mock.patch.object(gather, "used", return_value={"S1"}), mock.patch.object(gather, "book", return_value={}), \
+                mock.patch.object(gather, "genome", side_effect=own), mock.patch.object(gather, "related", side_effect=lambda s, most: ([], 0) if s == "Vitis vinifera" else (["GCA_9.1"], 21_000_000)), \
+                mock.patch.object(gather, "plastids", return_value=["NC_1.1"]), mock.patch.object(gather.time, "sleep"):
+            got = gather.draw_told("ont-r10-sup", dict(seed="x", runs=[dict(run="ERR1", study="S9", date="2025-01-05", part="open")]))
+        self.assertEqual(got["runs"][0], dict(run="ERR1", study="S9", date="2025-01-05", part="open"))
+        new = got["runs"][1:]
+        self.assertTrue({r["run"] for r in new} <= {f"SRR{k}" for k in (*range(1, 13), 19)} - {"SRR5"} | {"ERR2"})     # laboratory 5 was drawn before
+        self.assertEqual(len({r["lab"].lower() for r in new}), len(new))
+        self.assertEqual(len(new), 11)
+        self.assertEqual([r["part"] for r in new], ["sealed"] * 4 + ["open"] * 7)
+        self.assertTrue(all(("genomes" in r) == (r["run"] in ("SRR3", "SRR19", "ERR2")) for r in new))
+        self.assertEqual([(r["run"], r["genomes"], r["url"]) for r in new if r.get("plastid")], [("ERR2", ["NC_1.1"], "x/y.bam")])
+        self.assertEqual([r["study"] for r in new], sorted((r["study"] for r in new), key=gather.rank))
+
+    def test_only_reads_from_the_chloroplast_are_left(self):
+        rng = np.random.default_rng(3)
+        leaf, rest = ("".join("ACGT"[k] for k in rng.integers(0, 4, n)) for n in (60_000, 400_000))
+        record = lambda name, s: f"@{name} more\n{s}\n+\n{'I' * len(s)}\n"
+        inside = [record(f"in{k}", (leaf + leaf)[a:a + 3000]) for k, a in enumerate(rng.integers(0, 60_000, 250))]     # some cross the place where the circle was cut
+        outside = [record(f"out{k}", rest[a:a + 3000]) for k, a in enumerate(rng.integers(0, 390_000, 700))] + [record(f"half{k}", leaf[a:a + 1500] + rest[a:a + 1500]) for k, a in enumerate(rng.integers(0, 50_000, 50))]
+        with tempfile.TemporaryDirectory() as folder:
+            reads = Path(folder) / "r.fastq"
+            reads.write_text("".join(outside + inside))
+            self.assertEqual(gather.belonging(reads, f">leaf\n{leaf}\n", Path(folder)), 0.25)
+            self.assertEqual(reads.read_text(), "".join(inside))
+            reads.write_text("".join(outside + inside[:100]))
+            with self.assertRaises(LookupError):
+                gather.belonging(reads, f">leaf\n{leaf}\n", Path(folder))
+
+    def test_what_is_written_about_an_experiment(self):
+        text = """<EXPERIMENT_PACKAGE><EXPERIMENT><TITLE>WGS of a yeast</TITLE><DESIGN><DESIGN_DESCRIPTION>Dorado 0.8.1 SUP</DESIGN_DESCRIPTION><LIBRARY_DESCRIPTOR><LIBRARY_NAME>Y1</LIBRARY_NAME><LIBRARY_SELECTION>RANDOM</LIBRARY_SELECTION></LIBRARY_DESCRIPTOR></DESIGN></EXPERIMENT>
+            <Organization><Name>Somewhere</Name></Organization><STUDY alias="PRJNA7" accession="SRP1"/><SAMPLE><SAMPLE_NAME><SCIENTIFIC_NAME>Yarrowia lipolytica</SCIENTIFIC_NAME></SAMPLE_NAME><IDENTIFIERS><EXTERNAL_ID namespace="BioSample">SAMN7</EXTERNAL_ID></IDENTIFIERS></SAMPLE>
+            <RUN_SET><RUN accession="SRR7" total_spots="10" total_bases="1000" published="2025-03-01 10:00:00"><SRAFiles><SRAFile filename="y1_sup.fq.gz" supertype="Original"/><SRAFile filename="SRR7" supertype="Primary ETL"/></SRAFiles></RUN></RUN_SET></EXPERIMENT_PACKAGE>"""
+        self.assertEqual(list(gather.told(gather.ElementTree.fromstring(text))), [dict(run="SRR7", reads="10", bases="1000", date="2025-03-01", study="PRJNA7", sample="SAMN7", species="Yarrowia lipolytica", lab="Somewhere", selection="RANDOM",
+                                                                                       text="WGS of a yeast | Dorado 0.8.1 SUP | Y1", files=["y1_sup.fq.gz"])])
 
     def test_the_archive_record_alone_can_rule_out_a_run(self):
         row = self.rows(1)[0]
@@ -98,7 +153,6 @@ class Rules(unittest.TestCase):
     def test_nanopore_reads_name_their_basecaller(self):
         import gzip
         import struct
-        import tempfile
         from pathlib import Path
         from unittest import mock
         model = gather.KINDS["ont-r10-sup"][0]
@@ -139,7 +193,6 @@ class Facts(unittest.TestCase):
         self.assertEqual(gather.broken(low, bad), [40, 70])
 
     def test_what_reads_tell_by_themselves(self):
-        import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "a.fastq"
@@ -152,7 +205,6 @@ class Facts(unittest.TestCase):
         self.assertEqual([gather.trimmed(*x) for x in ((151, 400, 151), (150, 400, 151), (90, 90, 151), (92, 90, 151), (120, 400, 151), (60, 90, 151))], [False] * 4 + [True] * 2)
 
     def test_facts_of_a_small_run(self):
-        import tempfile
         from pathlib import Path
         import pysam
         rng = np.random.default_rng(1)
@@ -192,7 +244,6 @@ class Facts(unittest.TestCase):
 
 class Relatives(unittest.TestCase):
     def test_the_genome_of_a_relative_becomes_that_of_the_sample(self):
-        import tempfile
         from pathlib import Path
         rng = np.random.default_rng(3)
         sample = "".join(rng.choice(list("ACGT"), 60_000))
