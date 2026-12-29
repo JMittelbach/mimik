@@ -1,7 +1,8 @@
 """Learning from many runs and judging by others. Every run lies on the genome of its own sample, see gather.py.
 
 many.py train PROFILE KIND            data/train/PROFILE-KIND-many: pieces of the genomes of all training runs, equally deep
-many.py mix PROFILE KIND HUMAN MB     data/train/PROFILE-KIND-mixed: half the bases from human cells in data/train/HUMAN, half from all training runs
+many.py mix PROFILE KIND HUMAN MB [one]   data/train/PROFILE-KIND-mixed: half the bases from human cells in data/train/HUMAN, half from all training
+                                      runs. With "one" the human cells count as one laboratory among the others
 many.py write PROFILE KIND LABEL MODEL [vary]   reads of a model on the genome of every validation run
 many.py judge PROFILE KIND LABEL ...  is a simulated run as close to a real one as another real run is?
 many.py rehearse MODEL                all steps of the final test, on validation runs
@@ -205,19 +206,21 @@ def train(profile, kind):
     (root / "runs.json").write_text(json.dumps(table, indent=1))
 
 
-def mix(profile, kind, human, million):
-    """Long reads of human cells and of all training runs, half the bases each. Every laboratory gives as many, from places in its genome
+def mix(profile, kind, human, million, one=False):
+    """Long reads of human cells and of all training runs, half the bases each or as many from the cells as from any other laboratory. Every laboratory gives as many, from places in its genome
     that lie apart, so that a model learns neither one genome nor one laboratory by heart."""
     source, root = TRAINED / human, TRAINED / f"{profile}-{kind.replace(' ', '-')}-mixed"
     aside(root, "built again")
     root.mkdir(parents=True)
-    learn, half = parts(profile, kind)[0], million * 1e6 / 2
+    learn = parts(profile, kind)[0]
+    people = million * 1e6 / (len(learn) + 1 if one else 2)
+    each = (million * 1e6 - people) / len(learn)
     with pysam.AlignmentFile(str(source / "train.bam")) as f:
-        share = min(0.99999, half / sum(r.query_length or 0 for r in f if not r.flag & 0x904))
+        share = min(0.99999, people / sum(r.query_length or 0 for r in f if not r.flag & 0x904))
     subprocess.run(["samtools", "view", "-b", "-s", f"{7 + share:.5f}", "-o", str(root / "human.bam"), str(source / "train.bam")], check=True)
     bams, texts, table = ["human.bam"], ([(source / "ref.fa").read_text()], [(source / "masked.fa").read_text()]), {"human": round(share, 3)}
     for row in learn:
-        run, each = row["run"], half / len(learn)
+        run = row["run"]
         ref, known = genome(run)
         places = pieces(known, SPAN[False], max(1, round(each / DEEP / SPAN[False])), zlib.crc32(run.encode()))
         got = molecules(home(run) / "map.bam", False, places)
@@ -442,7 +445,7 @@ def main():
     if what == "train":
         train(profile, kind)
     if what == "mix":
-        mix(profile, kind, rest[0], float(rest[1]))
+        mix(profile, kind, rest[0], float(rest[1]), rest[2:] == ["one"])
     if what == "write":
         for r in valid:
             write(profile, r["run"], rest[0], rest[1], ["--vary-run"] if rest[2:] else [])

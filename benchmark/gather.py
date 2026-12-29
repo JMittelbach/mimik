@@ -712,6 +712,11 @@ def refuse(profile, seen, sealed=False):
         out.append(f"reads named {seen['names']} come from another machine")
     if kind(profile, seen["values"]) is None:
         out.append(f"quality values {sorted(map(int, seen['values']))[:12]} are not those of this machine")
+    good = sum(v for q, v in seen["values"].items() if int(q) >= 40)
+    if profile in PORES and not seen["names"] and good < 0.2:
+        # A name in the reads is proof, but a description may be wrong. Two of the first 28 laboratories had 0% and 5% of such bases and not
+        # one good read in 20,000. All others had 38% or more, however many errors they made, and even the simpler HAC models give 27%.
+        out.append(f"only {good:.0%} of the bases have high quality, so a simpler basecaller wrote them than the laboratory says")
     if paired and seen["full"] < 0.3:
         out.append(f"only {seen['full']:.0%} of the reads have full length")
     if seen.get("cut", 0) >= 0.1:

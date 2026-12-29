@@ -139,6 +139,11 @@ class Rules(unittest.TestCase):
             self.assertEqual([len(gather.refuse("novaseq-x", seen(**change), sealed)) for sealed in (False, True)], [1, 0])
         self.assertEqual(gather.refuse("novaseq-x", dict(refused="holds no pairs")), ["holds no pairs"])
 
+    def test_a_described_basecaller_must_fit_the_reads(self):
+        model, poor, fair = gather.KINDS["ont-r10-sup"][0], *({str(q): share / 10 if q >= 40 else (1 - share) / 38 for q in range(2, 50)} for share in (.05, .3))
+        for names, values, refused in ((None, poor, 1), (None, fair, 0), (model, poor, 0), (model, fair, 0)):
+            self.assertEqual(len(gather.refuse("ont-r10-sup", seen(names=names, values=values, errors=40_000))), refused)
+
     def test_the_reads_alone_can_rule_out_a_run(self):
         facts = ("names", "values", "cycles", "full", "adapter")
         alone = lambda **change: gather.refuse("novaseq-x", {k: v for k, v in seen(**change).items() if k in facts})
