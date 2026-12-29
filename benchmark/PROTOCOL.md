@@ -14,6 +14,7 @@ What is judged is the default mode of `mimik dna`.
 
 - `gathered.json` holds the draw. For every platform, the public archive was asked for runs of microbes whose own sample has a finished genome. One run was drawn from each study, at random, with no two of a platform from one laboratory, day of release or flow cell as far as the archive tells. Two fifths of each platform, 60 at most, were **sealed** at once by the same random order. The others are open for training and validation.
 - A run is held against the genome of **its own sample**. In the first test many runs had to share a genome, which left few of them.
+- **ONT SUP** had only two sealed runs, as few microbes read this way have a genome of their own sample. A second draw on 29 December took one run of each laboratory left whose species has a complete genome, by the same rules, and sealed two of seven before any was opened. Their genome is the closest of twelve of the species, corrected by the reads until it is that of the sample (`gather.corrected`). Errors that most reads of a run share are hidden by that, for real and simulated reads alike.
 - Runs are opened in the order of the draw until eight are of use or none is left. A run is ruled out only by the rules in `gather.refuse`: another machine or quality values it cannot write, reads cut by somebody, adapter in half of the reads, another strain or too little of the genome. **Errors are never a reason.** Damage of the DNA and failed cycles rule out a training run, but not a sealed one. All that were opened are listed with their reasons.
 - A download that fails is repeated. No run is passed over for the network.
 
@@ -22,7 +23,7 @@ What is judged is the default mode of `mimik dna`.
 | `miseq`, `hiseq-2500`, `nextseq-2000`, `nextseq-2000-q40`, `novaseq-x`, `novaseq-x-q9` | 60 for each machine | Verdict |
 | `sequel2-hifi` | 60 | Verdict |
 | `revio-hifi` | 28 | Verdict |
-| `ont-r10-sup` | 2 | Description only |
+| `ont-r10-sup` | 4 | Verdict only if all four are of use |
 | `ont-r10-hac` | 1 | Nothing, a comparison needs two runs |
 | `novaseq-6000` | none | Its model passed the first test and has not changed |
 
@@ -41,7 +42,7 @@ What is judged is the default mode of `mimik dna`.
 
 - All runs are microbes. They say little about long repeats, long homopolymers or mapping in human DNA. How the models do on human reads was looked at on validation runs only.
 - The average of a platform is judged. A single run of somebody can lie far from it, for which there is `mimik train`.
-- Eight models are judged at 5% on each side without correction for their number, so a verdict in such a table may be wrong by chance.
+- Up to nine models are judged at 5% on each side without correction for their number, so a verdict in such a table may be wrong by chance.
 - Whether variant callers behave alike, and the statistics of single measures, were part of the first test and are not repeated.
 
 ## Order of work
