@@ -475,6 +475,10 @@ fn short_reads_are_learned_and_written() {
     let Profile::Illumina(on) = on.profile else { panic!("wrong platform") };
     assert_eq!((on.lengths[0], &on.alphabet[..]), (59, &[25, 37][..]));
     assert!(mimik(&d, "dna --reference g.fa --model on.mimik --coverage 5x --output on").status.success());
+    // The model it started from is an input, so it is never replaced.
+    let before = fs::read(d.at("x.mimik")).unwrap();
+    assert!(!mimik(&d, "train --reference g.fa --bam cut.bam --start x.mimik --output x.mimik --overwrite").status.success());
+    assert_eq!(fs::read(d.at("x.mimik")).unwrap(), before);
     // Models of other qualities are refused with a reason.
     save(&d, "other.mimik", perfect(vec![60], 100..200));
     let o = mimik(&d, "train --reference g.fa --bam cut.bam --start other.mimik --output no.mimik");

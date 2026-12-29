@@ -133,7 +133,7 @@ impl Model {
 
     pub fn load(path: &Path) -> Result<Self> {
         let bad = |e: &dyn fmt::Display, advice: &str| Problem::new("Cannot use this model").fact("Model", path.display()).cause(e).advice(advice);
-        let file = File::open(path).map_err(|e| bad(&e, "Check the path given to --model. `mimik models` lists the models at hand."))?;
+        let file = File::open(path).map_err(|e| bad(&e, "Check the path. `mimik models` lists the models at hand."))?;
         Ok(Self::read(BufReader::new(file)).map_err(|e| bad(&e, "Use another .mimik file or train it again."))?)
     }
 

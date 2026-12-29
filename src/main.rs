@@ -218,7 +218,8 @@ fn train(reference: &Path, bam: &Path, platform: Option<String>, output: PathBuf
     if output.extension().is_none_or(|e| e != "mimik") {
         return Err(Problem::new("Unsuitable name for a model").fact("Requested", output.display()).advice(format!("Give it the ending .mimik, such as --output {}", output.with_extension("mimik").display())).into());
     }
-    let pending = Pending::new(output.clone(), &[reference, bam], common.overwrite)?;
+    let inputs: Vec<&Path> = [reference, bam].into_iter().chain(effort.start.as_deref()).collect();
+    let pending = Pending::new(output.clone(), &inputs, common.overwrite)?;
     limits(common)?;
     let bam::Info { platform: stated, genome, about, .. } = bam::info(bam)?;
     if let (Some(a), Some(b)) = (&platform, &stated) {

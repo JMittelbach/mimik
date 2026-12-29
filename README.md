@@ -53,6 +53,18 @@ Sort the BAM by coordinate for training. It then needs about 1.2 bytes per refer
 
 Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another one. For short reads they are equally good. For long reads chance matters: models of three seeds differed by up to 7% in how well they foresaw an unseen run, and the worst one also wrote less realistic reads. The long-read models here are the best of three by that measure, and `mimik models --info` tells the seed. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
 
+`--start data/models/revio-hifi.mimik` lets a training begin with what a ready-made model knows, instead of from nothing. The model has to be of the same platform and know the quality values of your reads, or Mimik says why not. It was tested on 19 runs that the ready-made models had not learned from, judged on reads left out of the training. The numbers are average distances to the run, smaller is better:
+
+| Reads to learn from | Runs | Ready-made model, not trained | Trained from nothing | Trained with `--start` | `--start` better in |
+|---|---:|---:|---:|---:|---:|
+| Illumina, about 2 Mb | 10 | 1.14 | 0.84 | 0.39 | 10 of 10 |
+| Illumina, 12,000 pairs | 12 | 1.25 | 0.34 | 0.29 | 11 of 12 |
+| Illumina, 120,000 pairs | 12 | 1.25 | 0.29 | 0.26 | 8 of 12 |
+| Long reads, 3 to 7 Mb of one region | 6 | 1.54 | 1.36 | 0.97 | 6 of 6 |
+| Long reads, all at hand, up to 80 Mb | 7 | 1.60 | 0.84 | 0.76 | 4 of 7 |
+
+So use it when you have few reads. With many it hardly matters. In one of the nanopore runs with 8 Mb spread thinly over the whole genome, any training made things worse than the ready-made model, with `--start` most of all. NovaSeq 6000 and Sequel II of 20 kb were not tested, as every run at hand had served for their models.
+
 `--read-length` writes shorter Illumina reads, any length up to the longest that the model learned. A shorter read is the beginning of the longest one.
 
 Depth and sampling count the same bases: known ones in stretches that hold the shortest usable read. That is the read length for Illumina, and for long reads the shortest read of the model or 1,000 bases, whichever is less. Every such stretch gets the depth asked for, also in references of many short pieces. Only the ends of a piece stay a little thinner. Letters other than A, C, G and T count as unknown and end a stretch. Mimik says how many sequences and bases it leaves out, and warns from 1% on. It writes at least one read, and warns when the depth differs from the one asked for by more than 5%.
