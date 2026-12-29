@@ -75,7 +75,7 @@ sealed for the next final test and have not been opened. Of the others, this is 
 | NovaSeq X | 112 | 56: 32 older, 24 newer | quality values (33), other machine (31) |
 | Revio | 42 | 22 | hardly covered (14), other machine (5) |
 | Sequel II | 60 | 31 | quality values (28), many reads below 99% (19) |
-| ONT SUP | 4 | 3 | mapped |
+| ONT SUP | 10 | 8 | mapped, a second strain |
 | ONT HAC | 2 | 1 | mapped |
 
 A run can have several reasons. What this showed:
@@ -85,7 +85,7 @@ A run can have several reasons. What this showed:
 * **Ten runs filed as HiSeq 2500 were written by a MiSeq.** Their read names are gone, but a MiSeq hardly ever gives a quality of 40 or
   more, and a HiSeq does so all the time. All runs that kept the name of a MiSeq fail this rule and no run with the name of a HiSeq does. With
   them the new HiSeq model was no better than the old one, without them it is. No such run was in the first final test.
-* **ONT runs with a genome of their own sample are rare.** Only seven studies for SUP and three for HAC have one.
+* **ONT runs with a genome of their own sample are rare.** Only seven studies for SUP and three for HAC have one. For SUP seven more were drawn, held against a corrected relative.
 * **The ONT SUP model had seen showcase runs only.** Its cells hold 0.08% errors, those of three other laboratories 0.2 to 1.1%.
 * **Leftover adapter is no fact about the machine.** Laboratories trim long reads or do not, so clipped ends are left out when runs are compared.
 
@@ -109,9 +109,11 @@ What became of it:
   microbes and a much worse one for human reads (distance 2.2 to 2.4 instead of 1.1).
 * **Sequel II**: `sequel2-hifi` learned from 23 runs of microbes. It is closer to other laboratories (1.79 instead of 2.98) and further from the human
   library that the former model came from (about 2.1 instead of 0.75). Mixtures of both were good at neither. `sequel2-hifi-20kb` stays as it was.
-* **ONT SUP stays as it was.** With the three usable laboratories added, three trainings were all further from unseen human reads (1.59, 1.67 and 1.77
-  instead of 1.54). On the microbes, each run judged by a model that had not seen it, the gain was small (2.04 instead of 2.20) and one of the three
-  runs got worse. Three runs cannot settle this.
+* **ONT SUP** learned from its five human cells and four laboratories that read microbes, half of the reads each. With only three usable
+  laboratories nothing could be settled, so a second draw added runs whose species has a complete genome. That of the closest strain, corrected by
+  the reads, stands for the one of the sample. On four laboratories that no training saw, the new model lies at 1.93 instead of 2.27, where two real runs lie
+  1.63 apart. On human reads of Oxford Nanopore itself it is further away (1.83 instead of 1.54). A model of microbes alone came to 1.83 and 1.97 on
+  the laboratories, but to 2.18 and 2.42 on human reads.
 * **ONT HAC stays as it was**, as only one run could be used.
 
 ## Faults of ours

@@ -1,6 +1,6 @@
 # Mimik
 
-Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. The [final test](benchmark/FINAL.md) of 28 December 2026 says how real its reads were, next to other simulators. Eight models are newer. [Status](benchmark/STATUS.md) says what works and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
+Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. The [final test](benchmark/FINAL.md) of 28 December 2026 says how real its reads were, next to other simulators. Nine models are newer. [Status](benchmark/STATUS.md) says what works and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
 
 On Linux x86-64 with Pixi and GNU time installed, run from the project root.
 
@@ -27,10 +27,10 @@ Two rounds of testing have to be told apart.
 **The sealed test of 28 December 2026** opened runs that nobody had looked at. [FINAL.md](benchmark/FINAL.md) has every number, good and bad:
 
 - **NovaSeq 6000:** as hard to tell from a real run as another real run is. This is the only platform for which that has been shown on sealed runs, and its model has not changed since.
-- **Nanopore, Sequel II of 20 kb:** closer to real reads than the other simulators, but not yet like a real run, or not known. These models have not changed since either.
-- **MiSeq, HiSeq 2500, NextSeq 2000, NovaSeq X, Revio and Sequel II of 11 kb** have new models since then, so its results on them describe the former ones.
+- **Nanopore HAC, Sequel II of 20 kb:** closer to real reads than the other simulators, but not yet like a real run, or not known. These models have not changed since either.
+- **MiSeq, HiSeq 2500, NextSeq 2000, NovaSeq X, Revio, Sequel II of 11 kb and nanopore SUP** have new models since then, so its results on them describe the former ones.
 
-**The new models** learned from 5 to 40 runs, each from another study. On up to eight runs that they had not learned from, the distance to a real run was as follows. Smaller is better. **This is not a proof**, as the same runs helped to choose between models. A test on new sealed runs is [prepared](benchmark/PROTOCOL.md) and has not been run.
+**The new models** learned from 5 to 40 runs, nearly all from different studies. On up to eight runs that they had not learned from, the distance to a real run was as follows. Smaller is better. **This is not a proof**, as the same runs helped to choose between models. A test on new sealed runs is [prepared](benchmark/PROTOCOL.md) and has not been run.
 
 | Model | Between two real runs | New model | Former model |
 |---|---:|---:|---:|
@@ -42,11 +42,12 @@ Two rounds of testing have to be told apart.
 | `novaseq-x-q9` | 0.99 | 0.81 | 2.20 |
 | `revio-hifi` | 1.16 | 1.27 | 2.55 |
 | `sequel2-hifi` | 1.67 | 1.79, not settled | 2.98 |
+| `ont-r10-sup` | 1.63 | 1.93, not settled | 2.27 |
 
 - **Runs of a platform differ a lot**, most of all on MiSeq and HiSeq 2500. A model of many laboratories writes their average and is not a copy of any one of them.
-- **What got worse:** on human reads of the one laboratory that the former models came from, the new HiSeq 2500 model is further away (1.82 instead of 0.86), and so is the new Sequel II model (about 2.1 instead of 0.75). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
+- **What got worse:** on human reads of the one laboratory that the former models came from, the new HiSeq 2500 model is further away (1.82 instead of 0.86), and so is the new Sequel II model (about 2.1 instead of 0.75). Nanopore SUP is a little further from human reads of Oxford Nanopore itself (1.83 instead of 1.54). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
 - **`nextseq-2000-q40` and `novaseq-x-q9`** are for runs whose machines write other quality values than those of `nextseq-2000` and `novaseq-x`.
-- **Nanopore HAC** could not be compared with several laboratories, as only one public run could be used, and SUP only with three.
+- **Nanopore HAC** could not be compared with several laboratories, as only one public run could be used, and SUP only with four.
 - **Before you judge a variant caller with these reads:** NovaSeq 6000 reads were too easy for bcftools, and Sequel II reads gave twice as many false indels as real ones.
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
@@ -90,8 +91,9 @@ How much do simulated runs differ from each other? 100% is as much as two real r
 | `novaseq-x-q9` | 15% | 116% |
 | `revio-hifi` | 40% | 119% |
 | `sequel2-hifi` | 72% | 129% |
+| `ont-r10-sup` | 3% | 106% |
 
-**The option is not closer to a given real run.** On all eight models the average was closer (NovaSeq X 0.61 against 1.08, MiSeq 2.80 against 3.01), so for a single dataset the average is the better choice. The final test of 28 December said the same of NovaSeq 6000 and MiSeq. On NovaSeq X the option makes runs differ more than real ones do, on MiSeq and HiSeq 2500 less. Inside a single dataset, relationships such as that between read quality and errors were less realistic with it on seven of eight platforms, measured on the former models.
+**The option is not closer to a given real run.** On all nine models the average was closer (NovaSeq X 0.61 against 1.08, MiSeq 2.80 against 3.01), so for a single dataset the average is the better choice. The final test of 28 December said the same of NovaSeq 6000 and MiSeq. On NovaSeq X the option makes runs differ more than real ones do, on MiSeq and HiSeq 2500 less. Inside a single dataset, relationships such as that between read quality and errors were less realistic with it on seven of eight platforms, measured on the former models.
 
 The option needs a model that knows at least four comparable runs. A model that you train on one run has too few. Mimik then stops and says so. `mimik models --info` tells which models can do it.
 

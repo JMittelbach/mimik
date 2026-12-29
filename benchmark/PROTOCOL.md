@@ -2,7 +2,7 @@
 
 The first final test (`PROTOCOL-1.md`, `FINAL.md`) found most models too far from real runs. Since then all runs were audited (`AUDIT.md`), many more were gathered, the program learned more about short reads, and most models were trained again. The runs of the first test are used up, so this test has a **new draw**. This text says, before a sealed run of it is opened, what will be measured and which result counts as what.
 
-**State: draft. Not frozen yet.**
+**State: final, 29 December 2026.** Frozen in `freeze.json` before the first sealed run was opened. The rehearsal on validation runs changed neither margin nor rules.
 
 ## The question
 

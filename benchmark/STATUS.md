@@ -4,6 +4,8 @@ Milestone one's audit and rules follow further down. This first part describes t
 
 **The final test ran on 28 December 2026, and its results are in [FINAL.md](FINAL.md).** On NovaSeq 6000, Mimik's reads were as hard to tell from a real run as another real run, and those of ART and InSilicoSeq were not. On MiSeq the test could not tell good from bad. The other platforms were only described, and NextSeq 2000 has no result. For it, the sealed runs, the calibration runs and HG001 were opened once. The RNA sample SAMN02199429 stays sealed. What follows was written before.
 
+Nine models were trained again on 28 and 29 December. [AUDIT.md](AUDIT.md) tells why and on what, and [PROTOCOL.md](PROTOCOL.md) how they are tested on new sealed runs.
+
 ## Third round, 27 December 2026: last development before the final test
 
 Nothing sealed was opened in this round: no HG001 read, no SEQC sample, no drawn calibration or final run. HG002 and HG004 were not scored again.

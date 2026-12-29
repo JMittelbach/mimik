@@ -45,7 +45,7 @@ pixi run --locked saturation plan PROFILE      # would more runs, reads, trainin
 pixi run --locked frozen                       # are the methods frozen, and what changed since
 ```
 
-Eight models are newer than that test. [AUDIT.md](AUDIT.md) tells which runs they learned from and which were refused. The [protocol](PROTOCOL.md) of a second test on new sealed runs, listed in [gathered.json](gathered.json), is a draft and the test has not been run:
+Nine models are newer than that test. [AUDIT.md](AUDIT.md) tells which runs they learned from and which were refused. The [protocol](PROTOCOL.md) of a second test on new sealed runs, listed in [gathered.json](gathered.json), is a draft and the test has not been run:
 
 ```bash
 python benchmark/many.py rehearse MODEL        # the whole test on validation runs
