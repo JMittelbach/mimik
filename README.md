@@ -37,17 +37,18 @@ Mimik was tested twice on sealed runs that nobody had looked at. A classifier le
 | `novaseq-x-q9` | 0.96 | 0.71 | as close |
 | `revio-hifi` | 1.56 | 1.35 | as close |
 | `sequel2-hifi` | 1.97 | 2.01 | as close |
-| `ont-r10-sup` | 1.48 | 2.06 | none, only three runs could be used. The weakest of these |
+| `ont-r10-sup`, the model before the present one | 1.48 | 2.06 | none, only three runs could be used. The weakest of these |
 | `ont-r10-hac`, `sequel2-hifi-20kb` | | | none, too few runs. In the first test closer to real reads than other simulators, but not yet like a real run, or not known |
 
+- **`ont-r10-sup` was replaced after the test.** The present model learned from 13 laboratories instead of 4. On eight others it is 0.1 to 0.2 closer to real reads, and on human reads as close as before. It was not tested on sealed runs. [NANOPORE.md](benchmark/NANOPORE.md) has the numbers.
 - **Runs of a platform differ a lot**, most of all on MiSeq and HiSeq 2500. A model of many laboratories writes their average, which lies closer to most runs than they do to each other. It is not a copy of any one of them. For that, train on the run.
-- **All sealed runs were microbes.** On human reads some new models are further away than the former ones: HiSeq 2500 (1.82 instead of 0.86, reads of the one laboratory that the former model learned from), Sequel II (about 2.1 instead of 0.75) and nanopore SUP (1.83 instead of 1.54). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
+- **All sealed runs were microbes.** On human reads some new models are further away than the former ones: HiSeq 2500 (1.82 instead of 0.86, reads of the one laboratory that the former model learned from), Sequel II (about 2.1 instead of 0.75) and nanopore SUP (1.85 instead of 1.54). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
 - **`nextseq-2000-q40` and `novaseq-x-q9`** are for runs whose machines write other quality values than those of `nextseq-2000` and `novaseq-x`.
 - **Before you judge a variant caller with these reads:** NovaSeq 6000 reads were too easy for bcftools, and Sequel II reads gave twice as many false indels as real ones.
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
 
-Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another one. For short reads they are equally good. For long reads chance matters: models of three seeds differed by up to 7% in how well they foresaw an unseen run, and the worst one also wrote less realistic reads. The long-read models here are the best of three by that measure, and `mimik models --info` tells the seed. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
+Every training starts from the same random numbers, so the same reads give the same model. `--seed 2` gives another one. For short reads they are equally good. For long reads chance matters: models of three seeds differed by up to 7% in how well they foresaw an unseen run, and the worst one also wrote less realistic reads. The long-read models here are the best of three by that measure, but for `ont-r10-sup`, where it did not tell a good model from a bad one, and `mimik models --info` tells the seed. `--budget 2` lets the network learn from twice as many places, which takes twice as long. The summary and `mimik models --info` tell what the network saw.
 
 `--start data/models/revio-hifi.mimik` lets a training begin with what a ready-made model knows, instead of from nothing. The model has to be of the same platform and know the quality values of your reads, or Mimik says why not. It was tested on 19 runs that the ready-made models had not learned from, judged on reads left out of the training. The numbers are average distances to the run, smaller is better:
 
@@ -86,7 +87,7 @@ How much do simulated runs differ from each other? 100% is as much as two real r
 | `novaseq-x-q9` | 15% | 116% |
 | `revio-hifi` | 40% | 119% |
 | `sequel2-hifi` | 72% | 129% |
-| `ont-r10-sup` | 3% | 106% |
+| `ont-r10-sup` | 6% | 82% |
 
 **The option is not closer to a given real run.** On all nine models the average was closer (NovaSeq X 0.61 against 1.08, MiSeq 2.80 against 3.01), so for a single dataset the average is the better choice. The final test of 28 December said the same of NovaSeq 6000 and MiSeq. On NovaSeq X the option makes runs differ more than real ones do, on MiSeq and HiSeq 2500 less. Inside a single dataset, relationships such as that between read quality and errors were less realistic with it on seven of eight platforms, measured on the former models.
 

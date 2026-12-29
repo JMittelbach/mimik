@@ -124,7 +124,7 @@ def gathered(profile, kind, amount=30_000):
     """The training runs of a model of many.py and how their coverage follows GC. All give as many molecules."""
     import many
     from concurrent.futures import ProcessPoolExecutor
-    runs = [r["run"] for r in many.parts(profile, kind)[0]]
+    runs = [r["run"] for r in many.parts(profile, kind)[0] if not r.get("plastid")]   # a chloroplast says little about coverage and lengths
     amount = amount if many.gather.KINDS[profile][2] else amount // 10
     with ProcessPoolExecutor(4) as pool:
         found = dict(zip(runs, pool.map(alone, [(profile, kind, r, amount) for r in runs])))

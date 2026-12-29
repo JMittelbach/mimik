@@ -1,0 +1,88 @@
+# More laboratories for nanopore, 29 December 2026
+
+The second final test left ONT SUP as the weakest model, taught by four laboratories. This round looked for more of them, of any organism, and trained again. **The new SUP model is a little closer to laboratories that it does not know, and as close to human reads as before. HAC stays as it was.** No sealed run was opened.
+
+## Why runs were hard to find
+
+The archives list 116,685 nanopore runs of whole genomes since June 2024, from 6,673 studies. What is missing is the name of the basecaller, without which a run is of no use for a model of one basecaller.
+
+- 82% of the studies exist only as copies that the archive made. These have lost the names of the reads, and the basecaller with them.
+- The first search therefore read original files only. It found the basecaller in 153 of 759 studies, and this one in 50.
+- It was also too strict: one basecaller version, only microbes, and only genomes up to 15 million letters.
+
+`gather.py told` reads the descriptions of the experiments instead, where many laboratories name the basecaller. It takes genomes of up to 45 million letters, and plants by their chloroplasts.
+
+| | SUP | HAC |
+|---|---:|---:|
+| Studies that fit the basecaller | 70 | 9 |
+| Laboratories drawn from them | 28 | 4 |
+| Sealed, and still closed | 11 | 1 |
+| Open | 17 | 3 |
+| Of use | 10 | 2 |
+
+Most of the other studies were large animals and plants without a usable genome, laboratories that had been drawn before, or short reads. Of the other seven open SUP runs, two moulds of 41 Mb were not opened, as each needs 0.4 GB. Two *Arabidopsis* and a liverwort did not cover their chloroplast. Two were written by a simpler basecaller than their description says: 0% and 5% of their bases had a quality of 40 or more, against 38% or more in all other laboratories and 27% or more with HAC. This is a rule now (`gather.refuse`) for runs whose reads do not name their basecaller. It was made after these runs were seen, and before any sealed run of this draw is opened.
+
+The three usable runs of the second final test teach as well. They test nothing any more. So 13 laboratories teach and 8 judge, where 4 taught and 4 judged before.
+
+## Do more laboratories help?
+
+Real reads of the teaching laboratories, mixed, stand for a perfect model of them. Distance to the eight judging laboratories, smaller is better:
+
+| Real reads of | Distance |
+|---|---:|
+| 1 laboratory | 2.19 |
+| 2 | 1.97 |
+| 4 | 1.82 |
+| 8 | 1.65 |
+| 13 | 1.57 |
+| 13, and human cells of Oxford Nanopore as one more | 1.61 |
+| 13, half of the reads human | 1.82 |
+| Human cells of Oxford Nanopore only | 2.34 |
+
+They help, each less than the one before. But the reads of a model lie 1.15 away from the reads it was taught (the version with human cells as one laboratory), while the eight judging laboratories together lie only 0.83 away from them. **The model, not the number of laboratories, is now what holds nanopore back.** Its reads differ too much in quality from each other (a spread of 5.8 against 4.4 in the judging laboratories), and in the model before, errors gathered too little.
+
+## ONT SUP
+
+Eight laboratories that no model learned from. The difference to the model before counts pairs with the seven other laboratories, with a 90% interval that leaves out every laboratory in turn.
+
+| Model | Seed | Same genome | Difference to the model before | Human reads |
+|---|---:|---:|---:|---:|
+| Before, 4 laboratories | | 2.14 | | 1.83 |
+| 15 laboratories with one of the wrong basecaller, half human | 1 | | +0.01 (-0.06 to +0.08), other judges | 1.93 |
+| 13 laboratories, human cells as one more | 1 | 2.01 | -0.12 (-0.26 to +0.01) | 2.45 |
+| | 2 | 1.99 | -0.14 (-0.25 to -0.02) | |
+| **13 laboratories, half human** | **1** | **1.89** | **-0.26 (-0.41 to -0.12)** | **1.85** |
+| | 2 | 1.98 | -0.16 (-0.27 to -0.05) | 1.87 |
+| | 3 | 2.26 | +0.10 (+0.02 to +0.17) | 2.04 |
+
+- The three copies of the last recipe are 0.11 closer on average (-0.21 to -0.01). **Chance in the training counts as much as nine more laboratories.** The loss does not tell a good copy from a bad one: the third had the best loss.
+- Copy 1 was the first and had been seen to be good, so its -0.26 is flattered. It was held against four laboratories by which nothing had been chosen. They had been refused as part of the sample does not fit its genome, which touches both models alike. The rule was set before: closer on average and in three of four.
+
+| Fresh laboratory | Before | Copy 1 | Copy 2 | Copy 3 |
+|---|---:|---:|---:|---:|
+| ERR16979024 | 2.85 | 2.68 | 2.86 | 2.91 |
+| ERR18200148 | 3.43 | 3.35 | 3.35 | 3.48 |
+| SRR34718398 | 2.10 | 1.68 | 1.79 | 2.16 |
+| SRR36752982, 200 reads only | 0.69 | 0.85 | 1.10 | 0.98 |
+| Mean | 2.27 | **2.14** | 2.28 | 2.38 |
+
+Copy 1 passed and is the model `ont-r10-sup` now. The honest size of the gain is 0.1 to 0.2. It makes 1.5% errors, where the model before made 1.15% and most judging laboratories have 1.0 to 2.0%. Two real laboratories lie 2.03 apart, Mimik and a real one 1.92. That is no verdict, as the interval of -0.56 to +0.35 reaches beyond the margin of 0.3. **The numbers of the [second final test](FINAL-2.md) belong to the model before.** The new one was never tested on sealed runs.
+
+## ONT HAC
+
+The present model learned from human cells only. With three laboratories, each was left out once:
+
+| Left out | Before | Taught by the two others and human cells |
+|---|---:|---:|
+| ERR17541599 | 1.86 | 1.26 |
+| SRR32484837 | 2.12 | 1.83 |
+| SRR36553030 | 2.93 | 3.14 |
+| Human reads, all three laboratories teach | 1.52 | 2.09 |
+
+Closer in two of three and clearly further away on human reads. Three laboratories do not justify that price, so the model stays.
+
+## What is left
+
+- 11 sealed SUP runs, enough for a verdict in a third final test. Opening them needs about 1.3 GB.
+- The way the model draws good and poor reads and lets errors gather, and training that depends less on chance.
+- SUP 5.2 is told by 52 studies of 29 laboratories, enough for a model of its own.
