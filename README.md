@@ -1,6 +1,6 @@
 # Mimik
 
-Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. The [final test](benchmark/FINAL.md) of 28 December 2026 says how real its reads were, next to other simulators. Nine models are newer. [Status](benchmark/STATUS.md) says what works and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
+Mimik learns from real sequencing reads and writes simulated ones that behave alike, for Illumina, PacBio HiFi and nanopore DNA. It is under development. The [final test](benchmark/FINAL-2.md) of 29 December 2026 says how real its reads are, and the [one before](benchmark/FINAL.md) how they compare with those of other simulators. [Status](benchmark/STATUS.md) says what works and what does not work yet. See the [design](mimik-design.md) for scope and the [benchmark](benchmark/README.md) for reproduction.
 
 On Linux x86-64 with Pixi and GNU time installed, run from the project root.
 
@@ -22,32 +22,27 @@ To imitate one run of your own, train on its reads. In the final test, 6 to 22 M
 
 ## How real are the reads?
 
-Two rounds of testing have to be told apart.
+Mimik was tested twice on sealed runs that nobody had looked at. A classifier learned to tell two real runs apart, and then had to do the same with a simulated run. The question is whether Mimik's reads lie further from a real run than another real run does.
 
-**The sealed test of 28 December 2026** opened runs that nobody had looked at. [FINAL.md](benchmark/FINAL.md) has every number, good and bad:
+**Nine of the twelve models passed: their reads are as close to a real run as another real run is.** The numbers are distances to a real run, smaller is better. [FINAL-2.md](benchmark/FINAL-2.md) has every number, good and bad.
 
-- **NovaSeq 6000:** as hard to tell from a real run as another real run is. This is the only platform for which that has been shown on sealed runs, and its model has not changed since.
-- **Nanopore HAC, Sequel II of 20 kb:** closer to real reads than the other simulators, but not yet like a real run, or not known. These models have not changed since either.
-- **MiSeq, HiSeq 2500, NextSeq 2000, NovaSeq X, Revio, Sequel II of 11 kb and nanopore SUP** have new models since then, so its results on them describe the former ones.
+| Model | Between two real runs | Mimik | Verdict |
+|---|---:|---:|---|
+| `novaseq-6000` | | | as close, in the [first test](benchmark/FINAL.md), by another measure |
+| `miseq` | 4.31 | 3.12 | as close |
+| `hiseq-2500` | 3.74 | 2.61 | as close |
+| `nextseq-2000` | 0.96 | 0.74 | as close |
+| `nextseq-2000-q40` | 0.88 | 0.65 | as close |
+| `novaseq-x` | 1.06 | 0.74 | as close |
+| `novaseq-x-q9` | 0.96 | 0.71 | as close |
+| `revio-hifi` | 1.56 | 1.35 | as close |
+| `sequel2-hifi` | 1.97 | 2.01 | as close |
+| `ont-r10-sup` | 1.48 | 2.06 | none, only three runs could be used. The weakest of these |
+| `ont-r10-hac`, `sequel2-hifi-20kb` | | | none, too few runs. In the first test closer to real reads than other simulators, but not yet like a real run, or not known |
 
-**The new models** learned from 5 to 40 runs, nearly all from different studies. On up to eight runs that they had not learned from, the distance to a real run was as follows. Smaller is better. **This is not a proof**, as the same runs helped to choose between models. A test on new sealed runs is [prepared](benchmark/PROTOCOL.md) and has not been run.
-
-| Model | Between two real runs | New model | Former model |
-|---|---:|---:|---:|
-| `miseq` | 3.73 | 2.79 | 3.10 |
-| `hiseq-2500` | 2.72 | 2.14 | 2.71 |
-| `nextseq-2000` | 0.82 | 0.62 | 0.89 |
-| `nextseq-2000-q40` | 0.77 | 0.60 | 5.18 |
-| `novaseq-x` | 0.62 | 0.61 | 0.70 |
-| `novaseq-x-q9` | 0.99 | 0.81 | 2.20 |
-| `revio-hifi` | 1.16 | 1.27 | 2.55 |
-| `sequel2-hifi` | 1.67 | 1.79, not settled | 2.98 |
-| `ont-r10-sup` | 1.63 | 1.93, not settled | 2.27 |
-
-- **Runs of a platform differ a lot**, most of all on MiSeq and HiSeq 2500. A model of many laboratories writes their average and is not a copy of any one of them.
-- **What got worse:** on human reads of the one laboratory that the former models came from, the new HiSeq 2500 model is further away (1.82 instead of 0.86), and so is the new Sequel II model (about 2.1 instead of 0.75). Nanopore SUP is a little further from human reads of Oxford Nanopore itself (1.83 instead of 1.54). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
+- **Runs of a platform differ a lot**, most of all on MiSeq and HiSeq 2500. A model of many laboratories writes their average, which lies closer to most runs than they do to each other. It is not a copy of any one of them. For that, train on the run.
+- **All sealed runs were microbes.** On human reads some new models are further away than the former ones: HiSeq 2500 (1.82 instead of 0.86, reads of the one laboratory that the former model learned from), Sequel II (about 2.1 instead of 0.75) and nanopore SUP (1.83 instead of 1.54). For human Sequel II libraries of 15 to 20 kb use `sequel2-hifi-20kb`.
 - **`nextseq-2000-q40` and `novaseq-x-q9`** are for runs whose machines write other quality values than those of `nextseq-2000` and `novaseq-x`.
-- **Nanopore HAC** could not be compared with several laboratories, as only one public run could be used, and SUP only with four.
 - **Before you judge a variant caller with these reads:** NovaSeq 6000 reads were too easy for bcftools, and Sequel II reads gave twice as many false indels as real ones.
 
 Sort the BAM by coordinate for training. It then needs about 1.2 bytes per reference base and up to 0.6 GB (Illumina) or 3.1 GB (long reads) for the reads it learns from, so about 4 and 7 GB for a human genome. Unsorted BAMs take 8 to 16 bytes more for every base near a read. Mimik stops with a message when the memory does not suffice.
