@@ -71,10 +71,12 @@ class Judging(unittest.TestCase):
 
     def test_no_verdict_without_enough_runs_or_a_sound_comparison(self):
         def verdicts(runs, halves):
-            out = dict(profile="miseq", runs=runs, real=1.0, halves=halves, tools={x: dict(across=1.0, extra=0.0, low=-0.1, high=0.1, verdict="as close", own=1.0, each=[1.0]) for x in ("new", "former")})
-            with mock.patch.object(many, "parts", lambda *_: ([], [dict(run=r) for r in runs])), mock.patch.object(many, "write"), mock.patch.object(many, "judge", lambda *_: (out, None)), mock.patch.object(many, "show"):
+            shown = {}
+            judge = lambda profile, runs, labels: (dict(profile="miseq", runs=runs, real=1.0, halves=halves, tools={x: dict(across=1.0, extra=0.0, low=-0.1, high=0.1, verdict="as close", own=1.0, each=[1.0]) for x in labels}), None)
+            with mock.patch.object(many, "parts", lambda *_: ([], [dict(run=r) for r in runs])), mock.patch.object(many, "write"), mock.patch.object(many, "judge", judge), mock.patch.object(many, "show", shown.update), mock.patch.object(many, "sha", str):
                 many.test("miseq", False)
-            return {m["verdict"] for m in out["tools"].values()}
+            self.assertEqual(list(shown["tools"]), ["new", "former"])
+            return {m["verdict"] for m in shown["tools"].values()}
         self.assertEqual([verdicts(["A", "B", "C", "D"], 0.05), verdicts(["A", "B", "C"], 0.05), verdicts(["A", "B", "C", "D"], 0.4)], [{"as close"}, {"described only"}, {"not sound"}])
         self.assertRaisesRegex(SystemExit, "needs two", verdicts, ["A"], 0.0)
 

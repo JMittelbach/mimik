@@ -33,7 +33,7 @@ from scipy.stats import norm, t as student
 import gather
 import realism
 from freeze import frozen
-from provenance import HERE, aside
+from provenance import HERE, aside, sha
 from regions import ROOT as TRAINED
 
 HOME = Path("data/many")
@@ -356,11 +356,14 @@ def test(name, sealed):
     runs = [r["run"] for r in (usable(profile, kind, "sealed") if sealed else parts(profile, kind)[1])][:WANTED]
     if len(runs) < 2:
         raise SystemExit(f"{name}: {len(runs)} runs are of use, a comparison needs two")
-    former = FORMER / f"{profile}.mimik"
+    # Reads of another model or program must never be taken for these.
+    models = dict(new=Path(f"data/models/{name}.mimik"), former=FORMER / f"{profile}.mimik")
+    labels = {k: f"{k}-{sha(p)[:8]}-{sha(MIMIK)[:8]}" for k, p in models.items()}
     for run in runs:
-        write(profile, run, "new", f"data/models/{name}.mimik")
-        write(profile, run, "former", former)
-    out = judge(profile, runs, ["new", "former"])[0]
+        for k, p in models.items():
+            write(profile, run, labels[k], p)
+    out = judge(profile, runs, list(labels.values()))[0]
+    out["tools"] = {k: out["tools"][label] for k, label in labels.items()}
     for m in out["tools"].values():
         m["verdict"] = "not sound" if abs(out["halves"]) > SAME_RUN else m["verdict"] if len(runs) >= FEWEST else "described only"
     show(out)
