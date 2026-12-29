@@ -38,6 +38,17 @@ class Draw(unittest.TestCase):
             gather.seal(runs)
             self.assertEqual([r["part"] for r in runs], ["sealed"] * sealed + ["open"] * (n - sealed))
 
+    def test_more_runs_leave_the_first_draw_as_it_was(self):
+        rows = [{**r, "url": "x/y.gz", "models": ["m"]} for r in self.rows(60)]
+        first = [dict(run="R0", study="S0", date=rows[0]["first_public"], part="sealed", genome="GCA_1.1"), dict(run="R24", study="S12", date=rows[24]["first_public"], part="open", genome="GCA_2.1")]
+        with mock.patch.object(gather, "archive", return_value=rows), mock.patch.object(gather, "related", return_value=(["GCA_3.1"], 4_000_000)), mock.patch.object(gather, "used", return_value={"S20"}), mock.patch.object(gather.time, "sleep"):
+            entry = gather.draw_more("ont-r10-sup", dict(runs=first))
+        self.assertEqual(entry["runs"][:2], first)
+        new = entry["runs"][2:]
+        self.assertEqual(len({int(r["run"][1:]) // 6 for r in entry["runs"]}), 2 + len(new))   # one run of each laboratory
+        self.assertFalse({"S0", "S12", "S20"} & {r["study"] for r in new})
+        self.assertEqual([r["part"] for r in new], ["sealed"] * (2 * len(new) // 5) + ["open"] * (len(new) - 2 * len(new) // 5))
+
     def test_the_archive_record_alone_can_rule_out_a_run(self):
         row = self.rows(1)[0]
         self.assertIsNone(gather.unfit(row, "novaseq-x"))
@@ -177,6 +188,38 @@ class Facts(unittest.TestCase):
         self.assertTrue(good["g"][2000])
         self.assertGreater(out["errors"], 0)
         self.assertEqual(out["cut"], 0)
+
+
+class Relatives(unittest.TestCase):
+    def test_the_genome_of_a_relative_becomes_that_of_the_sample(self):
+        import tempfile
+        from pathlib import Path
+        rng = np.random.default_rng(3)
+        sample = "".join(rng.choice(list("ACGT"), 60_000))
+
+        def changed(text, share):
+            out = []
+            for b in text:
+                x = rng.random() / share
+                out.append(b if x >= 1 else rng.choice([c for c in "ACGT" if c != b]) if x < 0.8 else "" if x < 0.9 else b + "A")
+            return "".join(out)
+        relatives = {"far": changed(sample, 0.06), "near": changed(sample, 0.01), "strange": "".join(rng.choice(list("ACGT"), 60_000))}
+        flip = str.maketrans("ACGT", "TGCA")
+        with tempfile.TemporaryDirectory() as d:
+            reads = Path(d) / "r.fastq"
+            with reads.open("w") as f:
+                for k in range(600):
+                    at = int(rng.integers(0, 57_000))
+                    s = changed(sample[at:at + 3000], 0.01)
+                    s = s if k % 2 else s.translate(flip)[::-1]
+                    f.write(f"@r{k}\n{s}\n+\n{'5' * len(s)}\n")
+            with mock.patch.object(gather, "sequence", side_effect=lambda a: f">{a}\n{relatives[a]}\n"):
+                got = gather.corrected(list(relatives), Path(d), reads)
+        name, text = got.split()
+        self.assertEqual(name, ">near")
+        # Letter by letter, as every change that is left would shift what follows. The ends are hardly covered.
+        middle = sample[1000:-1000]
+        self.assertIn(middle, text)
 
 
 if __name__ == "__main__":

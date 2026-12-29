@@ -206,6 +206,40 @@ def draw(profile, used, seen):
     return dict(seed=SEED, date=time.strftime("%Y-%m-%d"), studies=len(studies), refused=dict(why.most_common()), runs=out)
 
 
+RELATIVES = 12          # complete genomes of a species that are compared with a sample
+SMALL = 15_000_000      # largest genome that a small part of a run covers
+
+
+def related(species):
+    """Complete genomes of a species in random order, and their usual size."""
+    reply = ask(f"{GENOMES}/taxon/{urllib.parse.quote(species)}/dataset_report?filters.assembly_level=complete_genome&filters.assembly_version=current&filters.exclude_atypical=true&page_size=1000")
+    found = [(r["accession"], int(r["assembly_stats"]["total_sequence_length"])) for r in json.loads(reply or b"{}").get("reports", []) if r["accession"].startswith("GCA")]
+    found = [x for x in found if x[1] <= SMALL]
+    return sorted((a for a, _ in found), key=rank)[:RELATIVES], sorted(n for _, n in found)[len(found) // 2] if found else 0
+
+
+def draw_more(profile, entry):
+    """Nanopore runs of microbes without a genome of their own sample, one of each study left, in random order. Their genome is that of a
+    relative, corrected by the reads. Two fifths of them are sealed before any is opened, so that a test has enough runs."""
+    out, taken = [], {("day", r["date"]) for r in entry["runs"]}
+    drawn = {r["study"] for r in entry["runs"]}
+    old = {r["run_accession"]: r for r in archive(profile)}
+    for r in entry["runs"]:
+        taken |= {("lab", catalogue.lab({**old[r["run"]], "library_name": ""})), ("cell", old[r["run"]].get("cell"))}
+    for row in sorted(old.values(), key=lambda r: rank(r["study_accession"])):
+        keys = {("lab", catalogue.lab({**row, "library_name": ""})), ("day", row["first_public"]), ("cell", row.get("cell"))} - {("lab", None), ("day", ""), ("cell", None)}
+        if row["study_accession"] in drawn | used() or unfit(row, profile) or not row["scientific_name"] or keys & taken:
+            continue
+        near, size = related(row["scientific_name"])
+        time.sleep(0.25)
+        if near:
+            taken |= keys
+            out.append(dict(url=row["url"], run=row["run_accession"], study=row["study_accession"], species=row["scientific_name"], date=row["first_public"], reads=int(row["read_count"]),
+                            length=round(int(row["base_count"]) / int(row["read_count"])), genomes=near, size=size))
+    seal(out)
+    return dict(entry, more=time.strftime("%Y-%m-%d"), runs=entry["runs"] + out)
+
+
 def seal(runs, seen=()):
     """The first runs of the order are sealed, two fifths of all at most."""
     left = min(SEALED, 2 * len(runs) // 5)
@@ -239,22 +273,53 @@ def used():
 DEPTH = 20                  # wanted depth of the genome, enough to tell the sample's own variants from errors
 PAIRS = (60_000, 400_000)
 BASES = 15, 100_000_000     # of long reads: depth, and most of them
+MORE = 25, 200_000_000      # the same where the reads also have to correct a genome
 FACTS = 3                   # definition of the facts below
 LEAST = {True: (3, 10), False: (2, 6)}  # reads on each strand and in all that tell what a sample holds, for short and for HiFi reads
 CODE = np.full(256, 4)
 CODE[list(b"ACGT")] = range(4)
 
 
-def reference(row, folder):
-    """The genome of the sample."""
+def plain(text):
+    """FASTA with one line for each sequence and N for all that is unknown."""
+    parts = [(head.split()[0], "".join(seq).upper()) for head, *seq in (x.split("\n") for x in text.split(">")[1:])]
+    return "".join(f">{n}\n{re.sub('[^ACGT]', 'N', s)}\n" for n, s in parts)
+
+
+def sequence(accession):
+    with zipfile.ZipFile(io.BytesIO(ask(f"{GENOMES}/accession/{accession}/download?include_annotation_type=GENOME_FASTA"))) as box:
+        return plain(box.read(next(n for n in box.namelist() if n.endswith("_genomic.fna"))).decode("ascii"))
+
+
+def reference(row, folder, reads=None):
+    """The genome of the sample, or that of its closest relative, corrected by the reads."""
     path = folder / "ref.fa"
     if not path.exists():
-        with zipfile.ZipFile(io.BytesIO(ask(f"{GENOMES}/accession/{row['genome']}/download?include_annotation_type=GENOME_FASTA"))) as box:
-            text = box.read(next(n for n in box.namelist() if n.endswith("_genomic.fna"))).decode("ascii")
-        parts = [(head.split()[0], "".join(seq).upper()) for head, *seq in (x.split("\n") for x in text.split(">")[1:])]
-        path.write_text("".join(f">{n}\n{re.sub('[^ACGT]', 'N', s)}\n" for n, s in parts))
+        path.write_text(sequence(row["genome"]) if "genome" in row else corrected(row["genomes"], folder, reads))
     with pysam.FastxFile(str(path)) as f:
         return {r.name: r.sequence for r in f}
+
+
+def corrected(near, folder, reads, rounds=3):
+    """The relative that most bases of some reads agree with, with the letters that the reads of this sample show. What they do not
+    cover becomes unknown. Errors that most reads share would be hidden, but strains differ in far more places than that."""
+    known, best = folder / "near.fa", (-1, "")
+    some = folder / "some.fastq"
+    with reads.open() as f, some.open("w") as out:
+        out.writelines(line for line, _ in zip(f, range(4 * 1500)))
+    for accession in near:
+        text = sequence(accession)
+        known.write_text(text)
+        hits = subprocess.run(["minimap2", "-t", "4", "-cx", "map-ont", "--secondary=no", known.name, some.name], cwd=folder, capture_output=True, text=True, check=True).stdout
+        best = max(best, (sum(int(x.split("\t")[9]) for x in hits.splitlines()), text))
+    for _ in range(rounds):
+        known.write_text(best[1])
+        maps = subprocess.run(["minimap2", "-t", "4", "-ax", "map-ont", "--secondary=no", known.name, reads.name], cwd=folder, capture_output=True, check=True).stdout
+        subprocess.run(["samtools", "sort", "-m", "256M", "-o", "near.bam", "-"], cwd=folder, input=maps, capture_output=True, check=True)
+        pysam.index(str(folder / "near.bam"))
+        done = subprocess.run(["samtools", "consensus", "-a", "--config", "r10.4_sup", "--min-MQ", "20", "--show-del", "no", "--show-ins", "yes", "near.bam"], cwd=folder, capture_output=True, text=True, check=True)
+        best = 0, plain(done.stdout)
+    return best[1]
 
 
 GLANCE = {True: 3000, False: 60}   # spots that tell the machine
@@ -270,7 +335,8 @@ def fetch(row, folder, paired, glance=False):
     elif paired:
         most = int(min(max(DEPTH * row["size"] / 2 / row["length"], PAIRS[0]), PAIRS[1]))
     else:
-        most = int(min(BASES[0] * row["size"], BASES[1]) / row["length"])
+        deep, bases = BASES if "genome" in row else MORE
+        most = int(min(deep * row["size"], bases) / row["length"])
     first = max(0, row["reads"] - most) // 2 + 1
     dump = Path(os.environ["CONDA_PREFIX"]).parent / "additional/bin/fastq-dump"
     files = [folder / f"{row['run']}{x}.fastq" for x in (("_1", "_2") if paired else ("",))]
@@ -280,7 +346,7 @@ def fetch(row, folder, paired, glance=False):
             break
         if "url" in row and "failed to resolve accession" in done.stderr:
             # A quality of a nanopore read takes about five bits and a base two.
-            return [pores(row, folder, 300_000 if glance else int(0.9 * min(BASES[0] * row["size"], BASES[1])))]
+            return [pores(row, folder, 300_000 if glance else int(0.9 * most * row["length"]))]
         time.sleep(20 * (i + 1))
     else:
         raise OSError(f"{row['run']} could not be downloaded: {done.stderr[-200:]}")
@@ -462,7 +528,8 @@ def get(row, profile):
         if refuse(profile, out):  # some reads are enough to rule it out, so the others are left where they are
             (folder / "seen.json").write_text(json.dumps(out | dict(facts=FACTS)))
             return out
-        ref, files = reference(row, folder), fetch(row, folder, paired)
+        files = fetch(row, folder, paired)
+        ref = reference(row, folder, files[0])
     except LookupError as error:
         out = dict(refused=str(error))
     else:
@@ -582,6 +649,14 @@ def main():
         entry = draw(profile, used(), seen)
         save(profile, entry)
         print(profile, entry["studies"], "studies fit,", Counter(r["part"] for r in entry["runs"]), entry["refused"])
+    if sys.argv[1] == "more":
+        entry = book()[sys.argv[2]]
+        if "more" in entry:
+            raise SystemExit("Already drawn")
+        entry = draw_more(sys.argv[2], entry)
+        save(sys.argv[2], entry)
+        for r in entry["runs"]:
+            print(r["run"], r["species"], r["part"], len(r["genomes"]) if "genomes" in r else r["genome"], r["size"])
     if sys.argv[1] == "open":
         gather(sys.argv[2], int(sys.argv[3]), which=sys.argv[4] if sys.argv[4:] else None)
     if sys.argv[1] == "look":  # single runs of the open part, by hand
