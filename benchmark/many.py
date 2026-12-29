@@ -1,6 +1,7 @@
 """Learning from many runs and judging by others. Every run lies on the genome of its own sample, see gather.py.
 
 many.py train PROFILE KIND            data/train/PROFILE-KIND-many: pieces of the genomes of all training runs, equally deep
+many.py mix PROFILE KIND HUMAN MB     data/train/PROFILE-KIND-mixed: half the bases from human cells in data/train/HUMAN, half from all training runs
 many.py write PROFILE KIND LABEL MODEL [vary]   reads of a model on the genome of every validation run
 many.py judge PROFILE KIND LABEL ...  is a simulated run as close to a real one as another real run is?
 many.py rehearse MODEL                all steps of the final test, on validation runs
@@ -8,6 +9,7 @@ many.py final MODEL                   once, on the sealed runs, after the freeze
 many.py show                          them as a table
 
 Runs count in the order of the draw. The first VALID of a kind are for validation, but at most half of them, the others for training.
+A later draw leaves both parts as they were and fills up the validation first, again with at most half of its runs.
 
 The question has to be asked across genomes, as no two runs share one. For two real runs i and j, a classifier learns to tell
 reads of i from reads of j. Then simulated reads take the place of j, on the genome of j. Both times the genomes are the same two,
@@ -70,9 +72,14 @@ def usable(profile, kind, part="open"):
 
 
 def parts(profile, kind):
-    runs = usable(profile, kind)
-    first = min(VALID, len(runs) // 2)
-    return runs[first:], runs[:first]
+    """Runs for training and for validation. Those with a laboratory in their record come from the third draw. A run that a finished final
+    test has opened can test nothing any more, so it may teach."""
+    learn, valid = [r for r in usable(profile, kind, "sealed") if r.get("tested")], []
+    for late in (False, True):
+        runs = [r for r in usable(profile, kind) if ("lab" in r) == late]
+        first = min(VALID - len(valid), len(runs) // 2)
+        learn, valid = learn + runs[first:], valid + runs[:first]
+    return learn, valid
 
 
 def home(run):
@@ -188,6 +195,40 @@ def train(profile, kind):
         align(root, preset, "own.fa", fastq(root, "own", got), f"{run}.bam", sort=True)
         bams.append(f"{run}.bam")
         table[run] = dict(species=row["species"], molecules=len(got), genome=length, depth=round(min(depth, DEEP), 1))
+        print(run, table[run], flush=True)
+    (root / "ref.fa").write_text("".join(texts[0]))
+    (root / "masked.fa").write_text("".join(texts[1]))
+    subprocess.run(["samtools", "merge", "-f", "-c", "-o", "train.bam", *bams], cwd=root, check=True)
+    subprocess.run(["samtools", "index", "train.bam"], cwd=root, check=True)
+    for f in [*bams, "own.fa", *(p.name for p in root.glob("own_*.fq"))]:
+        (root / f).unlink()
+    (root / "runs.json").write_text(json.dumps(table, indent=1))
+
+
+def mix(profile, kind, human, million):
+    """Long reads of human cells and of all training runs, half the bases each. Every laboratory gives as many, from places in its genome
+    that lie apart, so that a model learns neither one genome nor one laboratory by heart."""
+    source, root = TRAINED / human, TRAINED / f"{profile}-{kind.replace(' ', '-')}-mixed"
+    aside(root, "built again")
+    root.mkdir(parents=True)
+    learn, half = parts(profile, kind)[0], million * 1e6 / 2
+    with pysam.AlignmentFile(str(source / "train.bam")) as f:
+        share = min(0.99999, half / sum(r.query_length or 0 for r in f if not r.flag & 0x904))
+    subprocess.run(["samtools", "view", "-b", "-s", f"{7 + share:.5f}", "-o", str(root / "human.bam"), str(source / "train.bam")], check=True)
+    bams, texts, table = ["human.bam"], ([(source / "ref.fa").read_text()], [(source / "masked.fa").read_text()]), {"human": round(share, 3)}
+    for row in learn:
+        run, each = row["run"], half / len(learn)
+        ref, known = genome(run)
+        places = pieces(known, SPAN[False], max(1, round(each / DEEP / SPAN[False])), zlib.crc32(run.encode()))
+        got = molecules(home(run) / "map.bam", False, places)
+        keep = each / sum(len(m[0].split("\n", 2)[1]) for m in got)
+        got = [m for m in got if zlib.crc32(b"deep " + m[0].split(None, 1)[0].encode()) < keep * 2**32]
+        for texts_, hidden in zip(texts, (False, True)):
+            texts_.append("".join(f">{run}_{n}_{a}\n{''.join(c if k else 'N' for c, k in zip(s, known[n][a:e])) if hidden else s}\n" for n, a, b in places for e in [min(len(ref[n]), b + MARGIN[False])] for s in [ref[n][a:e]]))
+        (root / "own.fa").write_text(texts[0][-1])
+        align(root, gather.preset(profile), "own.fa", fastq(root, "own", got), f"{run}.bam", sort=True)
+        bams.append(f"{run}.bam")
+        table[run] = dict(species=row["species"], molecules=len(got), megabases=round(sum(len(m[0].split("\n", 2)[1]) for m in got) / 1e6, 1), genome=sum(b - a for _, a, b in places))
         print(run, table[run], flush=True)
     (root / "ref.fa").write_text("".join(texts[0]))
     (root / "masked.fa").write_text("".join(texts[1]))
@@ -400,6 +441,8 @@ def main():
     learn, valid = parts(profile, kind)
     if what == "train":
         train(profile, kind)
+    if what == "mix":
+        mix(profile, kind, rest[0], float(rest[1]))
     if what == "write":
         for r in valid:
             write(profile, r["run"], rest[0], rest[1], ["--vary-run"] if rest[2:] else [])

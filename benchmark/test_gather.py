@@ -65,8 +65,8 @@ class Draw(unittest.TestCase):
             return dict(run=f"SRR{k}", reads="50000", bases="250000000", date=f"2025-01-{k:02}", study=f"PRJ{k}", sample=f"SAMN{k}", species="Yarrowia lipolytica", lab=f"Laboratory {k}", selection="RANDOM", text="Dorado 0.8.1 SUP", files=[None]) | more
         rows = [run(k) for k in range(1, 11)] + [run(11, lab="laboratory 1", date="2025-02-01"), run(12, lab="Laboratory 2", date="2025-02-02"), run(13, text="Dorado 0.8.1 HAC"), run(14, text="Dorado 0.8.1 SUP duplex"), run(15, species="soil metagenome"),
                                                  run(16, date="2024-01-01"), run(17, bases="60000000"), run(18, study="S1"), run(19, sample="none")]
-        filed = [dict(run_accession=r, read_count="50000", base_count="250000000", first_public="2025-01-05", study_accession=s, sample_accession="none", scientific_name=n, center_name=c, library_selection="RANDOM", url="x/y.bam")
-                 for r, s, n, c in (("ERR1", "S9", "Escherichia coli", "Laboratory 5;Lab"), ("ERR2", "S8", "Vitis vinifera", "Laboratory 20"))]
+        filed = [dict(run_accession=r, read_count="50000", base_count="250000000", first_public="2025-01-05", study_accession=s, sample_accession="none", scientific_name=n, center_name=c, library_selection="RANDOM", url=f"x/{u}.bam")
+                 for r, s, n, c, u in (("ERR1", "S9", "Escherichia coli", "Laboratory 5;Lab", "y"), ("ERR2", "S8", "Vitis vinifera", "Laboratory 20", "y"), ("ERR3", "S7", "Vitis vinifera", "Laboratory 21", "duplex_y"))]
         own = lambda sample, most: None if sample in ("SAMN3", "none") else (False, 2, f"GCA_{sample}", 20_000_000, "ONT")
         with mock.patch.object(gather, "describe", return_value=rows), mock.patch.object(gather, "archive", return_value=filed), mock.patch.object(gather, "used", return_value={"S1"}), mock.patch.object(gather, "book", return_value={}), \
                 mock.patch.object(gather, "genome", side_effect=own), mock.patch.object(gather, "related", side_effect=lambda s, most: ([], 0) if s == "Vitis vinifera" else (["GCA_9.1"], 21_000_000)), \

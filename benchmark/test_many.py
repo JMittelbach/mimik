@@ -33,6 +33,19 @@ class Pieces(unittest.TestCase):
 
 
 class Judging(unittest.TestCase):
+    def test_a_later_draw_leaves_the_parts_of_the_first_as_they_were(self):
+        row = lambda k, part="open", **more: dict(run=f"R{k}", part=part, kind="whole scale", why=[], seen=dict(cycles=k), **more)
+        first = [row(1, "sealed", tested=True), row(2, "sealed"), *map(row, range(3, 9))]
+        with mock.patch.object(many.gather, "book", lambda: {"ont-r10-sup": dict(runs=first)}):
+            learn, valid = many.parts("ont-r10-sup", "whole scale")
+        self.assertEqual(([r["run"] for r in learn], [r["run"] for r in valid]), (["R1", "R6", "R7", "R8"], ["R3", "R4", "R5"]))
+        for n, more in ((20, 5), (6, 3), (1, 0)):
+            late = [row(100, "sealed", lab="x"), *(row(101 + k, lab="x") for k in range(n))]
+            with mock.patch.object(many.gather, "book", lambda: {"ont-r10-sup": dict(runs=first + late)}):
+                a, b = many.parts("ont-r10-sup", "whole scale")
+            self.assertEqual((a[:4], b[:3]), (learn, valid))
+            self.assertEqual(([r["run"] for r in b[3:]], [r["run"] for r in a[4:]]), ([f"R{101 + k}" for k in range(more)], [f"R{101 + k}" for k in range(more, n)]))
+
     def test_only_whole_reads_of_one_length_are_compared(self):
         read = lambda n, name="r": f"@{name}\n{'ACGT' * 40}\n+\n{'I' * 160}\n".replace("ACGT" * 40, ("ACGT" * 40)[:n]).replace("I" * 160, "I" * n)
         got = many.cut([(read(151), read(151)), (read(151), read(120)), (read(150), read(151))], 145)

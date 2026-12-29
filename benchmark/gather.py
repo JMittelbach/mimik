@@ -316,7 +316,7 @@ def draw_told(profile, entry):
     drawn, first = {r["study"] for p in PORES for r in book().get(p, {}).get("runs", [])}, {r["run"] for r in entry["runs"]}
     lab = lambda name, day: catalogue.lab(dict(center_name=(name or "").split(";")[0])) or day      # the day of release stands for a laboratory without a name
     filed = [dict(run=r["run_accession"], reads=r["read_count"], bases=r["base_count"], date=r["first_public"], study=r["study_accession"], sample=r["sample_accession"], species=r["scientific_name"], lab=r["center_name"],
-                  selection=r["library_selection"], text="", files=[], url=r["url"]) for r in archive(profile)]
+                  selection=r["library_selection"], text="", files=[r["url"].rsplit("/", 1)[-1]], url=r["url"]) for r in archive(profile)]
     taken = {lab(r["lab"], r["date"]) for r in filed if r["run"] in first}
     for r in filed + describe():
         words = f"{r['text']} | {' '.join(f or '' for f in r['files'])}"
